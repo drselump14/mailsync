@@ -1,25 +1,35 @@
-// Package msginfo extracts a display sender and subject from raw messages,
-// decoding RFC 2047 words in any charset (ISO-2022-JP, Shift_JIS, ...).
+// Package msginfo extracts display info from raw messages: sender, subject,
+// Message-ID and a short body preview, decoding RFC 2047 words and bodies in
+// any charset (ISO-2022-JP, Shift_JIS, ...).
 package msginfo
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
+	"html"
 	"io"
 	"mime"
+	"mime/multipart"
+	"mime/quotedprintable"
 	"net/mail"
+	"net/textproto"
+	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/text/encoding/htmlindex"
 )
 
-var dec = &mime.WordDecoder{CharsetReader: func(charset string, r io.Reader) (io.Reader, error) {
+func charsetReader(charset string, r io.Reader) (io.Reader, error) {
 	enc, err := htmlindex.Get(charset)
 	if err != nil {
 		return nil, fmt.Errorf("charset %q: %w", charset, err)
 	}
 	return enc.NewDecoder().Reader(r), nil
-}}
+}
+
+var dec = &mime.WordDecoder{CharsetReader: charsetReader}
 
 func decode(s string) string {
 	if out, err := dec.DecodeHeader(s); err == nil {
@@ -28,26 +38,126 @@ func decode(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+type Info struct {
+	From, Subject, MessageID, Preview string
+}
+
+const previewLen = 80
+
 // Parse returns the sender's display name (or address) and the subject.
 func Parse(data []byte) (from, subject string) {
-	hdr := data
-	if i := bytes.Index(data, []byte("\r\n\r\n")); i >= 0 {
-		hdr = data[:i+4]
-	} else if i := bytes.Index(data, []byte("\n\n")); i >= 0 {
-		hdr = data[:i+2]
-	}
-	m, err := mail.ReadMessage(bytes.NewReader(hdr))
+	i := ParseAll(data)
+	return i.From, i.Subject
+}
+
+// ParseAll extracts sender, subject, Message-ID and a body preview.
+func ParseAll(data []byte) Info {
+	m, err := mail.ReadMessage(bytes.NewReader(data))
 	if err != nil {
-		return "", ""
+		return Info{}
 	}
-	subject = decode(m.Header.Get("Subject"))
+	var in Info
+	in.Subject = decode(m.Header.Get("Subject"))
+	in.MessageID = strings.TrimSpace(m.Header.Get("Message-Id"))
 	raw := m.Header.Get("From")
 	p := mail.AddressParser{WordDecoder: dec}
 	if a, err := p.Parse(raw); err == nil {
-		if a.Name != "" {
-			return a.Name, subject
+		in.From = a.Name
+		if in.From == "" {
+			in.From = a.Address
 		}
-		return a.Address, subject
+	} else {
+		in.From = decode(raw)
 	}
-	return decode(raw), subject
+	body, _ := io.ReadAll(io.LimitReader(m.Body, 1<<20))
+	in.Preview = preview(textproto.MIMEHeader(m.Header), body, 0)
+	return in
+}
+
+var (
+	tagRe   = regexp.MustCompile(`(?s)<(script|style)[^>]*>.*?</(script|style)>|<[^>]+>`)
+	quoteRe = regexp.MustCompile(`(?m)^>.*$`)
+)
+
+// preview finds the first text/plain part (else text/html, tags stripped),
+// decodes it and returns its first previewLen characters on one line.
+func preview(h textproto.MIMEHeader, body []byte, depth int) string {
+	if depth > 5 {
+		return ""
+	}
+	ctype, params, err := mime.ParseMediaType(h.Get("Content-Type"))
+	if err != nil {
+		ctype, params = "text/plain", map[string]string{"charset": "us-ascii"}
+	}
+	switch {
+	case strings.HasPrefix(ctype, "multipart/"):
+		mr := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+		var htmlFallback string
+		for {
+			part, err := mr.NextRawPart()
+			if err != nil {
+				break
+			}
+			b, _ := io.ReadAll(io.LimitReader(part, 1<<20))
+			pt, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
+			if pt == "" {
+				pt = "text/plain"
+			}
+			if strings.HasPrefix(strings.ToLower(part.Header.Get("Content-Disposition")), "attachment") {
+				continue
+			}
+			if pt == "text/html" {
+				if htmlFallback == "" {
+					htmlFallback = preview(part.Header, b, depth+1)
+				}
+				continue
+			}
+			if s := preview(part.Header, b, depth+1); s != "" {
+				return s
+			}
+		}
+		return htmlFallback
+	case ctype == "text/plain" || ctype == "text/html":
+		text := decodeBody(h.Get("Content-Transfer-Encoding"), params["charset"], body)
+		if ctype == "text/html" {
+			text = html.UnescapeString(tagRe.ReplaceAllString(text, " "))
+		} else {
+			text = quoteRe.ReplaceAllString(text, "") // drop quoted reply lines
+		}
+		return truncate(strings.Join(strings.Fields(text), " "), previewLen)
+	}
+	return ""
+}
+
+func decodeBody(cte, charset string, body []byte) string {
+	var r io.Reader = bytes.NewReader(body)
+	switch strings.ToLower(strings.TrimSpace(cte)) {
+	case "quoted-printable":
+		r = quotedprintable.NewReader(r)
+	case "base64":
+		r = base64.NewDecoder(base64.StdEncoding, bytes.NewReader(bytes.Map(func(c rune) rune {
+			if c == '\r' || c == '\n' || c == ' ' || c == '\t' {
+				return -1
+			}
+			return c
+		}, body)))
+	}
+	if cs := strings.ToLower(charset); cs != "" && cs != "utf-8" && cs != "us-ascii" {
+		if cr, err := charsetReader(cs, r); err == nil {
+			r = cr
+		}
+	}
+	b, _ := io.ReadAll(r)
+	if !utf8.Valid(b) {
+		b = bytes.ToValidUTF8(b, []byte("�"))
+	}
+	return string(b)
+}
+
+func truncate(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	r := []rune(s)
+	return strings.TrimSpace(string(r[:n])) + "…"
 }

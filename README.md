@@ -125,16 +125,19 @@ commands       = ["sketchybar --trigger notmuch_updated"]  # sh -c; MAILSYNC_ACC
 notify         = true                  # default true
 notifier       = "terminal-notifier"   # default; osascript fallback if missing; "osascript"; "none"; or a compatible binary
 notify_folders = ["INBOX"]             # default; only unread new mail here triggers a notification
+notify_max_age = "24h"                 # default; skip mail that arrived longer ago ("0s" = no limit)
 notify_click   = "open -a kitty"       # optional: shell command when the notification is clicked
 sound          = "default"             # "none" for silent
 ```
 
 **Notifications:**
 - **One per account,** replacing the previous one for that account (`-group mailsync-<account>`).
-- **One new message:** title = account, subtitle = sender, message = subject.
+- **One new message:** title = sender · account, subtitle = subject, message = the first ~80 characters of the body. The body is decoded from quoted-printable or base64 in any charset; plain text is preferred over HTML, and quoted reply lines are dropped.
 - **Several:** "account: N new", the first 3 senders and subjects, then "+M more".
 - **Decoding:** sender and subject are decoded from RFC 2047 in any charset, including ISO-2022-JP and Shift_JIS.
 - **Only unread mail in `notify_folders`** triggers them. On Gmail every INBOX message also arrives in All Mail, so watching only INBOX avoids double alerts. Already-read mail (sent mail, mail read on your phone) never triggers one.
+- **Never twice for the same message.** Notified Message-IDs are remembered for 90 days in `<state_dir>/notified.json`. A message archived or deleted and then restored to INBOX (Gmail gives it a new UID, so it's downloaded again), or the same mail reaching two of your accounts, doesn't alert again.
+- **Only real arrivals.** Mail whose server arrival time (INTERNALDATE) is older than `notify_max_age` (default 24h) is skipped, e.g. old mail moved back into INBOX.
 - **Errors:** login-failure alerts (`[general] notify = true`) use the same notifier.
 
 Commands:

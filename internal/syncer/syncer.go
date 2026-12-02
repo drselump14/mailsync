@@ -103,9 +103,14 @@ func (fr FolderResult) Changed() bool {
 // NewMsg describes a newly downloaded unread message (for notifications).
 type NewMsg struct {
 	Folder, From, Subject string
+	MessageID             string    // for notification dedupe
+	Preview               string    // first ~80 chars of the body
+	Date                  time.Time // server INTERNALDATE (arrival time)
 }
 
-const maxUnseenInfo = 20
+// Details are kept for up to this many unread new messages per folder per
+// sync (notifications filter them; a big first sync shouldn't hold more).
+const maxUnseenInfo = 500
 
 // NewUnseen returns unread new messages in the given folders, plus the total
 // count of unread new messages in them (which may exceed the list).
@@ -587,8 +592,9 @@ func (s *Syncer) syncFolder(c *imapclient.Client, lay *layout.Layout, f layout.F
 			if !strings.ContainsRune(flags, 'S') {
 				fr.unseenCount++
 				if len(fr.Unseen) < maxUnseenInfo {
-					from, subj := msginfo.Parse(body)
-					fr.Unseen = append(fr.Unseen, NewMsg{Folder: f.Remote, From: from, Subject: subj})
+					in := msginfo.ParseAll(body)
+					fr.Unseen = append(fr.Unseen, NewMsg{Folder: f.Remote, From: in.From, Subject: in.Subject,
+						MessageID: in.MessageID, Preview: in.Preview, Date: buf.InternalDate})
 				}
 			}
 		}

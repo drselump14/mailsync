@@ -35,15 +35,46 @@ type Change struct {
 }
 
 type Runner struct {
-	nm   config.Notmuch
-	ps   config.Postsync
-	log  *slog.Logger
-	mu   sync.Mutex // one notmuch writer at a time
-	trig chan Change
+	nm       config.Notmuch
+	ps       config.Postsync
+	seenPath string // notified Message-IDs ("" = no dedupe)
+	log      *slog.Logger
+	mu       sync.Mutex // one notmuch writer at a time
+	trig     chan Change
 }
 
-func New(nm config.Notmuch, ps config.Postsync, log *slog.Logger) *Runner {
-	return &Runner{nm: nm, ps: ps, log: log, trig: make(chan Change, 64)}
+// New builds the pipeline. stateDir holds the notified-message memory
+// ("" disables dedupe).
+func New(nm config.Notmuch, ps config.Postsync, stateDir string, log *slog.Logger) *Runner {
+	r := &Runner{nm: nm, ps: ps, log: log, trig: make(chan Change, 64)}
+	if stateDir != "" {
+		r.seenPath = filepath.Join(stateDir, "notified.json")
+	}
+	return r
+}
+
+// fresh filters messages worth notifying: arrived recently (notify_max_age)
+// and not notified before (Message-ID memory). It records them as notified.
+func (r *Runner) fresh(c Change, seen *seenStore) (msgs []syncer.NewMsg, n int) {
+	var maxAge time.Duration
+	if r.ps.NotifyMaxAge != nil {
+		maxAge = r.ps.NotifyMaxAge.Duration
+	}
+	for _, m := range c.Msgs {
+		if maxAge > 0 && !m.Date.IsZero() && now().Sub(m.Date) > maxAge {
+			continue
+		}
+		if seen != nil {
+			k := msgKey(c.Account, m)
+			if seen.has(k) {
+				continue
+			}
+			seen.add(k)
+		}
+		msgs = append(msgs, m)
+	}
+	// Messages beyond the per-sync detail cap can't be filtered; count them.
+	return msgs, len(msgs) + max(0, c.Unseen-len(c.Msgs))
 }
 
 func (r *Runner) Enabled() bool {
@@ -149,11 +180,26 @@ func (r *Runner) Run(ctx context.Context, changes []Change) error {
 		}
 	}
 	if r.ps.NotifyEnabled() {
+		var seen *seenStore
+		if r.seenPath != "" {
+			seen = loadSeen(r.seenPath)
+		}
 		for _, a := range names {
-			if c := byAcct[a]; c.Unseen > 0 {
-				if err := r.Note(ctx, newMailNote(*c)); err != nil {
-					errs = append(errs, "notify: "+err.Error())
-				}
+			c := byAcct[a]
+			if c.Unseen == 0 {
+				continue
+			}
+			msgs, n := r.fresh(*c, seen)
+			if n == 0 {
+				continue
+			}
+			if err := r.Note(ctx, newMailNote(Change{Account: a, Unseen: n, Msgs: msgs})); err != nil {
+				errs = append(errs, "notify: "+err.Error())
+			}
+		}
+		if seen != nil {
+			if err := seen.save(); err != nil {
+				errs = append(errs, "save notified list: "+err.Error())
 			}
 		}
 	}
@@ -176,9 +222,14 @@ const maxLines = 3
 func newMailNote(c Change) Note {
 	n := Note{Title: c.Account, Group: "mailsync-" + c.Account, Click: true}
 	if c.Unseen == 1 && len(c.Msgs) == 1 {
+		// Like mutt-notify: sender / subject / start of the body.
 		m := c.Msgs[0]
-		n.Subtitle = orDash(m.From)
-		n.Message = orDash(m.Subject)
+		n.Title = orDash(m.From) + " · " + c.Account
+		n.Subtitle = orDash(m.Subject)
+		n.Message = m.Preview
+		if n.Message == "" {
+			n.Message = orDash(m.Subject)
+		}
 		return n
 	}
 	n.Title = fmt.Sprintf("%s: %d new", c.Account, c.Unseen)

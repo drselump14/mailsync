@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emersion/go-imap/v2"
+
 	"github.com/drselump14/mailsync/internal/ctl"
 	"github.com/drselump14/mailsync/internal/testimap"
 )
@@ -112,15 +114,36 @@ idle = ["INBOX"]
 
 	// IDLE push: new INBOX mail arrives without any ctl command.
 	time.Sleep(500 * time.Millisecond) // let the watcher enter IDLE
-	testimap.Append(t, c, "INBOX", testimap.Msg("pushed"))
+	pushed := testimap.Msg("pushed")
+	testimap.Append(t, c, "INBOX", pushed)
 	waitFor(t, "idle-triggered sync", func() bool { return count(inbox) == 2 })
 	waitFor(t, "notmuch after idle sync", func() bool { return len(nmCalls()) == 2 })
 	waitFor(t, "new-mail notification", func() bool {
 		b, _ := os.ReadFile(tnLog)
-		return strings.Contains(string(b), "-title|t|-message|pushed|-subtitle|a@example.com|-group|mailsync-t|")
+		return strings.Contains(string(b), "-title|a@example.com · t|-message|body of pushed|-subtitle|pushed|-group|mailsync-t|")
 	})
 	if b, _ := os.ReadFile(tnLog); strings.Count(string(b), "-title|") != 2 { // initial "first" + "pushed"
 		t.Fatalf("notifications:\n%s", b)
+	}
+
+	// Archive + restore: the same message leaves INBOX and comes back under a
+	// new UID. It is downloaded again but must not notify again.
+	if _, err := c.Select("INBOX", nil).Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Store(imap.UIDSetNum(2), &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}, nil).Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Expunge().Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "expunge mirrored", func() bool { return count(inbox) == 1 })
+	testimap.Append(t, c, "INBOX", pushed)
+	waitFor(t, "restored message re-downloaded", func() bool { return count(inbox) == 2 })
+	waitFor(t, "postsync after restore", func() bool { return len(nmCalls()) >= 4 })
+	time.Sleep(500 * time.Millisecond) // notify runs after notmuch in the same pipeline
+	if b, _ := os.ReadFile(tnLog); strings.Count(string(b), "-title|") != 2 {
+		t.Fatalf("restored message notified again:\n%s", b)
 	}
 
 	// Event log over ctl.

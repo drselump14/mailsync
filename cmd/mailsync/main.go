@@ -143,7 +143,7 @@ func oneShot(ctx context.Context, cfgPath string, log *slog.Logger, targets []st
 	}
 	var failed bool
 	var changes []hooks.Change
-	nm := hooks.New(cfg.Notmuch, cfg.Postsync, log.With("hook", "postsync"))
+	nm := hooks.New(cfg.Notmuch, cfg.Postsync, cfg.General.StateDir, log.With("hook", "postsync"))
 	for _, name := range order {
 		a, _ := cfg.Account(name)
 		s := &syncer.Syncer{Gen: cfg.General, Acct: *a, Log: log.With("account", name)}
@@ -178,7 +178,7 @@ func notmuchCmd(ctx context.Context, cfgPath string, log *slog.Logger, args []st
 	if err != nil {
 		return err
 	}
-	nm := hooks.New(cfg.Notmuch, cfg.Postsync, log.With("hook", "postsync"))
+	nm := hooks.New(cfg.Notmuch, cfg.Postsync, cfg.General.StateDir, log.With("hook", "postsync"))
 	if len(args) > 0 && args[0] == "test-notify" {
 		return nm.Note(ctx, hooks.Note{Title: "mailsync", Subtitle: "Test sender", Message: "Test notification — 通知テスト", Group: "mailsync-test", Click: true})
 	}

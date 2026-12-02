@@ -103,7 +103,7 @@ func (d *Daemon) start(parent context.Context, cfg *config.Config) {
 	d.cfg, d.cancel = cfg, cancel
 	d.workers = map[string]*worker{}
 
-	nm := hooks.New(cfg.Notmuch, cfg.Postsync, d.log.With("hook", "postsync"))
+	nm := hooks.New(cfg.Notmuch, cfg.Postsync, cfg.General.StateDir, d.log.With("hook", "postsync"))
 	if nm.Enabled() {
 		maildirs := map[string]string{}
 		for _, a := range cfg.Accounts {

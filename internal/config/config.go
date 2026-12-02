@@ -44,7 +44,10 @@ type Postsync struct {
 	Notifier      string   `toml:"notifier"`
 	NotifyFolders []string `toml:"notify_folders"` // default ["INBOX"]
 	NotifyClick   string   `toml:"notify_click"`   // shell command on click (terminal-notifier -execute)
-	Sound         string   `toml:"sound"`          // default "default"; "" or "none" for silent
+	// Skip messages that arrived (server INTERNALDATE) longer ago than this:
+	// old mail restored or moved into INBOX isn't "new". Default 24h; "0s" = no limit.
+	NotifyMaxAge *Duration `toml:"notify_max_age"`
+	Sound        string    `toml:"sound"` // default "default"; "" or "none" for silent
 }
 
 func (p Postsync) NotifyEnabled() bool { return (p.Notify == nil || *p.Notify) && p.Notifier != "none" }
@@ -171,6 +174,9 @@ func (c *Config) normalize() error {
 	}
 	if ps.Sound == "" {
 		ps.Sound = "default"
+	}
+	if ps.NotifyMaxAge == nil {
+		ps.NotifyMaxAge = &Duration{24 * time.Hour}
 	}
 	seen := map[string]bool{}
 	for i := range c.Accounts {

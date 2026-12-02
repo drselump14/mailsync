@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +16,8 @@ import (
 )
 
 const User, Pass = "user", "pass"
+
+var msgSeq atomic.Int64 // unique Message-IDs
 
 type Server struct {
 	Addr string
@@ -61,8 +64,8 @@ func (s *Server) Client() *imapclient.Client {
 }
 
 func Msg(subject string) []byte {
-	return []byte(fmt.Sprintf("From: a@example.com\r\nTo: b@example.com\r\nSubject: %s\r\nDate: %s\r\n\r\nbody of %s\r\n",
-		subject, time.Now().Format(time.RFC1123Z), subject))
+	return []byte(fmt.Sprintf("From: a@example.com\r\nTo: b@example.com\r\nSubject: %s\r\nMessage-ID: <%d.%s@test>\r\nDate: %s\r\n\r\nbody of %s\r\n",
+		subject, msgSeq.Add(1), strings.ReplaceAll(subject, " ", "_"), time.Now().Format(time.RFC1123Z), subject))
 }
 
 func Append(t *testing.T, c *imapclient.Client, mbox string, msg []byte, flags ...imap.Flag) {
