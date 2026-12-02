@@ -558,32 +558,65 @@ func (m *model) previewLine(l string, n, w int) string {
 }
 
 func (m *model) row(r index.Result, sel, active bool, w int) string {
-	mark := "  "
-	if r.Semantic {
-		mark = sSem.Render("≈ ")
-	}
 	unread := !strings.Contains(r.Flags, "S")
-	from := fromName(r.From)
-	subj := strings.ReplaceAll(r.Subject, "\t", " ")
-	st := lipgloss.NewStyle()
+	text := lipgloss.NewStyle()
 	if unread {
-		st = sBold
+		text = sBold
 	}
-	left := mark + sDim.Render(r.Date.Format("2006-01-02")) + " " +
-		sAcct.Render(pad(r.Account, 10)) + " " + st.Render(pad(from, 20)) + " " + st.Render(subj)
+	mark, markSt := "  ", lipgloss.NewStyle()
+	if r.Semantic {
+		mark, markSt = "≈ ", sSem
+	}
 	snip := strings.NewReplacer("[", "", "]", "", "\t", " ").Replace(r.Snippet)
+	type seg struct {
+		s  string
+		st lipgloss.Style
+	}
+	segs := []seg{
+		{mark, markSt},
+		{r.Date.Format("2006-01-02") + " ", sDim},
+		{pad(r.Account, 10) + " ", sAcct},
+		{pad(fromName(r.From), 20) + " ", text},
+		{strings.ReplaceAll(r.Subject, "\t", " "), text},
+	}
 	if snip != "" {
-		left += "  " + sDim.Render(snip)
+		segs = append(segs, seg{"  " + snip, sDim})
 	}
-	line := ansi.Truncate(left, w-1, "…")
+	// Every segment carries the selection background itself: a styled
+	// segment ends with a reset, which would clear an outer background.
+	var bg lipgloss.Style
+	lead := " "
 	if sel {
-		pad := max(0, w-1-ansi.StringWidth(line))
+		bg = sSel
+		lead = sDim.Render("▌")
 		if active {
-			return sMark.Render("▌") + sSelActive.Render(line+strings.Repeat(" ", pad))
+			bg = sSelActive
+			lead = sMark.Render("▌")
 		}
-		return sDim.Render("▌") + sSel.Render(line+strings.Repeat(" ", pad))
 	}
-	return " " + line
+	paint := func(st lipgloss.Style, s string) string {
+		if sel {
+			st = st.Background(bg.GetBackground())
+		}
+		return st.Render(s)
+	}
+	var b strings.Builder
+	room := w - 1
+	for _, sg := range segs {
+		if room <= 0 {
+			break
+		}
+		t := sg.s
+		if ansi.StringWidth(t) > room {
+			t = ansi.Truncate(t, room, "…")
+		}
+		room -= ansi.StringWidth(t)
+		b.WriteString(paint(sg.st, t))
+	}
+	if sel && room > 0 {
+		b.WriteString(paint(lipgloss.NewStyle(), strings.Repeat(" ", room)))
+	}
+	return lead + b.String()
 }
 
 func pad(s string, n int) string {
