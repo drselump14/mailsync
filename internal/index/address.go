@@ -49,6 +49,8 @@ func (x *Index) Addresses(ctx context.Context, q string, limit int) ([]Address, 
 	defer rows.Close()
 	lq := strings.ToLower(q)
 	byEmail := map[string]*Address{}
+	names := map[string]map[string]int{}  // email -> name -> count
+	spells := map[string]map[string]int{} // email -> spelling -> count
 	for rows.Next() {
 		var s, r string
 		if err := rows.Scan(&s, &r); err != nil {
@@ -65,13 +67,29 @@ func (x *Index) Addresses(ctx context.Context, q string, limit int) ([]Address, 
 				byEmail[em] = e
 			}
 			e.Count++
-			if a.Name != "" && e.Name == "" {
-				e.Name = a.Name
+			if spells[em] == nil {
+				spells[em], names[em] = map[string]int{}, map[string]int{}
+			}
+			spells[em][a.Address]++
+			if a.Name != "" {
+				names[em][a.Name]++
 			}
 		}
 	}
+	// Display the most common name/spelling (ties: alphabetical) so the
+	// result doesn't depend on row order.
+	pick := func(m map[string]int) string {
+		best, n := "", -1
+		for k, c := range m {
+			if c > n || (c == n && k < best) {
+				best, n = k, c
+			}
+		}
+		return best
+	}
 	out := make([]Address, 0, len(byEmail))
-	for _, a := range byEmail {
+	for em, a := range byEmail {
+		a.Email, a.Name = pick(spells[em]), pick(names[em])
 		out = append(out, *a)
 	}
 	sort.Slice(out, func(i, j int) bool {
