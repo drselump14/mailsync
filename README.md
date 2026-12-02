@@ -133,11 +133,22 @@ mailsync search '"weekly report"' OR 週報 account:work folder:INBOX
 
 Query syntax: words (all must match), `"phrase"`, `-exclude`, `a OR b`, `from:` `to:` `subject:` `body:`, `account:` `folder:`, `is:unread|read|flagged|replied|draft`, `after:` `before:` (YYYY-MM-DD).
 
-neomutt (results open as a read-only maildir of links):
+### Interactive search (fzf, kitty split)
+
+`mailsync search -i` opens an [fzf](https://github.com/junegunn/fzf) search UI:
+- results update as you type (hybrid ranking; `≈` marks mail matched by meaning only),
+- a preview pane shows the highlighted message,
+- **enter** opens the chosen message in neomutt, inside a read-only maildir of all results,
+- **ctrl-o** does the same but keeps the search open,
+- **esc** closes the search.
+
+Inside [kitty](https://sw.kovidgoyal.net/kitty/) with remote control enabled (`allow_remote_control yes`), the UI opens in a split next to neomutt, and neomutt stays usable. On enter, mailsync types `:source ~/.local/state/mailsync/search.muttrc` into the neomutt window. Outside kitty, the UI runs full-screen in place of neomutt. `--pane vsplit|hsplit|overlay|none` picks where it opens.
 
 ```muttrc
-macro index \\ "<shell-escape>mailsync search --prompt --limit 500 --maildir ~/.local/state/mailsync/search-results<enter><change-folder-readonly>~/.local/state/mailsync/search-results<enter><first-entry>" "search (mailsync)"
+macro index,pager \\ "<shell-escape>mailsync search -i<enter><enter-command>source ~/.local/state/mailsync/search.muttrc<enter>" "search (mailsync)"
 ```
+
+The non-interactive form still works: `mailsync search --prompt --limit 500 --maildir DIR`, then `<change-folder-readonly>DIR`. `mailsync show FILE` prints a message readably; the preview pane uses it.
 
 Measured on ~253k messages:
 - **Index:** 3.4 GB (notmuch's was 4.1 GB). The first build takes ~17 minutes.

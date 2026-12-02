@@ -112,11 +112,59 @@ func Extract(data []byte, maxBody int) Doc {
 	}
 	body, _ := io.ReadAll(io.LimitReader(m.Body, 4<<20))
 	var names []string
-	d.Body = text(textproto.MIMEHeader(m.Header), body, 0, maxBody, &names)
+	d.Body = text(textproto.MIMEHeader(m.Header), body, 0, maxBody, &names, false)
 	if len(names) > 0 { // attachment names are searchable too (as in notmuch)
 		d.Body = truncateBytes(d.Body+" "+strings.Join(names, " "), maxBody+1024)
 	}
 	return d
+}
+
+// Readable is like Extract but keeps the body's line structure (for
+// display), and lists attachment names separately.
+func Readable(data []byte, maxBody int) (Doc, []string) {
+	m, err := mail.ReadMessage(bytes.NewReader(data))
+	if err != nil {
+		return Doc{}, nil
+	}
+	d := Doc{
+		MessageID: strings.TrimSpace(m.Header.Get("Message-Id")),
+		Subject:   decode(m.Header.Get("Subject")),
+		From:      decode(m.Header.Get("From")),
+		To:        decode(strings.Join(nonEmpty(m.Header.Get("To"), m.Header.Get("Cc")), ", ")),
+	}
+	if t, err := m.Header.Date(); err == nil {
+		d.Date = t.Unix()
+	}
+	body, _ := io.ReadAll(io.LimitReader(m.Body, 4<<20))
+	var names []string
+	d.Body = text(textproto.MIMEHeader(m.Header), body, 0, maxBody, &names, true)
+	return d, names
+}
+
+func nonEmpty(ss ...string) []string {
+	var out []string
+	for _, s := range ss {
+		if strings.TrimSpace(s) != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+var (
+	blockRe  = regexp.MustCompile(`(?i)<br\s*/?>|</p>|</div>|</tr>|</li>|</h[1-6]>`)
+	spacesRe = regexp.MustCompile(`[ \t\x{a0}]+`)
+	blanksRe = regexp.MustCompile(`\n{3,}`)
+)
+
+// tidyLines collapses runs of spaces and blank lines, keeping line breaks.
+func tidyLines(t string) string {
+	t = strings.ReplaceAll(t, "\r\n", "\n")
+	lines := strings.Split(t, "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimSpace(spacesRe.ReplaceAllString(l, " "))
+	}
+	return strings.TrimSpace(blanksRe.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
 }
 
 func truncateBytes(t string, max int) string {
@@ -132,7 +180,7 @@ func truncateBytes(t string, max int) string {
 
 // text is like preview but returns up to max bytes and keeps quoted lines.
 // Attachment file names are appended to names.
-func text(h textproto.MIMEHeader, body []byte, depth, max int, names *[]string) string {
+func text(h textproto.MIMEHeader, body []byte, depth, max int, names *[]string, keepLines bool) string {
 	if depth > 5 {
 		return ""
 	}
@@ -157,7 +205,7 @@ func text(h textproto.MIMEHeader, body []byte, depth, max int, names *[]string) 
 			}
 			b, _ := io.ReadAll(io.LimitReader(part, 4<<20))
 			pt, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
-			s := text(part.Header, b, depth+1, max, names)
+			s := text(part.Header, b, depth+1, max, names, keepLines)
 			if pt == "text/html" {
 				if htmlText == "" {
 					htmlText = s
@@ -169,6 +217,9 @@ func text(h textproto.MIMEHeader, body []byte, depth, max int, names *[]string) 
 		// A plain part that is only a stub ("view in browser") next to a
 		// rich HTML part: index both, or the real content is missed.
 		if plain != "" && len(plain)*2 < len(htmlText) {
+			if keepLines {
+				return htmlText // display: the rich part is the real content
+			}
 			return truncateBytes(plain+" "+htmlText, max)
 		}
 		if plain != "" {
@@ -178,7 +229,13 @@ func text(h textproto.MIMEHeader, body []byte, depth, max int, names *[]string) 
 	case ctype == "text/plain" || ctype == "text/html":
 		t := decodeBody(h.Get("Content-Transfer-Encoding"), params["charset"], body)
 		if ctype == "text/html" {
+			if keepLines {
+				t = blockRe.ReplaceAllString(t, "\n")
+			}
 			t = html.UnescapeString(tagRe.ReplaceAllString(t, " "))
+		}
+		if keepLines {
+			return truncateBytes(tidyLines(t), max)
 		}
 		return truncateBytes(strings.Join(strings.Fields(t), " "), max)
 	}

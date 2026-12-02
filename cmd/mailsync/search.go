@@ -157,6 +157,10 @@ func searchCmd(ctx context.Context, cfgPath string, args []string) error {
 	mdir := fs.String("maildir", "", "write results as a maildir of symlinks (for neomutt/mutt)")
 	prompt := fs.Bool("prompt", false, "read the query from the terminal")
 	mode := fs.String("mode", "hybrid", "hybrid (keywords + meaning, local model) or keyword")
+	interactive := fs.Bool("i", false, "interactive (fzf, live results + preview; in a kitty split when run inside kitty)")
+	pane := fs.String("pane", "vsplit", "with -i in kitty: vsplit, hsplit, overlay or none")
+	inner := fs.Bool("inner", false, "internal: run the interactive UI here")
+	format := fs.String("format", "table", "output: table or fzf")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: mailsync search [flags] query...\n")
 		fs.PrintDefaults()
@@ -173,6 +177,13 @@ func searchCmd(ctx context.Context, cfgPath string, args []string) error {
 		return err
 	}
 	query := strings.Join(fs.Args(), " ")
+	if *interactive {
+		dir := *mdir
+		if dir == "" {
+			dir = stateFile(cfg, "search-results")
+		}
+		return isearch(ctx, cfg, cfgPath, isearchOpts{maildir: dir, pane: *pane, query: query, inner: *inner})
+	}
 	if *prompt {
 		tty, err := os.Open("/dev/tty")
 		if err != nil {
@@ -215,9 +226,16 @@ func searchCmd(ctx context.Context, cfgPath string, args []string) error {
 	if *mdir != "" {
 		return writeResults(*mdir, rs, query, took)
 	}
+	if *format == "fzf" {
+		printFzf(rs)
+		return nil
+	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	for _, r := range rs {
-		fmt.Fprintf(tw, "%s\\t%s\\t%s\\t%s\\t%s\n", r.Date.Format("2006-01-02"), r.Account, clip(fromName(r.From), 22), clip(r.Subject, 60), clip(r.Snippet, 70))
+		if r.Semantic {
+			r.Snippet = "≈ " + r.Snippet
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.Date.Format("2006-01-02"), r.Account, clip(fromName(r.From), 22), clip(r.Subject, 60), clip(r.Snippet, 70))
 	}
 	tw.Flush()
 	fmt.Fprintf(os.Stderr, "%d result(s) in %s\n", len(rs), took.Round(time.Microsecond))

@@ -262,6 +262,7 @@ type Result struct {
 	Path, Account, Folder, MessageID, Flags string
 	Subject, From, Snippet                  string
 	Date                                    time.Time
+	Semantic                                bool // matched by meaning only (no keyword hit)
 }
 
 // Search runs a query; results are ranked (bm25) when text terms are
@@ -304,6 +305,10 @@ func (x *Index) Search(ctx context.Context, query string, limit int) ([]Result, 
 		return nil, fmt.Errorf("search: %w", err)
 	}
 	ids := kw.ids
+	exact := map[int64]bool{}
+	for _, id := range kw.ids {
+		exact[id] = true
+	}
 	if semantic != "" {
 		sem, err := x.semanticIDs(ctx, q, semantic, max(limit, fuseDepth))
 		if err != nil {
@@ -330,10 +335,26 @@ func (x *Index) Search(ctx context.Context, query string, limit int) ([]Result, 
 	out := make([]Result, 0, len(ids))
 	for _, id := range ids { // keep phase-1 order
 		if r, ok := byID[id]; ok {
+			r.Semantic = !exact[id]
 			out = append(out, r)
 		}
 	}
 	return out, nil
+}
+
+// Terms returns a query's positive text terms (for highlighting).
+func Terms(query string) []string {
+	q, err := Parse(query)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, g := range q.Groups {
+		for _, t := range g {
+			out = append(out, t.Text)
+		}
+	}
+	return out
 }
 
 // fuseDepth is how many hits of each ranking take part in fusion.

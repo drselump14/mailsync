@@ -114,6 +114,7 @@ _mailsync() {
     'tui:live view of the daemon'
     'search:full-text search (any language, substrings)'
     'index:maintain the search index'
+    'show:print a message readably'
     'archive:archive message(s) piped from the mail client'
     'auth:authorize an account (opens the browser)'
     'token:check a token can be obtained'
@@ -148,6 +149,7 @@ _mailsync() {
         search)
           _arguments '--limit[max results]:count:' '--maildir[write results as a maildir]:dir:_files -/' \
             '--prompt[read the query from the terminal]' '--mode[ranking]:mode:(hybrid keyword)' \
+            '-i[interactive search (fzf; kitty split)]' '--pane[kitty pane]:pane:(vsplit hsplit overlay none)' '--format[output]:format:(table fzf)' \
             '*:query:_values -w "query" "from\:[sender]" "to\:[recipient]" "subject\:[subject]" "body\:[body]" "account\:[account]" "folder\:[folder]" "is\:unread" "is\:read" "is\:flagged" "is\:replied" "after\:[YYYY-MM-DD]" "before\:[YYYY-MM-DD]"' && ret=0 ;;
         config)             _arguments '1:subcommand:((show\:"print the effective config"))' && ret=0 ;;
         postsync|notmuch)

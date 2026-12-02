@@ -58,7 +58,8 @@ Commands:
   auth <account>                authorize the account's OAuth2 (opens browser)
   oauth <cmd> ...               built-in oama: access|renew|show|authorize|printenv|template
   token <account>               check that a token can be obtained (not printed)
-  search [flags] query...       full-text search (see mailsync search -h)
+  search [flags] query...       full-text search (see mailsync search -h; -i = interactive)
+  show [--highlight q] FILE     print a message readably
   index [update|status|rebuild|model] maintain the search index
   views [sync|status]           cross-account maildir views (@Inbox @Unread @Flagged @Sent)
   address <query>               address completion (mutt/neomutt query_command)
@@ -132,6 +133,8 @@ func main() {
 		err = viewsCmd(*cfgPath, args[1:])
 	case "search":
 		err = searchCmd(ctx, *cfgPath, args[1:])
+	case "show":
+		err = showCmd(args[1:])
 	case "index":
 		err = indexCmd(ctx, *cfgPath, args[1:])
 	case "__complete":
