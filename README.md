@@ -136,7 +136,7 @@ Query syntax: words (all must match), `"phrase"`, `-exclude`, `a OR b`, `from:` 
 neomutt (results open as a read-only maildir of links):
 
 ```muttrc
-macro index \\ "<shell-escape>mailsync search --prompt --limit 500 --maildir ~/.local/state/mailsync/search-results<enter><change-folder-readonly>~/.local/state/mailsync/search-results<enter>" "search (mailsync)"
+macro index \\ "<shell-escape>mailsync search --prompt --limit 500 --maildir ~/.local/state/mailsync/search-results<enter><change-folder-readonly>~/.local/state/mailsync/search-results<enter><first-entry>" "search (mailsync)"
 ```
 
 Measured on ~253k messages:
