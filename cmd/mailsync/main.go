@@ -23,7 +23,10 @@ import (
 	"github.com/drselump14/mailsync/internal/ctl"
 	"github.com/drselump14/mailsync/internal/daemon"
 	"github.com/drselump14/mailsync/internal/hooks"
+	"github.com/drselump14/mailsync/internal/layout"
+	"github.com/drselump14/mailsync/internal/maildir"
 	"github.com/drselump14/mailsync/internal/oauth"
+	"github.com/drselump14/mailsync/internal/status"
 	"github.com/drselump14/mailsync/internal/syncer"
 	"github.com/drselump14/mailsync/internal/tui"
 )
@@ -50,6 +53,7 @@ Commands:
   oauth <cmd> ...               built-in oama: access|renew|show|authorize|printenv|template
   token <account>               check that a token can be obtained (not printed)
   folders <account>             list server folders with message counts
+  plan <account>                read-only: what the next sync would do per folder
   postsync                      run the post-sync pipeline now (notmuch, commands)
   postsync check                check notmuch + notifier setup
   postsync test-notify          send a test notification
@@ -99,6 +103,8 @@ func main() {
 		err = verifyCondstore(ctx, *cfgPath, args[1:])
 	case "folders":
 		err = foldersCmd(ctx, *cfgPath, args[1:])
+	case "plan":
+		err = planCmd(ctx, *cfgPath, args[1:])
 	case "archive":
 		err = archiveCmd(ctx, *cfgPath, log, *verbose, args[1:])
 	case "oauth":
@@ -589,3 +595,111 @@ type multiFlag []string
 
 func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
+
+// planCmd: read-only pre-flight check of what the first sync would do.
+func planCmd(ctx context.Context, cfgPath string, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("plan: need <account>")
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	a, ok := cfg.Account(args[0])
+	if !ok {
+		return fmt.Errorf("unknown account %q", args[0])
+	}
+	c, err := syncer.Dial(ctx, cfg.General, *a, nil)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	list, err := c.List("", "*", nil).Collect()
+	if err != nil {
+		return err
+	}
+	lay := cfg.General.Layout(a)
+	mapped := map[string]bool{}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "SERVER FOLDER\tLOCAL\tSERVER\tLOCAL MSGS\tSTATUS ROWS\tLOCAL-ONLY\tVERDICT")
+	problems := 0
+	for _, mb := range list {
+		noselect := false
+		for _, at := range mb.Attrs {
+			if strings.EqualFold(string(at), string(imap.MailboxAttrNoSelect)) || strings.EqualFold(string(at), string(imap.MailboxAttrNonExistent)) {
+				noselect = true
+			}
+		}
+		if noselect || !a.WantFolder(mb.Mailbox) {
+			continue
+		}
+		f := lay.Resolve(mb.Mailbox, mb.Delim)
+		mapped[f.Local] = true
+		st, err := c.Status(mb.Mailbox, &imap.StatusOptions{NumMessages: true, UIDValidity: true}).Wait()
+		if err != nil {
+			fmt.Fprintf(tw, "%s\t%s\t-\t-\t-\t-\tERROR %v\n", mb.Mailbox, f.Local, err)
+			problems++
+			continue
+		}
+		server := int(*st.NumMessages)
+		dir := lay.MaildirPath(f)
+		local, foreign := 0, 0
+		_, dirErr := os.Stat(dir)
+		if dirErr == nil {
+			if idx, err := (maildir.Dir{Path: dir, MD5: f.MD5}).Scan(); err == nil {
+				local, foreign = len(idx.UIDs), len(idx.Foreign)
+			}
+		}
+		rows := -1
+		if _, err := os.Stat(lay.StatusPath(f)); err == nil {
+			if db, err := status.Open(lay.StatusPath(f)); err == nil {
+				if m, err := db.Load(); err == nil {
+					rows = len(m)
+				}
+				db.Close()
+			}
+		}
+		saved, _ := layout.ReadValidity(lay.RemoteValidityPath(f))
+		verdict := "ok"
+		switch {
+		case saved != 0 && saved != st.UIDValidity:
+			verdict = "UIDVALIDITY CHANGED: folder will be skipped"
+			problems++
+		case dirErr != nil || rows < 0:
+			verdict = fmt.Sprintf("new folder: will download %d", server)
+			if server > 500 {
+				verdict = "CHECK MAPPING: " + verdict
+				problems++
+			}
+		default:
+			if d := server - rows; d > 0 {
+				verdict = fmt.Sprintf("ok, ~%d to download", d)
+			}
+			if a.PushNew && foreign > 0 {
+				verdict += fmt.Sprintf(", %d to upload", foreign)
+			}
+		}
+		rs := "-"
+		if rows >= 0 {
+			rs = fmt.Sprint(rows)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\t%d\t%s\n", mb.Mailbox, f.Local, server, local, rs, foreign, verdict)
+	}
+	tw.Flush()
+	if ents, err := os.ReadDir(a.Maildir); err == nil {
+		var orphans []string
+		for _, e := range ents {
+			if e.IsDir() && !strings.HasPrefix(e.Name(), ".") && !mapped[e.Name()] {
+				orphans = append(orphans, e.Name())
+			}
+		}
+		if len(orphans) > 0 {
+			fmt.Printf("\nlocal folders not synced (excluded or gone on the server): %s\n", strings.Join(orphans, ", "))
+		}
+	}
+	_ = c.Logout().Wait()
+	if problems > 0 {
+		return fmt.Errorf("%d folder(s) need attention", problems)
+	}
+	return nil
+}

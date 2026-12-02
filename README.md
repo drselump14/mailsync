@@ -15,6 +15,7 @@ Requires Go 1.27+. Built on [go-imap v2](https://github.com/emersion/go-imap).
     mailsync auth work            # first time: oama authorize (browser flow)
     mailsync token work           # check that a token can be obtained
     mailsync folders work         # server folders, message counts, synced?
+    mailsync plan work            # read-only pre-flight: per folder, what the next sync would do
     mailsync verify-condstore 'work/[Gmail]/All Mail'   # read-only CONDSTORE self-check
     mailsync sync                 # one-shot, all accounts
     mailsync sync work/INBOX      # one-shot, one folder
