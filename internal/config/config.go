@@ -66,9 +66,16 @@ type Views struct {
 type Index struct {
 	Enabled *bool  `toml:"enabled" yaml:"enabled"` // default true
 	Path    string `toml:"path" yaml:"path"`       // default ~/.local/state/mailsync/index.db
+	// Semantic search: local Model2Vec embeddings, hybrid with keywords.
+	// Default on when the model is installed (mailsync index model).
+	Semantic *bool  `toml:"semantic" yaml:"semantic"`
+	Model    string `toml:"model" yaml:"model"` // model dir; default ~/.local/state/mailsync/models/potion-multilingual-128M
 }
 
 func (i Index) On() bool { return i.Enabled == nil || *i.Enabled }
+
+// SemanticOn: semantic search wanted (the model must still be installed).
+func (i Index) SemanticOn() bool { return i.On() && (i.Semantic == nil || *i.Semantic) }
 
 // Postsync runs after the notmuch stage for syncs that changed mail.
 type Postsync struct {
@@ -270,6 +277,10 @@ func (c *Config) normalize() error {
 		c.Index.Path = "~/.local/state/mailsync/index.db"
 	}
 	c.Index.Path = expand(c.Index.Path)
+	if c.Index.Model == "" {
+		c.Index.Model = "~/.local/state/mailsync/models/potion-multilingual-128M"
+	}
+	c.Index.Model = expand(c.Index.Model)
 	ps := &c.Postsync
 	if ps.Notifier == "" {
 		ps.Notifier = "terminal-notifier"

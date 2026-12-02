@@ -143,6 +143,26 @@ Measured on ~253k messages:
 - **Index:** 3.4 GB (notmuch's was 4.1 GB). The first build takes ~17 minutes.
 - **Japanese recall:** 5–200× more hits than notmuch, e.g. 会議: 1,129 vs 40.
 
+### Smart search (semantic, fully local)
+
+Search can also match by meaning, not only by exact words. For example, `invoice` also finds mail that says 請求書 or "payment due". Embeddings are computed inside mailsync with a static [Model2Vec](https://github.com/MinishLab/model2vec) model, [potion-multilingual-128M](https://huggingface.co/minishlab/potion-multilingual-128M) (MIT, 101 languages). The model runs in pure Go: no Python, no Ollama, no server. Mail text never leaves the process.
+
+```
+mailsync index model      # one-time: download the model (~530 MB, pinned revision, SHA-256 checked)
+mailsync index            # embed existing mail (the daemon also does this, and keeps it current)
+mailsync index status     # shows "semantic search: on, N/M messages embedded"
+```
+
+When the model is installed, `mailsync search` (and the neomutt `\` macro) uses **hybrid** ranking:
+- Exact (keyword) matches always come first. Their order is refined by meaning, using reciprocal rank fusion with the semantic ranking.
+- Remaining slots up to `--limit` are filled with mail that is similar in meaning but doesn't contain the words, if it is above a similarity threshold.
+- This helps most when keywords find few results, or when the mail is in another language. For example, `飛行機 予約` adds hundreds of flight and booking mails that never use those exact words.
+- Filters (`account:`, `folder:`, `is:`, `after:`/`before:`, `-term`) apply to both rankings.
+
+Use `--mode keyword` for exact matching only. To turn semantic search off, set `index.semantic: false`. The model location is set with `index.model`.
+
+Each message gets one 256-dimension vector, computed from its subject and the first 2,000 characters of its body. Vectors are stored int8-quantized in the index (~260 bytes per message, ~65 MB for 253k). Embedding 253k messages takes a few minutes; a hybrid search takes ~0.25 s.
+
 ## Archiving from neomutt/mutt
 
 **Recommended: tag-based archiving, native in the mail client.** Set `notmuch.archive_tag: archive`, and bind `e` to a notmuch tag change:

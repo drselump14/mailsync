@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/drselump14/mailsync/internal/config"
+	"github.com/drselump14/mailsync/internal/embed"
 	"github.com/drselump14/mailsync/internal/index"
 )
 
@@ -13,9 +14,33 @@ var indexStartDelay = 5 * time.Second
 // indexer keeps the search index current: a full incremental pass at
 // start, then per-account passes after syncs that changed mail.
 type indexer struct {
-	cfg  *config.Config
-	d    *Daemon
-	trig chan string
+	cfg   *config.Config
+	d     *Daemon
+	trig  chan string
+	model *embed.Model // loaded on first use (semantic search)
+}
+
+// embed computes vectors for new mail when semantic search is set up.
+func (ix *indexer) embed(ctx context.Context, x *index.Index) {
+	if !ix.cfg.Index.SemanticOn() || !embed.Installed(ix.cfg.Index.Model) {
+		return
+	}
+	if ix.model == nil {
+		m, err := embed.Load(ix.cfg.Index.Model)
+		if err != nil {
+			ix.d.log.Warn("semantic search: load model", "err", err)
+			return
+		}
+		ix.model = m
+	}
+	t0 := time.Now()
+	n, err := x.EmbedPending(ctx, ix.model, nil)
+	if err != nil && ctx.Err() == nil {
+		ix.d.log.Warn("semantic search: embedding failed", "err", err)
+	}
+	if n > 0 {
+		ix.d.log.Info("semantic search: embedded", "messages", n, "took", time.Since(t0).Round(time.Millisecond))
+	}
 }
 
 func (ix *indexer) notify(account string) {
@@ -60,6 +85,9 @@ func (ix *indexer) run(ctx context.Context) {
 		st, err := x.Update(ctx, srcs, nil)
 		if err == nil && st.Added > 1000 {
 			_ = x.Optimize()
+		}
+		if err == nil {
+			ix.embed(ctx, x)
 		}
 		x.Close()
 		if err != nil {

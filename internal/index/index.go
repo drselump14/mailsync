@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -49,7 +51,11 @@ const schemaVersion = 2
 // MaxBody is how much decoded body text is indexed per message.
 const MaxBody = 32 << 10
 
-type Index struct{ db *sql.DB }
+type Index struct {
+	db *sql.DB
+	// Embedder enables hybrid (keyword + semantic) ranking in Search.
+	Embedder Embedder
+}
 
 func Open(path string) (*Index, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -65,6 +71,7 @@ func Open(path string) (*Index, error) {
 	if v != schemaVersion {
 		// Older layout: start over (the next Update re-indexes everything).
 		for _, s := range []string{"DROP TRIGGER IF EXISTS docs_ai", "DROP TRIGGER IF EXISTS docs_ad",
+			"DROP TRIGGER IF EXISTS docs_ad_vec", "DROP TABLE IF EXISTS vecs",
 			"DROP TABLE IF EXISTS fts", "DROP TABLE IF EXISTS grams", "DROP TABLE IF EXISTS docs"} {
 			if _, err := db.Exec(s); err != nil {
 				db.Close()
@@ -72,7 +79,7 @@ func Open(path string) (*Index, error) {
 			}
 		}
 	}
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schema + vecSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("index schema: %w", err)
 	}
@@ -258,8 +265,11 @@ type Result struct {
 }
 
 // Search runs a query; results are ranked (bm25) when text terms are
-// present, else newest first. Duplicates (same Message-ID) are merged.
-// limit 0 = all results, without snippets (fast counting/listing).
+// present, else newest first. With an Embedder and a limit, text queries
+// are hybrid: keyword and semantic rankings merged by reciprocal rank
+// fusion, so mail about the same thing matches without the exact words.
+// Duplicates (same Message-ID) are merged. limit 0 = all results, without
+// snippets (fast counting/listing).
 func (x *Index) Search(ctx context.Context, query string, limit int) ([]Result, error) {
 	q, err := Parse(query)
 	if err != nil {
@@ -268,6 +278,10 @@ func (x *Index) Search(ctx context.Context, query string, limit int) ([]Result, 
 	where, args, match := q.sql()
 	if where == "" && match == "" {
 		return nil, fmt.Errorf("empty query")
+	}
+	semantic := ""
+	if x.Embedder != nil && limit > 0 {
+		semantic = q.semanticText()
 	}
 	// Phase 1: ranked ids only (cheap even for 40k matches).
 	var sqlq string
@@ -281,45 +295,193 @@ func (x *Index) Search(ctx context.Context, query string, limit int) ([]Result, 
 	} else {
 		sqlq = `SELECT d.id, coalesce(d.msgid,'') FROM docs d WHERE ` + where + ` ORDER BY d.date DESC`
 	}
-	rows, err := x.db.QueryContext(ctx, sqlq, args...)
+	kwLimit := limit
+	if semantic != "" {
+		kwLimit = max(limit, fuseDepth)
+	}
+	kw, err := x.rankedIDs(ctx, sqlq, args, kwLimit)
 	if err != nil {
 		return nil, fmt.Errorf("search: %w", err)
 	}
+	ids := kw.ids
+	if semantic != "" {
+		sem, err := x.semanticIDs(ctx, q, semantic, max(limit, fuseDepth))
+		if err != nil {
+			return nil, fmt.Errorf("semantic search: %w", err)
+		}
+		ids = fuse(kw, sem, limit)
+	}
+	// Phase 2: details (+ snippets when a limit is set) for those ids only.
+	byID := map[int64]Result{}
+	if limit > 0 && match != "" {
+		if err := x.details(ctx, ids, match, byID); err != nil {
+			return nil, err
+		}
+	}
+	var rest []int64
+	for _, id := range ids {
+		if _, ok := byID[id]; !ok {
+			rest = append(rest, id) // no snippet (no keyword hit, or no limit)
+		}
+	}
+	if err := x.details(ctx, rest, "", byID); err != nil {
+		return nil, err
+	}
+	out := make([]Result, 0, len(ids))
+	for _, id := range ids { // keep phase-1 order
+		if r, ok := byID[id]; ok {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// fuseDepth is how many hits of each ranking take part in fusion.
+const fuseDepth = 200
+
+// semanticMin: weaker semantic neighbors are noise.
+const semanticMin = 0.35
+
+type ranking struct {
+	ids  []int64
+	keys []string // dedupe key (Message-ID or "#id") per id
+}
+
+func dedupeKey(id int64, msgid string) string {
+	if msgid == "" {
+		return fmt.Sprint("#", id)
+	}
+	return msgid
+}
+
+// rankedIDs runs a phase-1 query (id, msgid rows), deduplicating.
+func (x *Index) rankedIDs(ctx context.Context, sqlq string, args []any, limit int) (ranking, error) {
+	var r ranking
+	rows, err := x.db.QueryContext(ctx, sqlq, args...)
+	if err != nil {
+		return r, err
+	}
+	defer rows.Close()
 	seen := map[string]bool{}
-	var ids []int64
 	for rows.Next() {
 		var id int64
 		var mid string
 		if err := rows.Scan(&id, &mid); err != nil {
-			rows.Close()
-			return nil, err
+			return r, err
 		}
-		key := mid
-		if key == "" {
-			key = fmt.Sprint("#", id)
-		}
+		key := dedupeKey(id, mid)
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		ids = append(ids, id)
-		if limit > 0 && len(ids) >= limit {
+		r.ids = append(r.ids, id)
+		r.keys = append(r.keys, key)
+		if limit > 0 && len(r.ids) >= limit {
 			break
 		}
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
+	return r, rows.Err()
+}
+
+// semanticIDs ranks by vector similarity, keeping only messages that pass
+// the query's non-text filters (account, folder, flags, dates, -terms).
+func (x *Index) semanticIDs(ctx context.Context, q *Query, text string, k int) (ranking, error) {
+	v := x.Embedder.Embed(text)
+	hits, err := x.nearest(ctx, v, 4*k, semanticMin)
+	if err != nil || len(hits) == 0 {
+		return ranking{}, err
 	}
-	// Phase 2: details (+ snippets when a limit is set) for those ids only.
-	out := make([]Result, 0, len(ids))
-	snip := limit > 0 && match != ""
+	fq := *q
+	fq.Groups = nil
+	where, args, _ := fq.sql()
+	ok := map[int64]string{}
+	for start := 0; start < len(hits); start += 500 {
+		chunk := hits[start:min(start+500, len(hits))]
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		qa := make([]any, 0, len(chunk)+len(args))
+		for _, h := range chunk {
+			qa = append(qa, h.id)
+		}
+		sqlq := `SELECT d.id, coalesce(d.msgid,'') FROM docs d WHERE d.id IN (` + ph + `)`
+		if where != "" {
+			sqlq += " AND " + where
+			qa = append(qa, args...)
+		}
+		rows, err := x.db.QueryContext(ctx, sqlq, qa...)
+		if err != nil {
+			return ranking{}, err
+		}
+		for rows.Next() {
+			var id int64
+			var mid string
+			if err := rows.Scan(&id, &mid); err != nil {
+				rows.Close()
+				return ranking{}, err
+			}
+			ok[id] = mid
+		}
+		rows.Close()
+	}
+	var r ranking
+	seen := map[string]bool{}
+	for _, h := range hits {
+		mid, pass := ok[h.id]
+		if !pass {
+			continue
+		}
+		key := dedupeKey(h.id, mid)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		r.ids = append(r.ids, h.id)
+		r.keys = append(r.keys, key)
+		if len(r.ids) >= k {
+			break
+		}
+	}
+	return r, nil
+}
+
+// fuse merges two rankings: keyword matches first, ordered by reciprocal
+// rank fusion (k=60) so the semantic ranking refines their order, then
+// semantic-only matches. Exact matches are never displaced by merely
+// similar mail. Keyed by Message-ID; a keyword-ranked copy is preferred.
+func fuse(kw, sem ranking, limit int) []int64 {
+	const k = 60.0
+	score := map[string]float64{}
+	rep := map[string]int64{}
+	for i, key := range kw.keys {
+		rep[key] = kw.ids[i]
+		score[key] += 1 / (k + float64(i+1))
+	}
+	var extra []int64
+	for i, key := range sem.keys {
+		if _, ok := rep[key]; ok {
+			score[key] += 1 / (k + float64(i+1))
+		} else {
+			extra = append(extra, sem.ids[i])
+		}
+	}
+	order := slices.Clone(kw.keys)
+	sort.SliceStable(order, func(i, j int) bool { return score[order[i]] > score[order[j]] })
+	out := make([]int64, 0, limit)
+	for _, key := range order {
+		out = append(out, rep[key])
+	}
+	out = append(out, extra...)
+	return out[:min(limit, len(out))]
+}
+
+// details fills byID for ids; with match set, snippets come from FTS (and
+// ids that don't match it are left out).
+func (x *Index) details(ctx context.Context, ids []int64, match string, byID map[int64]Result) error {
 	for start := 0; start < len(ids); start += 500 {
 		chunk := ids[start:min(start+500, len(ids))]
 		ph := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
 		cargs := make([]any, 0, len(chunk)+1)
 		var detail string
-		if snip {
+		if match != "" {
 			detail = `SELECT d.id, d.path, d.account, d.folder, coalesce(d.msgid,''), d.flags, coalesce(d.subject,''), coalesce(d.sender,''), coalesce(d.date,0),
 				snippet(fts, 3, '[', ']', '…', 12) FROM fts JOIN docs d ON d.id = fts.rowid WHERE fts MATCH ? AND fts.rowid IN (` + ph + `)`
 			cargs = append(cargs, match)
@@ -332,27 +494,24 @@ func (x *Index) Search(ctx context.Context, query string, limit int) ([]Result, 
 		}
 		r2, err := x.db.QueryContext(ctx, detail, cargs...)
 		if err != nil {
-			return nil, fmt.Errorf("search details: %w", err)
+			return fmt.Errorf("search details: %w", err)
 		}
-		byID := map[int64]Result{}
 		for r2.Next() {
 			var r Result
 			var id, date int64
 			if err := r2.Scan(&id, &r.Path, &r.Account, &r.Folder, &r.MessageID, &r.Flags, &r.Subject, &r.From, &date, &r.Snippet); err != nil {
 				r2.Close()
-				return nil, err
+				return err
 			}
 			r.Date = time.Unix(date, 0)
 			byID[id] = r
 		}
 		r2.Close()
-		for _, id := range chunk { // keep phase-1 order
-			if r, ok := byID[id]; ok {
-				out = append(out, r)
-			}
+		if err := r2.Err(); err != nil {
+			return err
 		}
 	}
-	return out, nil
+	return nil
 }
 
 // PathOf returns a file path for a Message-ID ("" if not indexed).

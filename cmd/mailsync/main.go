@@ -59,7 +59,7 @@ Commands:
   oauth <cmd> ...               built-in oama: access|renew|show|authorize|printenv|template
   token <account>               check that a token can be obtained (not printed)
   search [flags] query...       full-text search (see mailsync search -h)
-  index [update|status|rebuild] maintain the search index
+  index [update|status|rebuild|model] maintain the search index
   views [sync|status]           cross-account maildir views (@Inbox @Unread @Flagged @Sent)
   address <query>               address completion (mutt/neomutt query_command)
   inbox [--unread] [-i] [--json|--alfred|--count]

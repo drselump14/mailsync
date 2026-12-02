@@ -18,6 +18,7 @@ import (
 
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/daemon"
+	"github.com/drselump14/mailsync/internal/embed"
 	"github.com/drselump14/mailsync/internal/index"
 	"github.com/drselump14/mailsync/internal/secret"
 	"github.com/drselump14/mailsync/internal/views"
@@ -31,7 +32,37 @@ func indexSources(cfg *config.Config) []index.Source {
 	return out
 }
 
-// indexCmd: mailsync index [update|status|rebuild]
+// loadEmbedder returns the local embedding model, or nil when semantic
+// search is off or the model isn't installed.
+func loadEmbedder(cfg *config.Config) (*embed.Model, error) {
+	if !cfg.Index.SemanticOn() || !embed.Installed(cfg.Index.Model) {
+		return nil, nil
+	}
+	return embed.Load(cfg.Index.Model)
+}
+
+// embedPending computes missing vectors, with terminal progress.
+func embedPending(ctx context.Context, cfg *config.Config, x *index.Index) error {
+	m, err := loadEmbedder(cfg)
+	if err != nil || m == nil {
+		return err
+	}
+	defer m.Close()
+	last := time.Now()
+	n, err := x.EmbedPending(ctx, m, func(done, total int) {
+		if time.Since(last) > time.Second || done == total {
+			fmt.Fprintf(os.Stderr, "\rembedding %d/%d", done, total)
+			last = time.Now()
+		}
+	})
+	if n > 0 {
+		fmt.Fprintln(os.Stderr)
+		fmt.Printf("semantic: %d message(s) embedded\n", n)
+	}
+	return err
+}
+
+// indexCmd: mailsync index [update|status|rebuild|model]
 func indexCmd(ctx context.Context, cfgPath string, args []string) error {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
@@ -40,6 +71,22 @@ func indexCmd(ctx context.Context, cfgPath string, args []string) error {
 	sub := "update"
 	if len(args) > 0 {
 		sub = args[0]
+	}
+	if sub == "model" {
+		fmt.Printf("downloading %s (pinned, checksum-verified) to %s\n", embed.DefaultRepo, cfg.Index.Model)
+		last := time.Now()
+		err := embed.Fetch(ctx, cfg.Index.Model, func(file string, done, total int64) {
+			if time.Since(last) > 500*time.Millisecond || done == total {
+				fmt.Fprintf(os.Stderr, "\r%s %.0f/%.0f MB", file, float64(done)/1e6, float64(total)/1e6)
+				last = time.Now()
+			}
+		})
+		fmt.Fprintln(os.Stderr)
+		if err != nil {
+			return err
+		}
+		fmt.Println("model installed; run `mailsync index` (or let the daemon) embed your mail")
+		return nil
 	}
 	if sub == "rebuild" {
 		for _, suf := range []string{"", "-wal", "-shm"} {
@@ -69,11 +116,20 @@ func indexCmd(ctx context.Context, cfgPath string, args []string) error {
 			_ = x.Optimize()
 		}
 		fmt.Println("index:", st)
-		return nil
+		return embedPending(ctx, cfg, x)
 	case "status":
 		n, err := x.Count()
 		if err != nil {
 			return err
+		}
+		switch {
+		case !cfg.Index.SemanticOn():
+			fmt.Println("semantic search: off (index.semantic: false)")
+		case !embed.Installed(cfg.Index.Model):
+			fmt.Println("semantic search: model not installed (mailsync index model)")
+		default:
+			nv, _ := x.VecCount()
+			fmt.Printf("semantic search: on, %d/%d messages embedded\n", nv, n)
 		}
 		var size int64
 		for _, suf := range []string{"", "-wal"} {
@@ -84,7 +140,7 @@ func indexCmd(ctx context.Context, cfgPath string, args []string) error {
 		fmt.Printf("%s: %d messages, %.1f MB\n", cfg.Index.Path, n, float64(size)/1e6)
 		return nil
 	}
-	return fmt.Errorf("usage: mailsync index [update|status|rebuild]")
+	return fmt.Errorf("usage: mailsync index [update|status|rebuild|model]")
 }
 
 const searchHelp = `query syntax:
@@ -100,6 +156,7 @@ func searchCmd(ctx context.Context, cfgPath string, args []string) error {
 	limit := fs.Int("limit", 50, "max results (0 = all)")
 	mdir := fs.String("maildir", "", "write results as a maildir of symlinks (for neomutt/mutt)")
 	prompt := fs.Bool("prompt", false, "read the query from the terminal")
+	mode := fs.String("mode", "hybrid", "hybrid (keywords + meaning, local model) or keyword")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: mailsync search [flags] query...\n")
 		fs.PrintDefaults()
@@ -136,6 +193,20 @@ func searchCmd(ctx context.Context, cfgPath string, args []string) error {
 	}
 	defer x.Close()
 	t0 := time.Now()
+	switch *mode {
+	case "hybrid":
+		m, err := loadEmbedder(cfg)
+		if err != nil {
+			return err
+		}
+		if m != nil {
+			defer m.Close()
+			x.Embedder = m
+		}
+	case "keyword":
+	default:
+		return fmt.Errorf("--mode: hybrid or keyword")
+	}
 	rs, err := x.Search(ctx, query, *limit)
 	if err != nil {
 		return err

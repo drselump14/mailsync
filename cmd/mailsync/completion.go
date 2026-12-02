@@ -144,10 +144,10 @@ _mailsync() {
         verify-condstore)   _arguments '1:account/folder:__mailsync_folders' && ret=0 ;;
         archive)            _arguments '*--id[Message-ID to archive]:message id:' && ret=0 ;;
         completion)         _arguments '1:shell:(zsh)' && ret=0 ;;
-        index)              _arguments '1:subcommand:((update\:"index new/changed mail" status\:"size and message count" rebuild\:"rebuild from scratch"))' && ret=0 ;;
+        index)              _arguments '1:subcommand:((update\:"index new/changed mail" status\:"size and message count" rebuild\:"rebuild from scratch" model\:"download the local semantic search model"))' && ret=0 ;;
         search)
           _arguments '--limit[max results]:count:' '--maildir[write results as a maildir]:dir:_files -/' \
-            '--prompt[read the query from the terminal]' \
+            '--prompt[read the query from the terminal]' '--mode[ranking]:mode:(hybrid keyword)' \
             '*:query:_values -w "query" "from\:[sender]" "to\:[recipient]" "subject\:[subject]" "body\:[body]" "account\:[account]" "folder\:[folder]" "is\:unread" "is\:read" "is\:flagged" "is\:replied" "after\:[YYYY-MM-DD]" "before\:[YYYY-MM-DD]"' && ret=0 ;;
         config)             _arguments '1:subcommand:((show\:"print the effective config"))' && ret=0 ;;
         postsync|notmuch)
