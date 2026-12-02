@@ -339,8 +339,13 @@ func (x *Index) Search(ctx context.Context, query string, limit int) ([]Result, 
 // fuseDepth is how many hits of each ranking take part in fusion.
 const fuseDepth = 200
 
-// semanticMin: weaker semantic neighbors are noise.
-const semanticMin = 0.35
+// Semantic-only matches must reach semanticMin and be within
+// semanticSpread of the best one; weaker neighbors are noise (e.g. any
+// mail from the same company).
+const (
+	semanticMin    = 0.45
+	semanticSpread = 0.15
+)
 
 type ranking struct {
 	ids  []int64
@@ -391,6 +396,9 @@ func (x *Index) semanticIDs(ctx context.Context, q *Query, text string, k int) (
 	if err != nil || len(hits) == 0 {
 		return ranking{}, err
 	}
+	cut := hits[0].score - semanticSpread
+	n := sort.Search(len(hits), func(i int) bool { return hits[i].score < cut })
+	hits = hits[:n]
 	fq := *q
 	fq.Groups = nil
 	where, args, _ := fq.sql()

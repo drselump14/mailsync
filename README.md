@@ -155,7 +155,7 @@ mailsync index status     # shows "semantic search: on, N/M messages embedded"
 
 When the model is installed, `mailsync search` (and the neomutt `\` macro) uses **hybrid** ranking:
 - Exact (keyword) matches always come first. Their order is refined by meaning, using reciprocal rank fusion with the semantic ranking.
-- Remaining slots up to `--limit` are filled with mail that is similar in meaning but doesn't contain the words, if it is above a similarity threshold.
+- Remaining slots up to `--limit` are filled with mail that is similar in meaning but doesn't contain the words. To qualify, it needs a similarity of at least 0.45 and must be within 0.15 of the best match, so mail that merely shares a company name ("Google …") doesn't flood the results.
 - This helps most when keywords find few results, or when the mail is in another language. For example, `飛行機 予約` adds hundreds of flight and booking mails that never use those exact words.
 - Filters (`account:`, `folder:`, `is:`, `after:`/`before:`, `-term`) apply to both rankings.
 
