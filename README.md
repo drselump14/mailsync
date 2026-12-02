@@ -140,7 +140,8 @@ Query syntax: words (all must match), `"phrase"`, `-exclude`, `a OR b`, `from:` 
 - a preview pane shows the highlighted message,
 - **enter** opens the chosen message in neomutt, inside a read-only maildir of all results,
 - **ctrl-o** does the same but keeps the search open,
-- **esc** closes the search.
+- the query line has vim-style modes: **esc** switches to normal mode (`[N]` in the prompt): `h l w b e 0 ^ $` move, `x X D` delete, `i a A I s S C` return to insert mode, `j k` move through results, `g G` jump to the first or last result,
+- **esc** in normal mode (or **q**) closes the search.
 
 Inside [kitty](https://sw.kovidgoyal.net/kitty/) with remote control enabled (`allow_remote_control yes`), the UI opens as an overlay on top of neomutt (back to neomutt when done). On enter, mailsync types `:source ~/.local/state/mailsync/search.muttrc` into the neomutt window. Outside kitty, the UI runs full-screen in place of neomutt. `--pane overlay|vsplit|hsplit|none` picks where it opens (vsplit keeps neomutt visible beside it).
 

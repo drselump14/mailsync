@@ -110,10 +110,10 @@ func isearchLoop(ctx context.Context, cfg *config.Config, cfgPath, self, muttrc 
 	logf := shq(stateFile(cfg, "search.log"))
 	// The prompt carries the sort order (fzf exports it as $FZF_PROMPT):
 	// "mail> " = newest first, "relevance> " = best match first.
-	search := "s=date; [ \"$FZF_PROMPT\" = 'relevance> ' ] && s=relevance; " +
+	search := "s=date; case \"$FZF_PROMPT\" in *relevance*) s=relevance;; esac; " +
 		base + " search --format fzf --limit 300 --sort $s -- {q} 2>>" + logf + " || true"
 	reload := "reload(sleep 0.1; " + search + ")"
-	toggle := `transform-prompt([ "$FZF_PROMPT" = 'mail> ' ] && echo 'relevance> ' || echo 'mail> ')+reload(` + search + ")"
+	toggle := `transform-prompt(printf %s "$FZF_PROMPT" | sed 's/relevance> /mail> /;t;s/mail> /relevance> /')+reload(` + search + ")"
 	isearchLog(cfg, "ui start: inner=%v neomutt-window=%q TERM=%q SHELL=%q", o.inner, os.Getenv("MAILSYNC_NEOMUTT_WINDOW"), os.Getenv("TERM"), os.Getenv("SHELL"))
 	query := o.query
 	prompt := "mail> "
@@ -122,16 +122,18 @@ func isearchLoop(ctx context.Context, cfg *config.Config, cfgPath, self, muttrc 
 	target := os.Getenv("MAILSYNC_NEOMUTT_WINDOW")
 	to := os.Getenv("MAILSYNC_KITTY_TO")
 	for {
-		cmd := exec.CommandContext(ctx, "fzf",
+		args := []string{
 			"--ansi", "--disabled", "--no-sort", "--layout=reverse", "--info=inline-right",
 			"--delimiter=\t", "--with-nth=2..", "--print-query", "--expect=ctrl-o",
 			"--query", query, "--prompt", prompt,
-			"--bind", "enter:"+remember+"accept", "--bind", "ctrl-o:"+remember+"accept",
-			"--header", "enter: open · ctrl-o: open, keep searching · ctrl-s: newest/relevance · esc: close · ≈ similar meaning\n"+
+			"--bind", "enter:" + remember + "accept", "--bind", "ctrl-o:" + remember + "accept",
+			"--header", "enter: open · ctrl-o: open, keep searching · ctrl-s: newest/relevance · esc: vim normal mode (esc again/q: close) · ≈ similar meaning\n" +
 				"from: to: subject: account: folder: is:unread after:YYYY-MM-DD -word \"phrase\"",
-			"--bind", "start:"+reload, "--bind", "change:"+reload, "--bind", "ctrl-s:"+toggle,
-			"--preview", base+" show --highlight {q} -- {1}",
-			"--preview-window", "down,55%,wrap,border-top")
+			"--bind", "start:" + vimInsert + "+" + reload, "--bind", "change:" + reload, "--bind", "ctrl-s:" + toggle,
+			"--preview", base + " show --highlight {q} -- {1}",
+			"--preview-window", "down,55%,wrap,border-top"}
+		args = append(args, vimBinds()...)
+		cmd := exec.CommandContext(ctx, "fzf", args...)
 		cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
 		out, err := cmd.Output()
 		if err != nil { // esc / ctrl-c / no selection
@@ -158,6 +160,58 @@ func isearchLoop(ctx context.Context, cfg *config.Config, cfgPath, self, muttrc 
 			return nil
 		}
 	}
+}
+
+// Vim-style modal editing for the fzf query line. fzf has no modes, so
+// normal-mode keys are bound up front and unbound in insert mode (where
+// they type text); the prompt shows "[N] " in normal mode.
+var vimNormal = [][2]string{
+	{"h", "backward-char"}, {"l", "forward-char"}, {"w", "forward-word"}, {"e", "forward-word"},
+	{"b", "backward-word"}, {"0", "beginning-of-line"}, {"^", "beginning-of-line"}, {"$", "end-of-line"},
+	{"x", "delete-char"}, {"X", "backward-delete-char"}, {"D", "kill-line"},
+	{"j", "down"}, {"k", "up"}, {"g", "first"}, {"G", "last"}, {"q", "abort"},
+	{"i", "INSERT"}, {"a", "forward-char+INSERT"}, {"A", "end-of-line+INSERT"},
+	{"I", "beginning-of-line+INSERT"}, {"s", "delete-char+INSERT"}, {"S", "clear-query+INSERT"},
+	{"C", "kill-line+INSERT"},
+}
+
+// vimKeys: every key with a normal-mode binding, plus the remaining
+// letters/digits (ignored in normal mode instead of typed).
+func vimKeys() []string {
+	seen := map[string]bool{}
+	var keys []string
+	for _, b := range vimNormal {
+		seen[b[0]] = true
+		keys = append(keys, b[0])
+	}
+	for _, r := range "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ123456789" {
+		if k := string(r); !seen[k] {
+			keys = append(keys, k)
+		}
+	}
+	return keys
+}
+
+var (
+	vimInsert = "unbind(" + strings.Join(vimKeys(), ",") + ")+transform-prompt(printf %s \"$FZF_PROMPT\" | sed 's/^\\[N\\] //')"
+)
+
+func vimBinds() []string {
+	var out []string
+	bound := map[string]bool{}
+	for _, b := range vimNormal {
+		out = append(out, "--bind", b[0]+":"+strings.ReplaceAll(b[1], "INSERT", vimInsert))
+		bound[b[0]] = true
+	}
+	for _, k := range vimKeys() {
+		if !bound[k] {
+			out = append(out, "--bind", k+":ignore")
+		}
+	}
+	// esc: insert -> normal; normal -> close
+	out = append(out, "--bind", `esc:transform:case "$FZF_PROMPT" in "[N] "*) echo abort;; *) echo "rebind(`+
+		strings.Join(vimKeys(), ",")+`)+change-prompt([N] $FZF_PROMPT)";; esac`)
+	return out
 }
 
 // chooseResult writes the full result set as a maildir and a muttrc
