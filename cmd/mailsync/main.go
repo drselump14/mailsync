@@ -405,12 +405,12 @@ func verifyCondstore(ctx context.Context, cfgPath string, args []string) error {
 	bad := false
 	for _, tc := range cases {
 		t := time.Now()
-		got, inc, err := syncer.RemoteFlags(c, sel, tc.prev, tc.st)
+		got, mode, err := syncer.RemoteFlags(c, sel, tc.prev, tc.st)
 		if err != nil {
 			return err
 		}
-		verdict := "same as full"
-		if !inc {
+		verdict := "same as full (" + mode + ")"
+		if mode == syncer.ModeFull {
 			verdict = "fell back to full!"
 			bad = true
 		} else if !maps.Equal(got, full) {

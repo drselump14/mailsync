@@ -69,28 +69,38 @@ func fetchFlags(c *imapclient.Client, set imap.UIDSet, since uint64) (map[uint32
 //   - UIDs with no status row (e.g. status rebuilt by offlineimap) get a
 //     plain FLAGS fetch.
 //
-// The bool reports whether incremental mode was used.
-func RemoteFlags(c *imapclient.Client, sel *imap.SelectData, prev ModState, st map[uint32]string) (map[uint32]string, bool, error) {
+// Sync modes reported per folder.
+const (
+	ModeEmpty       = "empty"       // no messages on the server
+	ModeFull        = "full"        // UID FETCH 1:* FLAGS
+	ModeUnchanged   = "unchanged"   // CONDSTORE: nothing changed, nothing fetched
+	ModeIncremental = "incremental" // CONDSTORE: UID SEARCH + FETCH CHANGEDSINCE
+)
+
+// The string reports which mode was used (Mode* constants).
+func RemoteFlags(c *imapclient.Client, sel *imap.SelectData, prev ModState, st map[uint32]string) (map[uint32]string, string, error) {
 	if sel.NumMessages == 0 {
-		return map[uint32]string{}, false, nil
+		return map[uint32]string{}, ModeEmpty, nil
 	}
 	all := imap.UIDSet{{Start: 1, Stop: 0}}
 	if sel.HighestModSeq == 0 || prev.UIDValidity != sel.UIDValidity || prev.ModSeq == 0 ||
 		prev.ModSeq > sel.HighestModSeq || len(st) == 0 {
 		m, err := fetchFlags(c, all, 0)
-		return m, false, err
+		return m, ModeFull, err
 	}
 
+	mode := ModeIncremental
 	var uids []uint32
 	if prev.ModSeq == sel.HighestModSeq && prev.UIDNext == uint32(sel.UIDNext) && prev.Exists == sel.NumMessages &&
 		uint32(len(st)) == sel.NumMessages {
 		for u := range st {
 			uids = append(uids, u)
 		}
+		mode = ModeUnchanged
 	} else {
 		data, err := c.UIDSearch(&imap.SearchCriteria{}, nil).Wait()
 		if err != nil {
-			return nil, true, fmt.Errorf("uid search: %w", err)
+			return nil, mode, fmt.Errorf("uid search: %w", err)
 		}
 		for _, u := range data.AllUIDs() {
 			uids = append(uids, uint32(u))
@@ -101,7 +111,7 @@ func RemoteFlags(c *imapclient.Client, sel *imap.SelectData, prev ModState, st m
 	if prev.ModSeq < sel.HighestModSeq {
 		var err error
 		if changed, err = fetchFlags(c, all, prev.ModSeq); err != nil {
-			return nil, true, err
+			return nil, mode, err
 		}
 	}
 
@@ -119,11 +129,11 @@ func RemoteFlags(c *imapclient.Client, sel *imap.SelectData, prev ModState, st m
 	if len(unknown) > 0 {
 		m, err := fetchFlags(c, imap.UIDSetNum(unknown...), 0)
 		if err != nil {
-			return nil, true, err
+			return nil, mode, err
 		}
 		for u, f := range m {
 			remote[u] = f
 		}
 	}
-	return remote, true, nil
+	return remote, mode, nil
 }

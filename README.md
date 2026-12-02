@@ -79,6 +79,11 @@ Verified against offlineimap 8.0.3:
   - It falls back to a full `UID FETCH 1:* FLAGS` on the first sync, when UIDVALIDITY changed, or when the status DB is empty.
   - Measured on a ~200k-message Gmail All Mail: full fetch 68 s, nothing changed 24 ms, changes since an older MODSEQ 3.5 s.
   - Check it on any folder (read-only): `mailsync verify-condstore <acct>/<folder>`.
+  - Each folder reports its mode in the sync summary (`· 1 unchanged, 2 incremental, 1 full`), the daemon log (`mode=`) and the TUI (`[incremental]`):
+    - `unchanged`: nothing changed, nothing fetched
+    - `incremental`: UID SEARCH + CHANGEDSINCE
+    - `full`: full flag fetch
+    - `empty`: the folder has no messages
 - **IDLE:** one connection per folder listed in `idle`. EXISTS, EXPUNGE or FETCH from the server triggers a sync of that folder.
 - **OAuth2 / oama:** each login runs `oama access`. If the server rejects the token, mailsync runs `oama renew` and retries once. If that fails too, the account goes to `needs-reauth` and you get a notification (with `notify = true`). Fix it with `mailsync auth <acct>`.
 - **`postsync_hook` (per account):** runs after any sync of that account that changed something. It gets `MAILSYNC_ACCOUNT` and `MAILSYNC_NEW` (the number of new messages).

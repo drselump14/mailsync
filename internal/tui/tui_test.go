@@ -40,7 +40,7 @@ func fixture() Model {
 	m.width, m.height = 120, 20
 	m.status = []ctl.Status{
 		{Account: "work", State: "syncing", Started: now.Add(-7 * time.Second),
-			Progress: &ctl.Progress{Phase: "downloading", Folder: "INBOX", FolderIndex: 2, FolderCount: 4, Done: 10, Total: 40}},
+			Progress: &ctl.Progress{Phase: "downloading", Mode: "incremental", Folder: "INBOX", FolderIndex: 2, FolderCount: 4, Done: 10, Total: 40}},
 		{Account: "home", State: "idle", LastSync: now.Add(-90 * time.Second), NextSync: now.Add(3 * time.Minute),
 			LastResult: "3 folders, +2 new", Watching: []string{"INBOX"}},
 		{Account: "old", State: "needs-reauth", LastError: "authentication failed"},
@@ -53,7 +53,7 @@ func fixture() Model {
 func TestView(t *testing.T) {
 	v := plain(fixture().View())
 	for _, want := range []string{
-		"● daemon", "work", "syncing", "31%", "2/4 INBOX · downloading 10/40", "7s",
+		"● daemon", "work", "syncing", "31%", "2/4 INBOX · downloading 10/40 [incremental]", "7s",
 		"home", "idle", "last 1m30s ago · next in 3m00s", "✓ 3 folders, +2 new",
 		"needs-reauth", "✗ authentication failed",
 		"10:00:00 home sync ok", "10:00:00 old auth failed", "s sync",

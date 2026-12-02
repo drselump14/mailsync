@@ -191,6 +191,17 @@ func Fraction(p *ctl.Progress) float64 {
 	return min(1, max(0, f/float64(p.FolderCount)))
 }
 
+// modeStyle: green for the cheap CONDSTORE paths, yellow for a full fetch.
+func modeStyle(mode string) lipgloss.Style {
+	switch mode {
+	case "unchanged", "incremental":
+		return sOK
+	case "full":
+		return sWarn
+	}
+	return sDim
+}
+
 func bar(frac float64) string {
 	n := int(frac*barWidth + 0.5)
 	return sBarFull.Render(strings.Repeat("█", n)) + sBarNone.Render(strings.Repeat("░", barWidth-n))
@@ -252,6 +263,9 @@ func (m Model) accountLines(s ctl.Status, selected bool) []string {
 		}
 		if p.Total > 0 {
 			where += fmt.Sprintf(" %d/%d", p.Done, p.Total)
+		}
+		if p.Mode != "" {
+			where += " " + modeStyle(p.Mode).Render("["+p.Mode+"]")
 		}
 		detail += where + sDim.Render("  "+short(now.Sub(s.Started)))
 	} else {

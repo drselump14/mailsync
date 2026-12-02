@@ -48,7 +48,8 @@ type Syncer struct {
 
 // Progress describes where a running sync is.
 type Progress struct {
-	Phase       string `json:"phase"` // connecting|listing|checking|pushing|downloading
+	Phase       string `json:"phase"`          // connecting|listing|checking|pushing|downloading
+	Mode        string `json:"mode,omitempty"` // current folder's sync mode, once known
 	Folder      string `json:"folder,omitempty"`
 	FolderIndex int    `json:"folder_index,omitempty"` // 1-based
 	FolderCount int    `json:"folder_count,omitempty"`
@@ -90,7 +91,8 @@ type FolderResult struct {
 	KeptArchived int      // Gmail All Mail: deleted locally, kept (archived) on server
 	Unseen       []NewMsg // new messages downloaded without \Seen (capped)
 	unseenCount  int
-	LocalOnly    int // local messages without UID (not uploaded)
+	Mode         string // how remote flags were read: Mode* constants
+	LocalOnly    int    // local messages without UID (not uploaded)
 	Err          error
 }
 
@@ -146,6 +148,21 @@ func (r Result) Summary() string {
 	}
 	if t.KeptArchived > 0 {
 		s += fmt.Sprintf(", %d deleted locally but kept archived", t.KeptArchived)
+	}
+	modes := map[string]int{}
+	for _, fr := range r.Folders {
+		if fr.Mode != "" {
+			modes[fr.Mode]++
+		}
+	}
+	var mparts []string
+	for _, m := range []string{ModeUnchanged, ModeIncremental, ModeFull, ModeEmpty} {
+		if modes[m] > 0 {
+			mparts = append(mparts, fmt.Sprintf("%d %s", modes[m], m))
+		}
+	}
+	if len(mparts) > 0 {
+		s += " · " + strings.Join(mparts, ", ")
 	}
 	if t.LocalOnly > 0 {
 		s += fmt.Sprintf(", %d local-only", t.LocalOnly)
@@ -276,7 +293,7 @@ func (s *Syncer) Run(ctx context.Context, only []string) (Result, error) {
 		if fr.Err != nil {
 			s.Log.Error("folder sync failed", "folder", mb.Mailbox, "err", fr.Err)
 		} else if fr.Changed() {
-			s.Log.Info("folder synced", "folder", mb.Mailbox, "local", f.Local,
+			s.Log.Info("folder synced", "folder", mb.Mailbox, "local", f.Local, "mode", fr.Mode,
 				"new", fr.New, "deleted", fr.Deleted, "flags", fr.FlagChange,
 				"pushed", fr.Pushed, "pushed_deletes", fr.PushedDel)
 		}
@@ -374,11 +391,14 @@ func (s *Syncer) syncFolder(c *imapclient.Client, lay *layout.Layout, f layout.F
 
 	msp := lay.ModSeqPath(f)
 	prev, _ := LoadModState(msp)
-	remote, _, err := RemoteFlags(c, sel, prev, st)
+	remote, mode, err := RemoteFlags(c, sel, prev, st)
+	fr.Mode = mode
+	s.cur.Mode = mode
 	if err != nil {
 		fr.Err = err
 		return
 	}
+	s.progress("checking", 0, 0)
 	// Record the SELECT-time state once the folder synced cleanly; changes
 	// after SELECT (including our own pushes) are picked up next time.
 	defer func() {

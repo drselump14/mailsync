@@ -486,3 +486,30 @@ func TestProgressEvents(t *testing.T) {
 		t.Fatalf("last progress = %+v", last)
 	}
 }
+
+func TestSyncModeReported(t *testing.T) {
+	srv := testimap.Start(t, "Archive") // memserver: no CONDSTORE
+	c := srv.Client()
+	testimap.Append(t, c, "INBOX", testimap.Msg("m"))
+	s := newSyncer(t, srv.Addr)
+	var modes []string
+	s.OnProgress = func(p Progress) {
+		if p.Mode != "" && (len(modes) == 0 || modes[len(modes)-1] != p.Folder+"="+p.Mode) {
+			modes = append(modes, p.Folder+"="+p.Mode)
+		}
+	}
+	res := s.mustRun(t)
+	got := map[string]string{}
+	for _, f := range res.Folders {
+		got[f.Folder] = f.Mode
+	}
+	if got["INBOX"] != ModeFull || got["Archive"] != ModeEmpty {
+		t.Fatalf("modes = %v", got)
+	}
+	if !strings.Contains(res.Summary(), " · 1 full, 1 empty") {
+		t.Fatalf("summary = %q", res.Summary())
+	}
+	if strings.Join(modes, " ") != "Archive=empty INBOX=full" {
+		t.Fatalf("progress modes = %v", modes)
+	}
+}

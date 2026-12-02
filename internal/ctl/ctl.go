@@ -32,6 +32,7 @@ type Status struct {
 // Progress mirrors syncer.Progress on the wire.
 type Progress struct {
 	Phase       string `json:"phase"`
+	Mode        string `json:"mode,omitempty"`
 	Folder      string `json:"folder,omitempty"`
 	FolderIndex int    `json:"folder_index,omitempty"`
 	FolderCount int    `json:"folder_count,omitempty"`
