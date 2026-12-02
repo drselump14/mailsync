@@ -36,8 +36,32 @@ type Syncer struct {
 	Acct config.Account
 	Log  *slog.Logger
 
+	// OnProgress, if set, is called as the sync advances (from the sync
+	// goroutine; keep it cheap).
+	OnProgress func(Progress)
+
 	// isArchive overrides Gmail All Mail detection (tests).
 	isArchive func(name string) bool
+
+	cur Progress
+}
+
+// Progress describes where a running sync is.
+type Progress struct {
+	Phase       string `json:"phase"` // connecting|listing|checking|pushing|downloading
+	Folder      string `json:"folder,omitempty"`
+	FolderIndex int    `json:"folder_index,omitempty"` // 1-based
+	FolderCount int    `json:"folder_count,omitempty"`
+	Done        int    `json:"done,omitempty"` // downloading: messages fetched
+	Total       int    `json:"total,omitempty"`
+}
+
+func (s *Syncer) progress(phase string, done, total int) {
+	if s.OnProgress == nil {
+		return
+	}
+	s.cur.Phase, s.cur.Done, s.cur.Total = phase, done, total
+	s.OnProgress(s.cur)
 }
 
 // gmailArchive reports whether a folder is Gmail's All Mail: every message
@@ -196,6 +220,8 @@ func (s *Syncer) Run(ctx context.Context, only []string) (Result, error) {
 		return res, err
 	}
 	defer unlock()
+	s.cur = Progress{}
+	s.progress("connecting", 0, 0)
 
 	c, err := Dial(ctx, s.Gen, s.Acct, nil)
 	if err != nil {
@@ -208,6 +234,7 @@ func (s *Syncer) Run(ctx context.Context, only []string) (Result, error) {
 		c.Close()
 	}()
 
+	s.progress("listing", 0, 0)
 	list, err := c.List("", "*", nil).Collect()
 	if err != nil {
 		return res, fmt.Errorf("list: %w", err)
@@ -217,6 +244,7 @@ func (s *Syncer) Run(ctx context.Context, only []string) (Result, error) {
 		want[f] = true
 	}
 	locals := map[string]string{} // local name -> remote, to catch collisions
+	var selected []*imap.ListData
 	for _, mb := range list {
 		if hasAttr(mb.Attrs, imap.MailboxAttrNoSelect) || hasAttr(mb.Attrs, imap.MailboxAttrNonExistent) {
 			continue
@@ -229,6 +257,11 @@ func (s *Syncer) Run(ctx context.Context, only []string) (Result, error) {
 		} else if !s.Acct.WantFolder(mb.Mailbox) {
 			continue
 		}
+		selected = append(selected, mb)
+	}
+	for i, mb := range selected {
+		s.cur = Progress{Folder: mb.Mailbox, FolderIndex: i + 1, FolderCount: len(selected)}
+		s.progress("checking", 0, 0)
 		if ctx.Err() != nil {
 			return res, ctx.Err()
 		}
@@ -441,6 +474,9 @@ func (s *Syncer) syncFolder(c *imapclient.Client, lay *layout.Layout, f layout.F
 	}
 
 	// 3. Push local flag changes.
+	if len(pushes) > 0 || len(gone) > 0 {
+		s.progress("pushing", 0, 0)
+	}
 	for k, uids := range pushes {
 		if err := storeFlags(c, uids, k.add, k.del); err != nil {
 			fr.Err = fmt.Errorf("push flags: %w", err)
@@ -488,6 +524,9 @@ func (s *Syncer) syncFolder(c *imapclient.Client, lay *layout.Layout, f layout.F
 
 	// 5. Download new messages.
 	slices.Sort(fresh)
+	if len(fresh) > 0 {
+		s.progress("downloading", 0, len(fresh))
+	}
 	section := &imap.FetchItemBodySection{Peek: true}
 	for i := 0; i < len(fresh); i += batchSize {
 		batch := fresh[i:min(i+batchSize, len(fresh))]
@@ -524,6 +563,7 @@ func (s *Syncer) syncFolder(c *imapclient.Client, lay *layout.Layout, f layout.F
 			}
 			sets[uid] = flags
 			fr.New++
+			s.progress("downloading", fr.New, len(fresh))
 			if !strings.ContainsRune(flags, 'S') {
 				fr.unseenCount++
 				if len(fr.Unseen) < maxUnseenInfo {

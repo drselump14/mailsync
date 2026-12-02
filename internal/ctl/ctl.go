@@ -12,6 +12,7 @@ type Request struct {
 	Cmd    string `json:"cmd"`              // status|sync|pause|resume|renew|reload|ping
 	Target string `json:"target,omitempty"` // account or account/folder
 	Wait   bool   `json:"wait,omitempty"`   // sync: block until finished
+	Since  uint64 `json:"since,omitempty"`  // events: return events with Seq > Since
 }
 
 type Status struct {
@@ -23,6 +24,28 @@ type Status struct {
 	LastError  string    `json:"last_error,omitempty"`
 	NextSync   time.Time `json:"next_sync,omitzero"`
 	Watching   []string  `json:"watching,omitempty"`
+	// Live progress while State == "syncing".
+	Progress *Progress `json:"progress,omitempty"`
+	Started  time.Time `json:"started,omitzero"`
+}
+
+// Progress mirrors syncer.Progress on the wire.
+type Progress struct {
+	Phase       string `json:"phase"`
+	Folder      string `json:"folder,omitempty"`
+	FolderIndex int    `json:"folder_index,omitempty"`
+	FolderCount int    `json:"folder_count,omitempty"`
+	Done        int    `json:"done,omitempty"`
+	Total       int    `json:"total,omitempty"`
+}
+
+// Event is one daemon log line (level >= INFO), for `ctl events` / the TUI.
+type Event struct {
+	Seq     uint64    `json:"seq"`
+	Time    time.Time `json:"time"`
+	Level   string    `json:"level"`
+	Account string    `json:"account,omitempty"`
+	Msg     string    `json:"msg"`
 }
 
 type Response struct {
@@ -30,6 +53,7 @@ type Response struct {
 	Error  string   `json:"error,omitempty"`
 	Msg    string   `json:"msg,omitempty"`
 	Status []Status `json:"status,omitempty"`
+	Events []Event  `json:"events,omitempty"`
 }
 
 // Call sends one request and waits for the response.

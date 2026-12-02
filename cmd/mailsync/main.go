@@ -23,6 +23,7 @@ import (
 	"github.com/drselump14/mailsync/internal/daemon"
 	"github.com/drselump14/mailsync/internal/hooks"
 	"github.com/drselump14/mailsync/internal/syncer"
+	"github.com/drselump14/mailsync/internal/tui"
 )
 
 const usage = `mailsync — IMAP -> Maildir sync
@@ -33,7 +34,9 @@ Usage:
 Commands:
   daemon                        run in foreground: periodic sync + IDLE + ctl socket
   sync [account[/folder]...]    one-shot sync without the daemon
+  tui                           live view of the daemon: sync progress, events
   ctl status [account]          daemon status
+  ctl events                    recent daemon events
   ctl sync [-w] [account[/folder]]
                                 trigger sync now (-w: wait for result)
   ctl pause|resume [account]    pause/resume syncing
@@ -80,6 +83,11 @@ func main() {
 		err = oneShot(ctx, *cfgPath, log, args[1:])
 	case "ctl":
 		err = ctlCmd(*cfgPath, args[1:])
+	case "tui":
+		var cfg *config.Config
+		if cfg, err = config.Load(*cfgPath); err == nil {
+			err = tui.Run(cfg.General.Socket)
+		}
 	case "postsync", "notmuch":
 		err = notmuchCmd(ctx, *cfgPath, log, args[1:])
 	case "verify-condstore":
@@ -221,6 +229,9 @@ func ctlCmd(cfgPath string, args []string) error {
 	}
 	if len(resp.Status) > 0 {
 		printStatus(resp.Status)
+	}
+	for _, e := range resp.Events {
+		fmt.Printf("%s %-5s %-10s %s\n", e.Time.Format("15:04:05"), e.Level, e.Account, e.Msg)
 	}
 	if !resp.OK {
 		return fmt.Errorf("%s", resp.Error)

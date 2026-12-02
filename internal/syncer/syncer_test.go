@@ -460,3 +460,29 @@ func TestGmailAllMailDeleteStaysLocal(t *testing.T) {
 		t.Fatalf("local All Mail = %d, want 1", n)
 	}
 }
+
+func TestProgressEvents(t *testing.T) {
+	srv := testimap.Start(t, "Archive")
+	c := srv.Client()
+	for i := 0; i < 3; i++ {
+		testimap.Append(t, c, "INBOX", testimap.Msg("m"))
+	}
+	s := newSyncer(t, srv.Addr)
+	var evs []Progress
+	s.OnProgress = func(p Progress) { evs = append(evs, p) }
+	s.mustRun(t)
+	var phases []string
+	for _, p := range evs {
+		if len(phases) == 0 || phases[len(phases)-1] != p.Phase+p.Folder {
+			phases = append(phases, p.Phase+p.Folder)
+		}
+	}
+	want := "connecting listing checkingArchive checkingINBOX downloadingINBOX"
+	if got := strings.Join(phases, " "); got != want {
+		t.Fatalf("phases = %q, want %q", got, want)
+	}
+	last := evs[len(evs)-1]
+	if last.Done != 3 || last.Total != 3 || last.FolderIndex != 2 || last.FolderCount != 2 {
+		t.Fatalf("last progress = %+v", last)
+	}
+}

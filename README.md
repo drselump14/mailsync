@@ -29,6 +29,18 @@ Requires Go 1.27+. Built on [go-imap v2](https://github.com/emersion/go-imap).
 
 Config: `~/.config/mailsync/config.toml` (see `contrib/config.example.toml`).
 
+## TUI
+
+    mailsync tui
+
+A live view of the running daemon, refreshed about 3 times a second over the control socket:
+- **Per account:** state, a progress bar while syncing (folder k/n, plus downloads in the current folder, e.g. `2/4 INBOX · downloading 10/40`), elapsed time, last and next sync, and the last result or error.
+- **Event log:** the daemon's recent INFO/WARN/ERROR lines, also available via `mailsync ctl events`.
+
+Keys: `↑/↓` select · `s` sync selected · `a` sync all · `p` pause/resume · `r` renew OAuth token · `R` reload config · `q` quit.
+
+If the daemon isn't running, the TUI says so and keeps retrying.
+
 ## offlineimap compatibility
 
 mailsync stores everything in offlineimap's format. If you point it at offlineimap's `metadata` dir and `localfolders`, it carries on from offlineimap's state without downloading anything again, and offlineimap can carry on from mailsync's state too:

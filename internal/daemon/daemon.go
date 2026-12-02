@@ -30,6 +30,7 @@ import (
 type Daemon struct {
 	cfgPath string
 	log     *slog.Logger
+	events  *ring
 
 	mu      sync.Mutex
 	cfg     *config.Config
@@ -39,7 +40,8 @@ type Daemon struct {
 }
 
 func New(cfgPath string, log *slog.Logger) *Daemon {
-	return &Daemon{cfgPath: cfgPath, log: log}
+	ev := &ring{max: 500}
+	return &Daemon{cfgPath: cfgPath, events: ev, log: slog.New(&teeHandler{next: log.Handler(), ring: ev})}
 }
 
 // Run blocks until ctx is cancelled.
@@ -181,6 +183,9 @@ func (d *Daemon) dispatch(ctx context.Context, req ctl.Request) ctl.Response {
 	switch req.Cmd {
 	case "ping":
 		return ctl.Response{OK: true, Msg: "pong"}
+
+	case "events":
+		return ctl.Response{OK: true, Events: d.events.since(req.Since)}
 
 	case "status":
 		ws, _, err := d.targets(req.Target)
@@ -403,9 +408,17 @@ func (w *worker) sync(ctx context.Context, folders []string) error {
 		return errPaused
 	}
 	w.st.State = "syncing"
+	w.st.Started = time.Now()
+	w.st.Progress = &ctl.Progress{Phase: "starting"}
 	w.mu.Unlock()
 
 	s := &syncer.Syncer{Gen: w.gen, Acct: w.acct, Log: w.log}
+	s.OnProgress = func(p syncer.Progress) {
+		cp := ctl.Progress(p)
+		w.mu.Lock()
+		w.st.Progress = &cp
+		w.mu.Unlock()
+	}
 	res, err := s.Run(ctx, folders)
 	if err == nil {
 		err = res.Err()
@@ -416,6 +429,7 @@ func (w *worker) sync(ctx context.Context, folders []string) error {
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.st.Progress = nil
 	w.st.LastSync = time.Now()
 	w.st.LastResult = res.Summary()
 	if folders != nil {

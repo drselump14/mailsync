@@ -123,6 +123,25 @@ idle = ["INBOX"]
 		t.Fatalf("notifications:\n%s", b)
 	}
 
+	// Event log over ctl.
+	ev, err := ctl.Call(sock, ctl.Request{Cmd: "events"}, time.Second)
+	if err != nil || !ev.OK || len(ev.Events) == 0 {
+		t.Fatalf("events: %v %+v", err, ev)
+	}
+	var sawSync bool
+	for _, e := range ev.Events {
+		if e.Account == "t" && strings.HasPrefix(e.Msg, "sync ok") {
+			sawSync = true
+		}
+	}
+	if !sawSync {
+		t.Fatalf("no 'sync ok' event for t: %+v", ev.Events)
+	}
+	last := ev.Events[len(ev.Events)-1].Seq
+	if ev2, _ := ctl.Call(sock, ctl.Request{Cmd: "events", Since: last}, time.Second); len(ev2.Events) != 0 {
+		t.Fatalf("since filter: %+v", ev2.Events)
+	}
+
 	// Non-idled folder only updates via ctl.
 	testimap.Append(t, c, "Other", testimap.Msg("other"))
 	resp, err := ctl.Call(sock, ctl.Request{Cmd: "sync", Target: "t/Other", Wait: true}, 10*time.Second)
