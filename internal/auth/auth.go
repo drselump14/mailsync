@@ -16,6 +16,7 @@ import (
 	"github.com/emersion/go-sasl"
 
 	"github.com/drselump14/mailsync/internal/config"
+	"github.com/drselump14/mailsync/internal/oauth"
 )
 
 // ErrAuth marks a failure the user must fix (e.g. re-run `oama authorize`).
@@ -64,8 +65,20 @@ func (p *Provider) Login(ctx context.Context, c *imapclient.Client) error {
 	return fmt.Errorf("unknown auth %q", p.Acct.Auth)
 }
 
-// Token returns an access token; oama renews it itself when expired.
+func (p *Provider) builtin() bool { return p.Gen.OAuth != "oama" }
+
+func (p *Provider) env() (*oauth.Env, error) { return oauth.Load(p.Gen.OamaConfig) }
+
+// Token returns an access token, renewing it when expired (built-in OAuth,
+// or the external `oama access`).
 func (p *Provider) Token(ctx context.Context) (string, error) {
+	if p.builtin() {
+		env, err := p.env()
+		if err != nil {
+			return "", err
+		}
+		return env.Access(ctx, p.Acct.OamaEmail)
+	}
 	out, err := runCmd(ctx, p.Gen.OamaCmd, "access", p.Acct.OamaEmail)
 	if err != nil {
 		return "", fmt.Errorf("oama access: %w", err)
@@ -81,6 +94,14 @@ func (p *Provider) Renew(ctx context.Context) error {
 	if p.Acct.Auth != "oauth2" {
 		return nil
 	}
+	if p.builtin() {
+		env, err := p.env()
+		if err != nil {
+			return err
+		}
+		_, err = env.Renew(ctx, p.Acct.OamaEmail)
+		return err
+	}
 	_, err := runCmd(ctx, p.Gen.OamaCmd, "renew", p.Acct.OamaEmail)
 	if err != nil {
 		return fmt.Errorf("oama renew: %w", err)
@@ -88,13 +109,26 @@ func (p *Provider) Renew(ctx context.Context) error {
 	return nil
 }
 
-// Authorize runs the interactive `oama authorize <service> <email>` flow.
+// Authorize runs the interactive authorization (browser, or device code for
+// Microsoft's default device endpoint).
 func (p *Provider) Authorize(ctx context.Context) error {
 	if p.Acct.Auth != "oauth2" {
 		return fmt.Errorf("account %s does not use oauth2", p.Acct.Name)
 	}
 	if p.Acct.OamaService == "" {
 		return fmt.Errorf("account %s: set oama_service (google|microsoft)", p.Acct.Name)
+	}
+	if p.builtin() {
+		env, err := p.env()
+		if err != nil {
+			return err
+		}
+		svc, err := env.Service(p.Acct.OamaService)
+		if err != nil {
+			return err
+		}
+		device := strings.HasSuffix(svc.AuthEndpoint, "/devicecode")
+		return env.Authorize(ctx, p.Acct.OamaService, p.Acct.OamaEmail, oauth.AuthorizeOpts{Open: true, Device: device})
 	}
 	cmd := exec.CommandContext(ctx, p.Gen.OamaCmd, "authorize", p.Acct.OamaService, p.Acct.OamaEmail)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr

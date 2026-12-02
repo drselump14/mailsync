@@ -65,6 +65,10 @@ type General struct {
 	Socket      string `toml:"socket"`
 	Notify      bool   `toml:"notify"`
 	OamaCmd     string `toml:"oama_cmd"`
+	// OAuth: "builtin" (default; Go port of oama-rs) or "oama" (run OamaCmd).
+	// Both use the same oama config file and token storage.
+	OAuth      string `toml:"oauth"`
+	OamaConfig string `toml:"oama_config"` // default ~/.config/oama/config.yaml
 }
 
 type Account struct {
@@ -142,6 +146,13 @@ func (c *Config) normalize() error {
 	if g.OamaCmd == "" {
 		g.OamaCmd = "oama"
 	}
+	if g.OAuth == "" {
+		g.OAuth = "builtin"
+	}
+	if g.OAuth != "builtin" && g.OAuth != "oama" {
+		return fmt.Errorf("general.oauth must be \"builtin\" or \"oama\", got %q", g.OAuth)
+	}
+	g.OamaConfig = expand(g.OamaConfig)
 	n := &c.Notmuch
 	if n.Cmd == "" {
 		n.Cmd = "notmuch"

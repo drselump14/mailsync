@@ -22,6 +22,7 @@ import (
 	"github.com/drselump14/mailsync/internal/ctl"
 	"github.com/drselump14/mailsync/internal/daemon"
 	"github.com/drselump14/mailsync/internal/hooks"
+	"github.com/drselump14/mailsync/internal/oauth"
 	"github.com/drselump14/mailsync/internal/syncer"
 	"github.com/drselump14/mailsync/internal/tui"
 )
@@ -42,7 +43,8 @@ Commands:
   ctl pause|resume [account]    pause/resume syncing
   ctl renew [account]           force oama token renewal, then sync
   ctl reload                    re-read config file
-  auth <account>                interactive 'oama authorize' for the account
+  auth <account>                authorize the account's OAuth2 (opens browser)
+  oauth <cmd> ...               built-in oama: access|renew|show|authorize|printenv|template
   token <account>               check that a token can be obtained (not printed)
   folders <account>             list server folders with message counts
   postsync                      run the post-sync pipeline now (notmuch, commands)
@@ -94,6 +96,8 @@ func main() {
 		err = verifyCondstore(ctx, *cfgPath, args[1:])
 	case "folders":
 		err = foldersCmd(ctx, *cfgPath, args[1:])
+	case "oauth":
+		err = oauthCmd(ctx, *cfgPath, args[1:])
 	case "auth", "token":
 		err = authCmd(ctx, *cfgPath, args[0], args[1:])
 	case "help", "-h", "--help":
@@ -422,6 +426,103 @@ func verifyCondstore(ctx context.Context, cfgPath string, args []string) error {
 	_ = c.Logout().Wait()
 	if bad {
 		return fmt.Errorf("incremental result differs")
+	}
+	return nil
+}
+
+const oauthUsage = `mailsync oauth — built-in OAuth2 credential manager (oama-compatible)
+
+  mailsync oauth access <email>        print a valid access token (renews if expired)
+  mailsync oauth renew <email>         force a token renewal
+  mailsync oauth show <email>          show the stored credentials
+  mailsync oauth authorize [--device] [--nohint] [--no-open] <service> <email>
+                                       authorize via browser (or device code)
+  mailsync oauth printenv              show the resolved oama configuration
+  mailsync oauth template              print a starter oama config.yaml
+
+Uses the oama config ([general] oama_config, default ~/.config/oama/config.yaml)
+and the same token storage as oama, so both tools share credentials.
+`
+
+func oauthCmd(ctx context.Context, cfgPath string, args []string) error {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		fmt.Print(oauthUsage)
+		return nil
+	}
+	if args[0] == "template" {
+		fmt.Print(oauth.Template)
+		return nil
+	}
+	oamaCfg := ""
+	if cfg, err := config.Load(cfgPath); err == nil {
+		oamaCfg = cfg.General.OamaConfig
+	}
+	env, err := oauth.Load(oamaCfg)
+	if err != nil {
+		return err
+	}
+	need := func(n int) error {
+		if len(args)-1 != n {
+			return fmt.Errorf("oauth %s: wrong arguments\n\n%s", args[0], oauthUsage)
+		}
+		return nil
+	}
+	switch args[0] {
+	case "access":
+		if err := need(1); err != nil {
+			return err
+		}
+		tok, err := env.Access(ctx, args[1])
+		if err != nil {
+			return err
+		}
+		fmt.Println(tok)
+	case "renew":
+		if err := need(1); err != nil {
+			return err
+		}
+		exp, err := env.Renew(ctx, args[1])
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Obtained new access token for %s - expires at %s.\n", args[1], exp)
+	case "show":
+		if err := need(1); err != nil {
+			return err
+		}
+		r, err := env.Show(ctx, args[1])
+		if err != nil {
+			return err
+		}
+		or := func(p *string, d string) string {
+			if p == nil {
+				return d
+			}
+			return *p
+		}
+		fmt.Printf("email: %s\nservice: %s\nscope: %s\nrefresh_token: %s\naccess_token: %s\ntoken_type: %s\nexp_date: %s\n",
+			or(r.Email, args[1]), or(r.Service, "error - missing service"), or(r.Scope, "warning -- missing scope"),
+			or(r.RefreshToken, "error - missing refresh_token"), r.AccessToken, r.TokenType, or(r.ExpDate, "error - missing exp_date"))
+	case "authorize":
+		fs := flag.NewFlagSet("oauth authorize", flag.ContinueOnError)
+		device := fs.Bool("device", false, "use the device code flow (RFC 8628)")
+		nohint := fs.Bool("nohint", false, "don't pass login_hint")
+		noOpen := fs.Bool("no-open", false, "don't open the browser automatically")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 2 {
+			return fmt.Errorf("oauth authorize: need <service> <email>\n\n%s", oauthUsage)
+		}
+		return env.Authorize(ctx, fs.Arg(0), fs.Arg(1), oauth.AuthorizeOpts{Device: *device, NoHint: *nohint, Open: !*noOpen})
+	case "printenv":
+		out, err := env.Printenv()
+		if err != nil {
+			return err
+		}
+		fmt.Print(out)
+	default:
+		return fmt.Errorf("unknown oauth command %q\n\n%s", args[0], oauthUsage)
 	}
 	return nil
 }

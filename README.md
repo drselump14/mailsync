@@ -29,6 +29,30 @@ Requires Go 1.27+. Built on [go-imap v2](https://github.com/emersion/go-imap).
 
 Config: `~/.config/mailsync/config.toml` (see `contrib/config.example.toml`).
 
+## OAuth2 (built-in oama)
+
+mailsync includes a Go port of [oama-rs](https://github.com/drselump14/oama-rs), itself a Rust port of [oama](https://github.com/pdobsan/oama) by Peter Dobsan (BSD-3-Clause, see `internal/oauth/LICENSE`). No external `oama` binary is needed.
+- **Compatible with oama:** it uses the same config file (`~/.config/oama/config.yaml`), the same token storage (gpg `~/.local/state/oama/<email>.oama` or keyring `service=oama account=<email>`), the same record format and the same per-email lock. mailsync and `oama` can be used side by side on the same credentials.
+- **Flows:** browser authorization (auth code + PKCE, local callback server) and device code (RFC 8628, with `slow_down`).
+- **Renewal:** automatic renewal 5 minutes before expiry. Rotated refresh tokens are saved.
+- **Errors:** an `invalid_grant` error tells you to re-authorize.
+
+```
+mailsync auth <account>                 # authorize the account (opens the browser)
+mailsync oauth authorize [--device] [--nohint] [--no-open] <service> <email>
+mailsync oauth access <email>           # print a valid token (e.g. for msmtp passwordeval)
+mailsync oauth renew|show <email>
+mailsync oauth printenv | template
+```
+
+```toml
+[general]
+# oauth       = "builtin"                     # default; "oama" runs the external oama_cmd instead
+# oama_config = "~/.config/oama/config.yaml"
+```
+
+Start with `mailsync oauth template > ~/.config/oama/config.yaml` and fill in your OAuth client id/secret.
+
 ## TUI
 
     mailsync tui
@@ -85,7 +109,7 @@ Verified against offlineimap 8.0.3:
     - `full`: full flag fetch
     - `empty`: the folder has no messages
 - **IDLE:** one connection per folder listed in `idle`. EXISTS, EXPUNGE or FETCH from the server triggers a sync of that folder.
-- **OAuth2 / oama:** each login runs `oama access`. If the server rejects the token, mailsync runs `oama renew` and retries once. If that fails too, the account goes to `needs-reauth` and you get a notification (with `notify = true`). Fix it with `mailsync auth <acct>`.
+- **OAuth2:** each login gets a token from the built-in oama (or `oama access` with `oauth = "oama"`). If the server rejects it, mailsync forces a renewal and retries once. If that also fails, the account goes to `needs-reauth` and you get a notification (with `notify = true`). Fix it with `mailsync auth <acct>`.
 - **`postsync_hook` (per account):** runs after any sync of that account that changed something. It gets `MAILSYNC_ACCOUNT` and `MAILSYNC_NEW` (the number of new messages).
 
 ## Post-sync pipeline: notmuch, hooks, notifications
