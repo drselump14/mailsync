@@ -1,0 +1,128 @@
+# mailsync
+
+An offlineimap-style IMAP → Maildir mirror in Go. It runs as a daemon with IDLE push, a control socket so you can trigger a sync while it runs, and OAuth2 tokens from [oama](https://github.com/pdobsan/oama).
+
+## Install
+
+    go install github.com/drselump14/mailsync/cmd/mailsync@latest
+
+or from a checkout: `go build -o bin/mailsync ./cmd/mailsync`.
+
+Requires Go 1.27+. Built on [go-imap v2](https://github.com/emersion/go-imap).
+
+## Use
+
+    mailsync auth work            # first time: oama authorize (browser flow)
+    mailsync token work           # check that a token can be obtained
+    mailsync folders work         # server folders, message counts, synced?
+    mailsync verify-condstore 'work/[Gmail]/All Mail'   # read-only CONDSTORE self-check
+    mailsync sync                 # one-shot, all accounts
+    mailsync sync work/INBOX      # one-shot, one folder
+
+    mailsync daemon               # foreground; use launchd (contrib/) for background
+    mailsync ctl status
+    mailsync ctl sync work        # sync now (returns immediately)
+    mailsync ctl sync -w work/INBOX   # sync now and wait for the result
+    mailsync ctl pause work | resume work
+    mailsync ctl renew work       # force `oama renew`, then sync
+    mailsync ctl reload           # re-read the config
+
+Config: `~/.config/mailsync/config.toml` (see `contrib/config.example.toml`).
+
+## offlineimap compatibility
+
+mailsync stores everything in offlineimap's format. If you point it at offlineimap's `metadata` dir and `localfolders`, it carries on from offlineimap's state without downloading anything again, and offlineimap can carry on from mailsync's state too:
+
+- **Message files:** `<ts>_<seq>.<pid>.<host>,U=<uid>,FMD5=<md5>:2,<flags>`. Messages with S go to `cur/`, the rest to `new/`. FMD5 is md5 of the local folder's visible name, so the remote name for folders renamed by nametrans.
+- **Folder names:** raw modified UTF-7 (`&JxQ-`), with the remote delimiter replaced by `sep` (default `.`). `nametrans` is a TOML table mapping remote → local.
+- **State files:**
+  - `Account-<acct>/LocalStatus-sqlite/<folder>` (db_version 2)
+  - `Repository-<acct>-Remote/FolderValidity/<folder>`
+  - `Repository-<acct>-Local/FolderValidity/<folder>` (always `42`)
+- **Lock:** `<metadata>/<acct>.lock` with `flock` (plus `fcntl` on Linux). This is the same lock offlineimap takes, so the two never sync the same account at the same time. If the account is locked, the daemon shows it as `locked`.
+
+Verified against offlineimap 8.0.3:
+- **Real data:** on a copy of a real Gmail account (INBOX plus a ~2k-message folder), mailsync downloaded nothing and pulled 2 flag changes. Afterwards, `offlineimap --dry-run` on the same data planned no actions.
+- **Regression test:** `TestOfflineimapInterop` runs a full two-way mailsync session (reads, flags, a delete, new server mail, nested and nametrans folders), then requires offlineimap's dry-run to plan nothing. Run it with:
+
+      OFFLINEIMAP=$(which offlineimap) go test -run Interop ./internal/syncer/
+
+## Behaviour
+
+- **Read-only by default.** Folders are opened with EXAMINE and bodies fetched with BODY.PEEK[]. Without `push_*` the server is never modified. A local flag edit is kept until the server's flags change, and a message deleted locally is downloaded again.
+- **`push_flags = true`:** three-way flag merge using the status DB as the common base. A change on either side is applied to both, and a removal on either side wins.
+- **`push_deletes = true`:** a message deleted locally gets `\Deleted` and is removed with UID EXPUNGE (or EXPUNGE if the server lacks UIDPLUS). Guard: if more than 10 messages *and* more than half the folder vanished locally, mailsync refuses and reports an error.
+- **Gmail deletes = archive.** On Gmail every folder except All Mail is a label.
+  - A local delete in a label folder (INBOX, custom labels, Starred) is pushed as `\Deleted` + EXPUNGE, and Gmail only removes that label. The message stays in All Mail, i.e. it's **archived**, not trashed.
+  - A local delete in **All Mail** itself (your `archive` folder) is **not** pushed: the message stays archived on Gmail, stays deleted locally, and is not downloaded again (its status row is kept).
+  - Detection uses the `X-GM-EXT-1` capability plus the `\All` special-use attribute (or the name `[Gmail]/All Mail`).
+  - Note: offlineimap would try to delete it from All Mail.
+- **UIDVALIDITY change:** the folder is skipped with an error, as offlineimap does. Nothing is deleted.
+- **Lost status DB:** files with a valid `U=`/`FMD5` are adopted, not downloaded again.
+- **Local-only messages** (no UID, or another folder's FMD5, e.g. moved in mutt or a locally saved draft) are **never uploaded**: they are left alone and counted (`local-only` in the summary). Note that offlineimap *does* upload them, so if you run offlineimap on the same data afterwards, it will.
+- **Filters:** `folders_include`/`folders_exclude` match the exact name (`[Gmail]/Trash` works literally) or a glob where `*` also crosses `/`.
+- **CONDSTORE (incremental):** on servers with CONDSTORE (Gmail, Dovecot, Fastmail), mailsync stores the SELECT-time HIGHESTMODSEQ, UIDNEXT and EXISTS per folder in `<state_dir>/mailsync-condstore/` (offlineimap ignores this directory).
+  - If all three are unchanged, nothing is fetched.
+  - Otherwise mailsync runs `UID SEARCH ALL` (to catch expunges) plus `FETCH CHANGEDSINCE`.
+  - It falls back to a full `UID FETCH 1:* FLAGS` on the first sync, when UIDVALIDITY changed, or when the status DB is empty.
+  - Measured on a ~200k-message Gmail All Mail: full fetch 68 s, nothing changed 24 ms, changes since an older MODSEQ 3.5 s.
+  - Check it on any folder (read-only): `mailsync verify-condstore <acct>/<folder>`.
+- **IDLE:** one connection per folder listed in `idle`. EXISTS, EXPUNGE or FETCH from the server triggers a sync of that folder.
+- **OAuth2 / oama:** each login runs `oama access`. If the server rejects the token, mailsync runs `oama renew` and retries once. If that fails too, the account goes to `needs-reauth` and you get a notification (with `notify = true`). Fix it with `mailsync auth <acct>`.
+- **`postsync_hook` (per account):** runs after any sync of that account that changed something. It gets `MAILSYNC_ACCOUNT` and `MAILSYNC_NEW` (the number of new messages).
+
+## Post-sync pipeline: notmuch, hooks, notifications
+
+After any sync that changed mail, one pipeline runs: **notmuch** → **postsync commands** → **new-mail notification**.
+- **Serialized:** only one pipeline runs at a time.
+- **Debounced in the daemon:** changes within `[notmuch] debounce`, default 2s, are batched into one run.
+- **One-shot:** `mailsync sync` runs the pipeline once at the end.
+
+```toml
+[postsync]
+commands       = ["sketchybar --trigger notmuch_updated"]  # sh -c; MAILSYNC_ACCOUNTS, MAILSYNC_NEW set
+notify         = true                  # default true
+notifier       = "terminal-notifier"   # default; osascript fallback if missing; "osascript"; "none"; or a compatible binary
+notify_folders = ["INBOX"]             # default; only unread new mail here triggers a notification
+notify_click   = "open -a kitty"       # optional: shell command when the notification is clicked
+sound          = "default"             # "none" for silent
+```
+
+**Notifications:**
+- **One per account,** replacing the previous one for that account (`-group mailsync-<account>`).
+- **One new message:** title = account, subtitle = sender, message = subject.
+- **Several:** "account: N new", the first 3 senders and subjects, then "+M more".
+- **Decoding:** sender and subject are decoded from RFC 2047 in any charset, including ISO-2022-JP and Shift_JIS.
+- **Only unread mail in `notify_folders`** triggers them. On Gmail every INBOX message also arrives in All Mail, so watching only INBOX avoids double alerts. Already-read mail (sent mail, mail read on your phone) never triggers one.
+- **Errors:** login-failure alerts (`[general] notify = true`) use the same notifier.
+
+Commands:
+
+    mailsync postsync check         # notmuch + notifier setup
+    mailsync postsync test-notify   # send a test notification
+    mailsync postsync               # run the pipeline now
+
+### notmuch
+
+```toml
+[notmuch]
+enabled   = true
+tag_batch = "~/.config/notmuch/tag-rules"        # notmuch tag --batch --input=FILE
+after     = ["sketchybar --trigger notmuch_updated"]
+# cmd      = "notmuch"   config = "~/.notmuch-config"   debounce = "2s"
+```
+
+After any sync that changed mail, mailsync runs `notmuch new --quiet`, then `notmuch tag --batch` (if `tag_batch` is set), then each `after` command (`sh -c`).
+- **Serialized:** notmuch allows only one writer at a time, so runs never overlap.
+- **Debounced in the daemon:** syncs that finish within `debounce` of each other (several accounts, an IDLE burst) share one notmuch run.
+- **One-shot:** `mailsync sync` runs notmuch once at the end.
+- **Environment:** commands get `MAILSYNC_ACCOUNTS` (comma list of accounts that changed) and `MAILSYNC_NEW` (number of new messages).
+- **Flags:** with `maildir.synchronize_flags = true` (the notmuch default), flag changes mailsync makes by renaming files reach notmuch tags on the next `notmuch new`.
+
+`mailsync postsync check` also verifies that notmuch is reachable, that `tag_batch` exists, and that every account maildir is inside notmuch's `mail_root`. The daemon runs the same check at startup and logs a warning for anything wrong.
+
+`[notmuch]` plus `[postsync]` replace an offlineimap `postsynchook` script like `notmuch new; notmuch tag --batch …; notify-script; sketchybar …`. The built-in notification replaces the notify script.
+
+## Not yet
+
+- Detecting folder deletes and renames on the server

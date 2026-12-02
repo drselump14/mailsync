@@ -1,0 +1,416 @@
+// Command mailsync mirrors IMAP folders into Maildir, offlineimap-style, with
+// a long-running daemon controllable over a unix socket and OAuth2 via oama.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log/slog"
+	"maps"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+
+	"github.com/drselump14/mailsync/internal/auth"
+	"github.com/drselump14/mailsync/internal/config"
+	"github.com/drselump14/mailsync/internal/ctl"
+	"github.com/drselump14/mailsync/internal/daemon"
+	"github.com/drselump14/mailsync/internal/hooks"
+	"github.com/drselump14/mailsync/internal/syncer"
+)
+
+const usage = `mailsync — IMAP -> Maildir sync
+
+Usage:
+  mailsync [-c config] [-v] <command> [args]
+
+Commands:
+  daemon                        run in foreground: periodic sync + IDLE + ctl socket
+  sync [account[/folder]...]    one-shot sync without the daemon
+  ctl status [account]          daemon status
+  ctl sync [-w] [account[/folder]]
+                                trigger sync now (-w: wait for result)
+  ctl pause|resume [account]    pause/resume syncing
+  ctl renew [account]           force oama token renewal, then sync
+  ctl reload                    re-read config file
+  auth <account>                interactive 'oama authorize' for the account
+  token <account>               check that a token can be obtained (not printed)
+  folders <account>             list server folders with message counts
+  postsync                      run the post-sync pipeline now (notmuch, commands)
+  postsync check                check notmuch + notifier setup
+  postsync test-notify          send a test notification
+  verify-condstore <acct/folder>
+                                read-only: check incremental (CONDSTORE) flag
+                                sync gives the same result as a full fetch
+
+Config: ` + "%s" + `
+`
+
+func main() {
+	cfgPath := flag.String("c", config.DefaultPath(), "config file")
+	verbose := flag.Bool("v", false, "debug logging")
+	flag.Usage = func() { fmt.Fprintf(os.Stderr, usage, config.DefaultPath()) }
+	flag.Parse()
+
+	level := slog.LevelInfo
+	if *verbose {
+		level = slog.LevelDebug
+	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+
+	args := flag.Args()
+	if len(args) == 0 {
+		flag.Usage()
+		os.Exit(2)
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	var err error
+	switch args[0] {
+	case "daemon":
+		err = daemon.New(*cfgPath, log).Run(ctx)
+	case "sync":
+		err = oneShot(ctx, *cfgPath, log, args[1:])
+	case "ctl":
+		err = ctlCmd(*cfgPath, args[1:])
+	case "postsync", "notmuch":
+		err = notmuchCmd(ctx, *cfgPath, log, args[1:])
+	case "verify-condstore":
+		err = verifyCondstore(ctx, *cfgPath, args[1:])
+	case "folders":
+		err = foldersCmd(ctx, *cfgPath, args[1:])
+	case "auth", "token":
+		err = authCmd(ctx, *cfgPath, args[0], args[1:])
+	case "help", "-h", "--help":
+		flag.Usage()
+	default:
+		flag.Usage()
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func oneShot(ctx context.Context, cfgPath string, log *slog.Logger, targets []string) error {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	// account -> folders (nil = all)
+	plan := map[string][]string{}
+	var order []string
+	add := func(acct string, folder string) {
+		if _, ok := plan[acct]; !ok {
+			order = append(order, acct)
+			plan[acct] = nil
+		}
+		if folder != "" {
+			plan[acct] = append(plan[acct], folder)
+		}
+	}
+	if len(targets) == 0 {
+		for _, a := range cfg.Accounts {
+			add(a.Name, "")
+		}
+	}
+	for _, t := range targets {
+		name, folder, _ := strings.Cut(t, "/")
+		if _, ok := cfg.Account(name); !ok {
+			return fmt.Errorf("unknown account %q", name)
+		}
+		add(name, folder)
+	}
+	var failed bool
+	var changes []hooks.Change
+	nm := hooks.New(cfg.Notmuch, cfg.Postsync, log.With("hook", "postsync"))
+	for _, name := range order {
+		a, _ := cfg.Account(name)
+		s := &syncer.Syncer{Gen: cfg.General, Acct: *a, Log: log.With("account", name)}
+		res, err := s.Run(ctx, plan[name])
+		if err == nil {
+			err = res.Err()
+		}
+		fmt.Printf("%s: %s\n", name, res.Summary())
+		if res.Changed() {
+			changes = append(changes, nm.ChangeFrom(name, res))
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
+			failed = true
+		}
+	}
+	if nm.Enabled() && len(changes) > 0 {
+		if err := nm.Run(ctx, changes); err != nil {
+			fmt.Fprintln(os.Stderr, "postsync:", err)
+			failed = true
+		}
+	}
+	if failed {
+		return fmt.Errorf("some accounts failed")
+	}
+	return nil
+}
+
+// notmuchCmd: `notmuch` runs the hook now; `notmuch check` validates setup.
+func notmuchCmd(ctx context.Context, cfgPath string, log *slog.Logger, args []string) error {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	nm := hooks.New(cfg.Notmuch, cfg.Postsync, log.With("hook", "postsync"))
+	if len(args) > 0 && args[0] == "test-notify" {
+		return nm.Note(ctx, hooks.Note{Title: "mailsync", Subtitle: "Test sender", Message: "Test notification — 通知テスト", Group: "mailsync-test", Click: true})
+	}
+	if !nm.Enabled() {
+		return fmt.Errorf("no [notmuch] or [postsync] configured in %s", cfgPath)
+	}
+	if len(args) > 0 && args[0] == "check" {
+		maildirs := map[string]string{}
+		for _, a := range cfg.Accounts {
+			maildirs[a.Name] = a.Maildir
+		}
+		warns := nm.Check(ctx, maildirs)
+		for _, w := range warns {
+			fmt.Println("WARN", w)
+		}
+		if len(warns) > 0 {
+			return fmt.Errorf("%d problem(s)", len(warns))
+		}
+		fmt.Println("postsync setup ok")
+		return nil
+	}
+	return nm.Run(ctx, []hooks.Change{{Account: "manual"}})
+}
+
+func ctlCmd(cfgPath string, args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("ctl: missing subcommand")
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	req := ctl.Request{Cmd: args[0]}
+	rest := args[1:]
+	if req.Cmd == "sync" && len(rest) > 0 && rest[0] == "-w" {
+		req.Wait = true
+		rest = rest[1:]
+	}
+	if len(rest) > 0 {
+		req.Target = rest[0]
+	}
+	timeout := 30 * time.Second
+	if req.Wait {
+		timeout = 0
+	}
+	resp, err := ctl.Call(cfg.General.Socket, req, timeout)
+	if err != nil {
+		return err
+	}
+	if resp.Msg != "" {
+		fmt.Println(resp.Msg)
+	}
+	if len(resp.Status) > 0 {
+		printStatus(resp.Status)
+	}
+	if !resp.OK {
+		return fmt.Errorf("%s", resp.Error)
+	}
+	return nil
+}
+
+func printStatus(sts []ctl.Status) {
+	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "ACCOUNT\tSTATE\tLAST SYNC\tNEXT\tRESULT / ERROR")
+	for _, s := range sts {
+		last, next := "-", "-"
+		if !s.LastSync.IsZero() {
+			last = time.Since(s.LastSync).Round(time.Second).String() + " ago"
+		}
+		if !s.NextSync.IsZero() && !s.Paused {
+			if d := time.Until(s.NextSync); d > 0 {
+				next = "in " + d.Round(time.Second).String()
+			} else {
+				next = "now"
+			}
+		}
+		info := s.LastResult
+		if s.LastError != "" {
+			info = "ERR " + s.LastError
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", s.Account, s.State, last, next, info)
+	}
+	tw.Flush()
+}
+
+func authCmd(ctx context.Context, cfgPath, cmd string, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("%s: need <account>", cmd)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	a, ok := cfg.Account(args[0])
+	if !ok {
+		return fmt.Errorf("unknown account %q", args[0])
+	}
+	p := &auth.Provider{Gen: cfg.General, Acct: *a}
+	if cmd == "auth" {
+		if err := p.Authorize(ctx); err != nil {
+			return err
+		}
+		// Nudge a running daemon so it picks up the new token right away.
+		if _, err := ctl.Call(cfg.General.Socket, ctl.Request{Cmd: "sync", Target: a.Name}, 3*time.Second); err == nil {
+			fmt.Println("daemon notified, syncing", a.Name)
+		}
+		return nil
+	}
+	if a.Auth != "oauth2" {
+		return fmt.Errorf("account %s uses password auth", a.Name)
+	}
+	tok, err := p.Token(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s: token ok (%d chars)\n", a.Name, len(tok))
+	return nil
+}
+
+func foldersCmd(ctx context.Context, cfgPath string, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("folders: need <account>")
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	a, ok := cfg.Account(args[0])
+	if !ok {
+		return fmt.Errorf("unknown account %q", args[0])
+	}
+	c, err := syncer.Dial(ctx, cfg.General, *a, nil)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	list, err := c.List("", "*", nil).Collect()
+	if err != nil {
+		return err
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "FOLDER\tMESSAGES\tSYNCED")
+	for _, mb := range list {
+		n := "-"
+		noselect := false
+		for _, at := range mb.Attrs {
+			if strings.EqualFold(string(at), string(imap.MailboxAttrNoSelect)) {
+				noselect = true
+			}
+		}
+		if !noselect {
+			if st, err := c.Status(mb.Mailbox, &imap.StatusOptions{NumMessages: true}).Wait(); err == nil && st.NumMessages != nil {
+				n = fmt.Sprint(*st.NumMessages)
+			}
+		}
+		want := "no"
+		if !noselect && a.WantFolder(mb.Mailbox) {
+			want = "yes"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", mb.Mailbox, n, want)
+	}
+	tw.Flush()
+	_ = c.Logout().Wait()
+	return nil
+}
+
+func verifyCondstore(ctx context.Context, cfgPath string, args []string) error {
+	if len(args) != 1 || !strings.Contains(args[0], "/") {
+		return fmt.Errorf("verify-condstore: need <account>/<folder>")
+	}
+	name, folder, _ := strings.Cut(args[0], "/")
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	a, ok := cfg.Account(name)
+	if !ok {
+		return fmt.Errorf("unknown account %q", name)
+	}
+	c, err := syncer.Dial(ctx, cfg.General, *a, nil)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if !c.Caps().Has(imap.CapCondStore) {
+		return fmt.Errorf("server does not support CONDSTORE")
+	}
+	sel, err := c.Select(folder, &imap.SelectOptions{ReadOnly: true, CondStore: true}).Wait()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s: %d messages, HIGHESTMODSEQ %d, UIDNEXT %d\n", folder, sel.NumMessages, sel.HighestModSeq, sel.UIDNext)
+
+	t := time.Now()
+	full, _, err := syncer.RemoteFlags(c, sel, syncer.ModState{}, nil)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%-34s %6d msgs  %8s\n", "full UID FETCH 1:* FLAGS", len(full), time.Since(t).Round(time.Millisecond))
+
+	cur := syncer.ModState{UIDValidity: sel.UIDValidity, ModSeq: sel.HighestModSeq, UIDNext: uint32(sel.UIDNext), Exists: sel.NumMessages}
+	older := cur
+	older.ModSeq = sel.HighestModSeq - min(sel.HighestModSeq-1, 50000)
+	older.UIDNext-- // force UID SEARCH
+	partial := maps.Clone(full)
+	n := 0
+	for u := range partial {
+		if n == 100 {
+			break
+		}
+		delete(partial, u)
+		n++
+	}
+	stale := maps.Clone(full) // status disagrees with server for some msgs, which changed since 'older'
+	cases := []struct {
+		name string
+		prev syncer.ModState
+		st   map[uint32]string
+	}{
+		{"incremental, nothing changed", cur, full},
+		{"incremental, older MODSEQ", older, full},
+		{"incremental, 100 status rows gone", older, partial},
+	}
+	_ = stale
+	bad := false
+	for _, tc := range cases {
+		t := time.Now()
+		got, inc, err := syncer.RemoteFlags(c, sel, tc.prev, tc.st)
+		if err != nil {
+			return err
+		}
+		verdict := "same as full"
+		if !inc {
+			verdict = "fell back to full!"
+			bad = true
+		} else if !maps.Equal(got, full) {
+			verdict = fmt.Sprintf("MISMATCH (%d vs %d)", len(got), len(full))
+			bad = true
+		}
+		fmt.Printf("%-34s %6d msgs  %8s  %s\n", tc.name, len(got), time.Since(t).Round(time.Millisecond), verdict)
+	}
+	_ = c.Logout().Wait()
+	if bad {
+		return fmt.Errorf("incremental result differs")
+	}
+	return nil
+}

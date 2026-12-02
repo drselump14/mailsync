@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- cp to ~/Library/LaunchAgents/, fix paths, then:
+     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.mailsync.plist -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.user.mailsync</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/mailsync</string>
+    <string>daemon</string>
+  </array>
+  <!-- oama and gpg must be on PATH -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:HOME_DIR/.cargo/bin</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>HOME_DIR/Library/Logs/mailsync.log</string>
+</dict>
+</plist>
