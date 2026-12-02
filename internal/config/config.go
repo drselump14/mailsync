@@ -16,6 +16,7 @@ import (
 
 	"github.com/drselump14/mailsync/internal/layout"
 	"github.com/drselump14/mailsync/internal/oauth"
+	"github.com/drselump14/mailsync/internal/secret"
 )
 
 type Duration struct{ time.Duration }
@@ -207,6 +208,17 @@ func (c *Config) normalize() error {
 	}
 	g.OamaConfig = expand(g.OamaConfig)
 	if c.OAuth != nil {
+		// Empty client id/secret: read from the keychain
+		// (`mailsync secret set <service> client_id|client_secret`).
+		for name, s := range c.OAuth.Services {
+			if s.ClientID == "" && s.ClientIDCmd == "" {
+				s.ClientIDCmd = secret.LookupCmd(secret.OAuthKey(name, "client_id"), false)
+			}
+			if s.ClientSecret == "" && s.ClientSecretCmd == "" {
+				s.ClientSecretCmd = secret.LookupCmd(secret.OAuthKey(name, "client_secret"), true)
+			}
+			c.OAuth.Services[name] = s
+		}
 		g.OAuthInline = c.OAuth
 	}
 	n := &c.Notmuch
@@ -263,8 +275,8 @@ func (c *Config) normalize() error {
 				a.OamaEmail = a.User
 			}
 		case "password":
-			if a.PasswordCmd == "" {
-				return fmt.Errorf("account %s: password_cmd required for auth=password", a.Name)
+			if a.PasswordCmd == "" { // stored with `mailsync secret set <account>`
+				a.PasswordCmd = secret.LookupCmd(secret.AccountKey(a.Name), false)
 			}
 		default:
 			return fmt.Errorf("account %s: auth must be oauth2 or password", a.Name)

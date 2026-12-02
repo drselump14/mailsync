@@ -83,6 +83,33 @@ general:
 
 It tries at most once per `reauth_cooldown`, and gives up after 10 minutes if you don't approve. `mailsync auth <account>` starts the same flow by hand.
 
+## Secrets in the keychain
+
+```
+mailsync secret set <account>                          # IMAP password (hidden prompt, then a login test)
+mailsync secret set <service> client_id|client_secret  # OAuth client, e.g. google
+mailsync secret status                                 # what is stored (never shows values)
+mailsync secret delete <account> | <service> <field>
+```
+
+Secrets go to the macOS Keychain (service `mailsync`) or libsecret on Linux. Add `--stdin` to pipe a value in.
+- **Password accounts** without `password_cmd` read `account:<name>`.
+- **OAuth services** in the config's `oauth:` section with no `client_id`/`client_secret` read `oauth:<service>:client_id|client_secret`. A missing `client_secret` is fine for device-code flows.
+
+So the config file can be free of secrets:
+
+```yaml
+oauth:
+  encryption: {tag: GPG, contents: YOURKEYID}
+  services:
+    google:          # client_id / client_secret from the keychain
+account:
+  - name: icloud
+    host: imap.mail.me.com
+    user: me
+    auth: password   # password from the keychain
+```
+
 ## TUI
 
     mailsync tui

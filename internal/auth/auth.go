@@ -18,6 +18,7 @@ import (
 
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/oauth"
+	"github.com/drselump14/mailsync/internal/secret"
 )
 
 // ErrAuth marks a failure the user must fix (e.g. re-run `oama authorize`).
@@ -47,6 +48,9 @@ func (p *Provider) Login(ctx context.Context, c *imapclient.Client) error {
 	case "password":
 		pw, err := runCmd(ctx, "sh", "-c", p.Acct.PasswordCmd)
 		if err != nil {
+			if p.Acct.PasswordCmd == secret.LookupCmd(secret.AccountKey(p.Acct.Name), false) {
+				return fmt.Errorf("no password in the keychain for %s: run `mailsync secret set %s`", p.Acct.Name, p.Acct.Name)
+			}
 			return fmt.Errorf("password_cmd: %w", err)
 		}
 		if err := c.Login(p.Acct.User, pw).Wait(); err != nil {

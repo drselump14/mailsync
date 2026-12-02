@@ -6,10 +6,12 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -18,6 +20,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 
 	"go.yaml.in/yaml/v3"
+	"golang.org/x/term"
 
 	"github.com/drselump14/mailsync/internal/archive"
 	"github.com/drselump14/mailsync/internal/auth"
@@ -28,6 +31,7 @@ import (
 	"github.com/drselump14/mailsync/internal/layout"
 	"github.com/drselump14/mailsync/internal/maildir"
 	"github.com/drselump14/mailsync/internal/oauth"
+	"github.com/drselump14/mailsync/internal/secret"
 	"github.com/drselump14/mailsync/internal/status"
 	"github.com/drselump14/mailsync/internal/syncer"
 	"github.com/drselump14/mailsync/internal/tui"
@@ -57,6 +61,7 @@ Commands:
   folders <account>             list server folders with message counts
   plan <account>                read-only: what the next sync would do per folder
   config [show]                 print the effective config (secrets redacted)
+  secret set|delete|status ...  store IMAP passwords / OAuth client id+secret in the keychain
   postsync                      run the post-sync pipeline now (notmuch, commands)
   postsync check                check notmuch + notifier setup
   postsync test-notify          send a test notification
@@ -106,6 +111,8 @@ func main() {
 		err = verifyCondstore(ctx, *cfgPath, args[1:])
 	case "folders":
 		err = foldersCmd(ctx, *cfgPath, args[1:])
+	case "secret":
+		err = secretCmd(ctx, *cfgPath, args[1:])
 	case "config":
 		err = configCmd(*cfgPath, args[1:])
 	case "plan":
@@ -737,4 +744,144 @@ func configCmd(cfgPath string, args []string) error {
 	}
 	fmt.Printf("# %s\n%s", cfg.Path, out)
 	return nil
+}
+
+const secretUsage = `mailsync secret — store secrets in the OS keychain (macOS Keychain / libsecret)
+
+  mailsync secret set <account> [--stdin]              IMAP password for a password account
+  mailsync secret set <service> client_id|client_secret [--stdin]
+                                                       OAuth client settings (e.g. google)
+  mailsync secret delete <account> | <service> <field>
+  mailsync secret status                               what is stored (never shows values)
+
+Values are read from a hidden prompt, or from stdin with --stdin.
+Password accounts without password_cmd, and oauth services whose client_id /
+client_secret are empty in the config, read these keychain items automatically.
+`
+
+func secretKey(cfg *config.Config, args []string) (key, label string, acct *config.Account, err error) {
+	switch {
+	case len(args) == 1:
+		a, ok := cfg.Account(args[0])
+		if !ok {
+			return "", "", nil, fmt.Errorf("unknown account %q", args[0])
+		}
+		return secret.AccountKey(a.Name), "mailsync IMAP password: " + a.Name, a, nil
+	case len(args) == 2 && (args[1] == "client_id" || args[1] == "client_secret"):
+		return secret.OAuthKey(args[0], args[1]), "mailsync OAuth " + args[0] + " " + args[1], nil, nil
+	}
+	return "", "", nil, fmt.Errorf("need <account> or <service> client_id|client_secret\n\n%s", secretUsage)
+}
+
+func readSecret(prompt string, fromStdin bool) (string, error) {
+	if fromStdin || !term.IsTerminal(int(os.Stdin.Fd())) {
+		b, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<16))
+		return strings.TrimRight(string(b), "\r\n"), err
+	}
+	fmt.Fprint(os.Stderr, prompt)
+	b, err := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Fprintln(os.Stderr)
+	return strings.TrimSpace(string(b)), err
+}
+
+func secretCmd(ctx context.Context, cfgPath string, args []string) error {
+	if len(args) == 0 || args[0] == "help" || args[0] == "-h" {
+		fmt.Print(secretUsage)
+		return nil
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	stdin := false
+	var rest []string
+	for _, a := range args[1:] {
+		if a == "--stdin" {
+			stdin = true
+		} else {
+			rest = append(rest, a)
+		}
+	}
+	switch args[0] {
+	case "set":
+		key, label, acct, err := secretKey(cfg, rest)
+		if err != nil {
+			return err
+		}
+		val, err := readSecret(label+": ", stdin)
+		if err != nil {
+			return err
+		}
+		if val == "" {
+			return fmt.Errorf("empty value, nothing stored")
+		}
+		if err := secret.Set(key, label, val); err != nil {
+			return err
+		}
+		fmt.Printf("stored %s in the keychain\n", key)
+		if acct != nil && acct.Auth == "password" {
+			c, err := syncer.Dial(ctx, cfg.General, *acct, nil)
+			if err != nil {
+				return fmt.Errorf("stored, but login test failed: %w", err)
+			}
+			_ = c.Logout().Wait()
+			fmt.Printf("%s: login ok\n", acct.Name)
+		}
+		return nil
+	case "delete":
+		key, _, _, err := secretKey(cfg, rest)
+		if err != nil {
+			return err
+		}
+		if err := secret.Delete(key); err != nil {
+			return err
+		}
+		fmt.Printf("deleted %s\n", key)
+		return nil
+	case "status":
+		mark := func(ok bool) string {
+			if ok {
+				return "stored"
+			}
+			return "MISSING"
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "ITEM\tSOURCE\tSTATE")
+		for _, a := range cfg.Accounts {
+			if a.Auth != "password" {
+				continue
+			}
+			key := secret.AccountKey(a.Name)
+			if a.PasswordCmd == secret.LookupCmd(key, false) {
+				fmt.Fprintf(tw, "%s password\tkeychain %s\t%s\n", a.Name, key, mark(secret.Exists(key)))
+			} else {
+				fmt.Fprintf(tw, "%s password\tpassword_cmd\t-\n", a.Name)
+			}
+		}
+		if cfg.OAuth != nil {
+			names := make([]string, 0, len(cfg.OAuth.Services))
+			for n := range cfg.OAuth.Services {
+				names = append(names, n)
+			}
+			sort.Strings(names)
+			for _, n := range names {
+				s := cfg.OAuth.Services[n]
+				for _, f := range []struct{ field, val, cmd string }{
+					{"client_id", s.ClientID, s.ClientIDCmd}, {"client_secret", s.ClientSecret, s.ClientSecretCmd},
+				} {
+					key := secret.OAuthKey(n, f.field)
+					switch {
+					case f.val != "":
+						fmt.Fprintf(tw, "%s %s\tinline in config\t-\n", n, f.field)
+					case f.cmd == secret.LookupCmd(key, false) || f.cmd == secret.LookupCmd(key, true):
+						fmt.Fprintf(tw, "%s %s\tkeychain %s\t%s\n", n, f.field, key, mark(secret.Exists(key)))
+					default:
+						fmt.Fprintf(tw, "%s %s\t%s_cmd\t-\n", n, f.field, f.field)
+					}
+				}
+			}
+		}
+		return tw.Flush()
+	}
+	return fmt.Errorf("unknown secret command %q\n\n%s", args[0], secretUsage)
 }

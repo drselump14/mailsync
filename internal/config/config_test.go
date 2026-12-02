@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/drselump14/mailsync/internal/secret"
 )
 
 func TestWantFolder(t *testing.T) {
@@ -154,5 +156,37 @@ oauth:
 	c3, _ := Load(write(t, "config.yaml", bad))
 	if _, err := c3.General.OAuthEnv(); err == nil || !strings.Contains(err.Error(), "key id") {
 		t.Fatalf("missing gpg key: %v", err)
+	}
+}
+
+func TestKeychainDefaults(t *testing.T) {
+	y := `
+account:
+  - name: ic
+    host: imap.example.com
+    user: u
+    auth: password
+oauth:
+  encryption: {tag: KEYRING}
+  services:
+    google: {}
+    microsoft: {client_id: inline-id}
+`
+	c, err := Load(write(t, "config.yaml", y))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := c.Account("ic")
+	if a.PasswordCmd != secret.LookupCmd("account:ic", false) {
+		t.Fatalf("password_cmd = %q", a.PasswordCmd)
+	}
+	g := c.OAuth.Services["google"]
+	if g.ClientIDCmd != secret.LookupCmd("oauth:google:client_id", false) ||
+		g.ClientSecretCmd != secret.LookupCmd("oauth:google:client_secret", true) {
+		t.Fatalf("google: %+v", g)
+	}
+	m := c.OAuth.Services["microsoft"]
+	if m.ClientID != "inline-id" || m.ClientIDCmd != "" {
+		t.Fatalf("inline value must win: %+v", m)
 	}
 }
