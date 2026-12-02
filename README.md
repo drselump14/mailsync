@@ -133,17 +133,22 @@ mailsync search '"weekly report"' OR 週報 account:work folder:INBOX
 
 Query syntax: words (all must match), `"phrase"`, `-exclude`, `a OR b`, `from:` `to:` `subject:` `body:`, `account:` `folder:`, `is:unread|read|flagged|replied|draft`, `after:` `before:` (YYYY-MM-DD).
 
-### Interactive search (fzf, kitty split)
+### Interactive search (kitty overlay)
 
-`mailsync search -i` opens an [fzf](https://github.com/junegunn/fzf) search UI:
-- results update as you type, newest first (**ctrl-s** switches to best match first; `≈` marks mail matched by meaning only),
-- a preview pane shows the highlighted message,
-- **enter** opens the chosen message in neomutt, inside a read-only maildir of all results,
-- **ctrl-o** does the same but keeps the search open,
-- the query line has vim-style modes: **esc** switches to normal mode (`[N]` in the prompt): `h l w b e 0 ^ $` move, `x X D` delete, `i a A I s S C` return to insert mode, `j k` move through results, `g G` jump to the first or last result,
-- **esc** in normal mode (or **q**) closes the search.
+`mailsync search -i` opens mailsync's own search UI (bubbletea, no external tools):
+- Results update as you type, newest first. **ctrl-s** switches to best match first. `≈` marks mail matched by meaning only.
+- A preview of the selected message shows below the list, with your search words highlighted.
+- **enter** opens the chosen message in neomutt, inside a read-only maildir of all results. **ctrl-o** opens it and keeps the search open.
+- The query line has vim modes, and starts in insert mode. **esc** switches to normal mode:
+  - motions: `h l w b e 0 ^ $`
+  - edits: `x X D C s S p P`, and operators `d`/`c` with `w e b $ 0` (`dd`, `cw`, …)
+  - back to insert mode: `i a A I`
+  - results: `j k gg G ctrl-d ctrl-u`
+  - preview: `J K ctrl-e ctrl-y ctrl-f ctrl-b`, or pgup/pgdown in either mode
+  - **esc** or **q** closes the search.
+- Insert mode has readline keys (`ctrl-w ctrl-u ctrl-a ctrl-e`). Arrow keys and `ctrl-n`/`ctrl-p` move through the results.
 
-Inside [kitty](https://sw.kovidgoyal.net/kitty/) with remote control enabled (`allow_remote_control yes`), the UI opens as an overlay on top of neomutt (back to neomutt when done). On enter, mailsync types `:source ~/.local/state/mailsync/search.muttrc` into the neomutt window. Outside kitty, the UI runs full-screen in place of neomutt. `--pane overlay|vsplit|hsplit|none` picks where it opens (vsplit keeps neomutt visible beside it).
+Inside [kitty](https://sw.kovidgoyal.net/kitty/) with `allow_remote_control yes`, the UI opens as an overlay on the focused window (where you pressed the key), so it also works when neomutt runs under tmux or dtach. On enter, mailsync types `:source ~/.local/state/mailsync/search.muttrc` into neomutt. Outside kitty, the UI runs in place of neomutt. `--pane overlay|vsplit|hsplit|none` picks where it opens.
 
 ```muttrc
 bind pager \\ noop   # \ is search-toggle in the pager by default

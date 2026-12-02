@@ -149,7 +149,7 @@ _mailsync() {
         search)
           _arguments '--limit[max results]:count:' '--maildir[write results as a maildir]:dir:_files -/' \
             '--prompt[read the query from the terminal]' '--mode[ranking]:mode:(hybrid keyword)' \
-            '-i[interactive search (fzf; kitty split)]' '--pane[kitty pane]:pane:(vsplit hsplit overlay none)' '--format[output]:format:(table fzf)' \
+            '-i[interactive search (kitty overlay)]' '--pane[kitty pane]:pane:(vsplit hsplit overlay none)'  '--sort[order]:order:(relevance date)' \
             '*:query:_values -w "query" "from\:[sender]" "to\:[recipient]" "subject\:[subject]" "body\:[body]" "account\:[account]" "folder\:[folder]" "is\:unread" "is\:read" "is\:flagged" "is\:replied" "after\:[YYYY-MM-DD]" "before\:[YYYY-MM-DD]"' && ret=0 ;;
         config)             _arguments '1:subcommand:((show\:"print the effective config"))' && ret=0 ;;
         postsync|notmuch)

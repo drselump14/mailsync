@@ -157,10 +157,9 @@ func searchCmd(ctx context.Context, cfgPath string, args []string) error {
 	mdir := fs.String("maildir", "", "write results as a maildir of symlinks (for neomutt/mutt)")
 	prompt := fs.Bool("prompt", false, "read the query from the terminal")
 	mode := fs.String("mode", "hybrid", "hybrid (keywords + meaning, local model) or keyword")
-	interactive := fs.Bool("i", false, "interactive (fzf, live results + preview; in a kitty split when run inside kitty)")
+	interactive := fs.Bool("i", false, "interactive (vim-style query line, live results + preview; a kitty overlay when run inside kitty)")
 	pane := fs.String("pane", "overlay", "with -i in kitty: overlay (on top of neomutt), vsplit, hsplit or none")
 	inner := fs.Bool("inner", false, "internal: run the interactive UI here")
-	format := fs.String("format", "table", "output: table or fzf")
 	sortBy := fs.String("sort", "relevance", "relevance or date (newest first)")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: mailsync search [flags] query...\n")
@@ -233,11 +232,6 @@ func searchCmd(ctx context.Context, cfgPath string, args []string) error {
 	took := time.Since(t0)
 	if *mdir != "" {
 		return writeResults(*mdir, rs, query, took)
-	}
-	if *format == "fzf" {
-		isearchLog(cfg, "reload: %d result(s) in %s (query %d chars, embedder=%v)", len(rs), took.Round(time.Millisecond), utf8.RuneCountInString(query), x.Embedder != nil)
-		printFzf(rs)
-		return nil
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	for _, r := range rs {

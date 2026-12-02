@@ -275,6 +275,12 @@ type Result struct {
 // Duplicates (same Message-ID) are merged. limit 0 = all results, without
 // snippets (fast counting/listing).
 func (x *Index) Search(ctx context.Context, query string, limit int) ([]Result, error) {
+	return x.SearchSorted(ctx, query, limit, x.NewestFirst)
+}
+
+// SearchSorted is Search with the sort order given per call (safe for
+// concurrent use with different orders).
+func (x *Index) SearchSorted(ctx context.Context, query string, limit int, newest bool) ([]Result, error) {
 	q, err := Parse(query)
 	if err != nil {
 		return nil, err
@@ -295,7 +301,7 @@ func (x *Index) Search(ctx context.Context, query string, limit int) ([]Result, 
 		if where != "" {
 			sqlq += " AND " + where
 		}
-		if x.NewestFirst {
+		if newest {
 			sqlq += " ORDER BY d.date DESC"
 		} else {
 			sqlq += " ORDER BY bm25(fts, 5.0, 3.0, 2.0, 1.0)"
@@ -346,7 +352,7 @@ func (x *Index) Search(ctx context.Context, query string, limit int) ([]Result, 
 			out = append(out, r)
 		}
 	}
-	if x.NewestFirst {
+	if newest {
 		sort.SliceStable(out, func(i, j int) bool { return out[i].Date.After(out[j].Date) })
 	}
 	return out, nil

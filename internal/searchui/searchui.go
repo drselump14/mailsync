@@ -1,0 +1,507 @@
+// Package searchui is mailsync's interactive mail search: a query line
+// with vim-style editing, live results (searched in-process as you type)
+// and a preview of the selected message.
+package searchui
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/drselump14/mailsync/internal/index"
+	"github.com/drselump14/mailsync/internal/msginfo"
+)
+
+// Searcher runs a query (newest: date order instead of relevance).
+type Searcher func(ctx context.Context, query string, newest bool) ([]index.Result, error)
+
+// Opener opens the chosen message (e.g. in neomutt).
+type Opener func(query, path string, newest bool) error
+
+// Options configure Run.
+type Options struct {
+	Query  string
+	Search Searcher
+	Open   Opener
+	// KeepOpen: ctrl-o opens the message and keeps searching (when the UI
+	// runs beside the mail client rather than in place of it).
+	KeepOpen bool
+}
+
+var (
+	sPrompt  = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
+	sNormal  = lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(lipgloss.Color("11")).Bold(true)
+	sInsert  = lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(lipgloss.Color("10")).Bold(true)
+	sDim     = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	sAcct    = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
+	sSem     = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
+	sBold    = lipgloss.NewStyle().Bold(true)
+	sSel     = lipgloss.NewStyle().Background(lipgloss.Color("236"))
+	sMark    = lipgloss.NewStyle().Foreground(lipgloss.Color("11")).Bold(true)
+	sErr     = lipgloss.NewStyle().Foreground(lipgloss.Color("9"))
+	sRule    = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	sCursor  = lipgloss.NewStyle().Reverse(true)
+	sHdrName = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	spinner  = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+)
+
+const debounce = 120 * time.Millisecond
+
+type (
+	tickMsg    struct{ seq int }
+	resultsMsg struct {
+		seq  int
+		rs   []index.Result
+		err  error
+		took time.Duration
+	}
+	previewMsg struct {
+		path  string
+		lines []string // wrapped, unhighlighted
+		err   error
+	}
+	openedMsg struct {
+		err  error
+		quit bool
+	}
+	spinMsg struct{}
+)
+
+type model struct {
+	opt Options
+	ed  editor
+
+	newest bool
+	rs     []index.Result
+	sel    int
+	top    int // first visible result row
+	took   time.Duration
+	err    error
+	flash  string
+
+	seq, shownSeq int // query edits / results shown
+	searching     bool
+	cancel        context.CancelFunc
+	frame         int
+
+	preview     map[string]previewMsg
+	pvScroll    int
+	pvWidth     int
+	highlightRe *regexp.Regexp
+
+	width, height int
+	done          bool
+}
+
+// Run starts the UI (alternate screen) and returns when it is closed.
+func Run(opt Options) error {
+	m := &model{opt: opt, newest: true, preview: map[string]previewMsg{}, width: 100, height: 30}
+	m.ed.set(opt.Query)
+	_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
+	if m.cancel != nil {
+		m.cancel()
+	}
+	return err
+}
+
+func (m *model) Init() tea.Cmd {
+	return tea.Batch(m.queryChanged(), spin())
+}
+
+func spin() tea.Cmd {
+	return tea.Tick(90*time.Millisecond, func(time.Time) tea.Msg { return spinMsg{} })
+}
+
+// queryChanged schedules a (debounced) search for the current query.
+func (m *model) queryChanged() tea.Cmd {
+	m.seq++
+	seq := m.seq
+	m.highlightRe = termsRe(m.ed.String())
+	return tea.Tick(debounce, func(time.Time) tea.Msg { return tickMsg{seq} })
+}
+
+func termsRe(q string) *regexp.Regexp {
+	var parts []string
+	for _, t := range index.Terms(q) {
+		parts = append(parts, regexp.QuoteMeta(t))
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return regexp.MustCompile("(?i)" + strings.Join(parts, "|"))
+}
+
+func (m *model) startSearch(seq int) tea.Cmd {
+	if m.cancel != nil {
+		m.cancel() // a newer query supersedes the running search
+	}
+	q := strings.TrimSpace(m.ed.String())
+	if q == "" {
+		m.rs, m.err, m.searching, m.shownSeq = nil, nil, false, seq
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancel = cancel
+	m.searching = true
+	newest, search := m.newest, m.opt.Search
+	return func() tea.Msg {
+		t0 := time.Now()
+		rs, err := search(ctx, q, newest)
+		return resultsMsg{seq: seq, rs: rs, err: err, took: time.Since(t0)}
+	}
+}
+
+func (m *model) loadPreview() tea.Cmd {
+	if len(m.rs) == 0 {
+		return nil
+	}
+	path := m.rs[m.sel].Path
+	width := m.width
+	if p, ok := m.preview[path]; ok && m.pvWidth == width {
+		_ = p
+		return nil
+	}
+	return func() tea.Msg {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return previewMsg{path: path, err: err}
+		}
+		d, names := msginfo.Readable(data, 64<<10)
+		var b strings.Builder
+		date := ""
+		if d.Date > 0 {
+			date = time.Unix(d.Date, 0).Format("2006-01-02 15:04")
+		}
+		fmt.Fprintf(&b, "From:    %s\nDate:    %s\nSubject: %s\n", d.From, date, d.Subject)
+		if d.To != "" {
+			fmt.Fprintf(&b, "To:      %s\n", d.To)
+		}
+		if len(names) > 0 {
+			fmt.Fprintf(&b, "Files:   %s\n", strings.Join(names, ", "))
+		}
+		b.WriteString("\n" + d.Body)
+		wrapped := ansi.Wrap(b.String(), max(20, width-2), "")
+		return previewMsg{path: path, lines: strings.Split(wrapped, "\n")}
+	}
+}
+
+func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		if m.pvWidth != m.width {
+			m.preview = map[string]previewMsg{}
+			m.pvWidth = m.width
+		}
+		return m, m.loadPreview()
+	case spinMsg:
+		m.frame++
+		return m, spin()
+	case tickMsg:
+		if msg.seq != m.seq {
+			return m, nil // superseded by a later edit
+		}
+		return m, m.startSearch(msg.seq)
+	case resultsMsg:
+		if msg.seq < m.shownSeq || msg.seq != m.seq {
+			return m, nil // stale
+		}
+		m.searching = false
+		if msg.err != nil {
+			if msg.err == context.Canceled {
+				return m, nil
+			}
+			m.err = msg.err
+			return m, nil
+		}
+		m.rs, m.err, m.took, m.shownSeq = msg.rs, nil, msg.took, msg.seq
+		m.sel, m.top, m.pvScroll = 0, 0, 0
+		return m, m.loadPreview()
+	case previewMsg:
+		m.preview[msg.path] = msg
+		return m, nil
+	case openedMsg:
+		if msg.err != nil {
+			m.flash = "open failed: " + msg.err.Error()
+			return m, nil
+		}
+		if msg.quit {
+			m.done = true
+			return m, tea.Quit
+		}
+		m.flash = "opened in neomutt"
+		return m, nil
+	case tea.KeyMsg:
+		return m.key(msg)
+	}
+	return m, nil
+}
+
+func (m *model) listHeight() int {
+	h := m.height - 3 // prompt, status, rule
+	return max(3, h*2/5)
+}
+
+func (m *model) previewHeight() int {
+	return max(0, m.height-3-m.listHeight()-1)
+}
+
+func (m *model) move(d int) tea.Cmd {
+	if len(m.rs) == 0 {
+		return nil
+	}
+	m.sel = min(max(0, m.sel+d), len(m.rs)-1)
+	lh := m.listHeight()
+	if m.sel < m.top {
+		m.top = m.sel
+	} else if m.sel >= m.top+lh {
+		m.top = m.sel - lh + 1
+	}
+	m.pvScroll = 0
+	return m.loadPreview()
+}
+
+func (m *model) open(keep bool) tea.Cmd {
+	if len(m.rs) == 0 || m.opt.Open == nil {
+		return nil
+	}
+	q, path, newest, open := m.ed.String(), m.rs[m.sel].Path, m.newest, m.opt.Open
+	quit := !keep || !m.opt.KeepOpen
+	m.flash = "opening…"
+	return func() tea.Msg { return openedMsg{err: open(q, path, newest), quit: quit} }
+}
+
+func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// Fast typing can arrive as one event with several runes; in normal
+	// mode each one is a command.
+	if m.ed.normal && k.Type == tea.KeyRunes && len(k.Runes) > 1 && !k.Paste {
+		var cmds []tea.Cmd
+		for i, r := range k.Runes {
+			one := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}, Alt: k.Alt}
+			_, cmd := m.key(one)
+			cmds = append(cmds, cmd)
+			if !m.ed.normal { // switched to insert: the rest is text
+				rest := tea.KeyMsg{Type: tea.KeyRunes, Runes: k.Runes[i+1:]}
+				if len(rest.Runes) > 0 {
+					_, cmd = m.key(rest)
+					cmds = append(cmds, cmd)
+				}
+				break
+			}
+		}
+		return m, tea.Batch(cmds...)
+	}
+	m.flash = ""
+	key := k.String()
+	// keys that work in both modes
+	switch key {
+	case "ctrl+c":
+		return m, tea.Quit
+	case "enter":
+		return m, m.open(false)
+	case "ctrl+o":
+		return m, m.open(true)
+	case "ctrl+s":
+		m.newest = !m.newest
+		return m, m.queryChanged()
+	case "pgdown", "ctrl+f":
+		if m.ed.normal || key == "pgdown" {
+			m.pvScroll += max(1, m.previewHeight()-2)
+			return m, nil
+		}
+	case "pgup", "ctrl+b":
+		if m.ed.normal || key == "pgup" {
+			m.pvScroll = max(0, m.pvScroll-max(1, m.previewHeight()-2))
+			return m, nil
+		}
+	case "ctrl+d":
+		if m.ed.normal {
+			return m, m.move(m.listHeight() / 2)
+		}
+	case "ctrl+u":
+		if m.ed.normal {
+			return m, m.move(-m.listHeight() / 2)
+		}
+	}
+	before := m.ed.String()
+	var eff effect
+	if m.ed.normal {
+		switch key {
+		case "J", "ctrl+e":
+			m.pvScroll++
+			return m, nil
+		case "K", "ctrl+y":
+			m.pvScroll = max(0, m.pvScroll-1)
+			return m, nil
+		}
+		eff = m.ed.normalKey(key)
+	} else {
+		eff = m.ed.insertKey(key, k.Runes)
+	}
+	var cmd tea.Cmd
+	switch eff {
+	case effQuit:
+		return m, tea.Quit
+	case effDown:
+		cmd = m.move(1)
+	case effUp:
+		cmd = m.move(-1)
+	case effFirst:
+		cmd = m.move(-len(m.rs))
+	case effLast:
+		cmd = m.move(len(m.rs))
+	}
+	if m.ed.String() != before {
+		return m, m.queryChanged()
+	}
+	return m, cmd
+}
+
+func (m *model) View() string {
+	if m.done {
+		return ""
+	}
+	w := m.width
+	var b strings.Builder
+
+	// query line
+	mode := sInsert.Render(" INSERT ")
+	if m.ed.normal {
+		mode = sNormal.Render(" NORMAL ")
+		if m.ed.pending != "" {
+			mode = sNormal.Render(" " + m.ed.pending + "… ")
+		}
+	}
+	text := m.ed.text
+	cur := min(m.ed.cur, len(text))
+	var line strings.Builder
+	line.WriteString(string(text[:cur]))
+	if cur < len(text) {
+		line.WriteString(sCursor.Render(string(text[cur])))
+		line.WriteString(string(text[cur+1:]))
+	} else {
+		line.WriteString(sCursor.Render(" "))
+	}
+	b.WriteString(ansi.Truncate(mode+" "+sPrompt.Render("search›")+" "+line.String(), w, "…") + "\n")
+
+	// status line
+	sortName := "newest first"
+	if !m.newest {
+		sortName = "best match"
+	}
+	var status string
+	switch {
+	case m.err != nil:
+		status = sErr.Render(m.err.Error())
+	case strings.TrimSpace(m.ed.String()) == "":
+		status = sDim.Render("type to search · from: to: subject: account: folder: is:unread after:YYYY-MM-DD -word \"phrase\"")
+	default:
+		status = fmt.Sprintf("%d results · %s", len(m.rs), m.took.Round(time.Millisecond))
+		if len(m.rs) > 0 {
+			status = fmt.Sprintf("%d/%d · %s", m.sel+1, len(m.rs), m.took.Round(time.Millisecond))
+		}
+	}
+	if m.searching {
+		status = spinner[m.frame%len(spinner)] + " " + status
+	}
+	right := sDim.Render(sortName + " · enter open · ctrl-o keep · ctrl-s sort · esc/q quit")
+	if m.flash != "" {
+		right = sMark.Render(m.flash)
+	}
+	gap := max(1, w-ansi.StringWidth(status)-ansi.StringWidth(right))
+	b.WriteString(ansi.Truncate(status+strings.Repeat(" ", gap)+right, w, "…") + "\n")
+
+	// results
+	lh := m.listHeight()
+	for i := m.top; i < m.top+lh; i++ {
+		if i >= len(m.rs) {
+			b.WriteString("\n")
+			continue
+		}
+		b.WriteString(m.row(m.rs[i], i == m.sel, w) + "\n")
+	}
+
+	// preview
+	b.WriteString(sRule.Render(strings.Repeat("─", w)) + "\n")
+	ph := m.previewHeight()
+	var lines []string
+	if len(m.rs) > 0 {
+		if p, ok := m.preview[m.rs[m.sel].Path]; ok {
+			if p.err != nil {
+				lines = []string{sErr.Render(p.err.Error())}
+			} else {
+				lines = p.lines
+			}
+		}
+	}
+	m.pvScroll = min(m.pvScroll, max(0, len(lines)-ph))
+	for i := 0; i < ph; i++ {
+		j := m.pvScroll + i
+		if j < len(lines) {
+			b.WriteString(m.previewLine(lines[j], j, w))
+		}
+		if i < ph-1 {
+			b.WriteString("\n")
+		}
+	}
+	return b.String()
+}
+
+var hdrRe = regexp.MustCompile(`^(From|Date|Subject|To|Files):(\s+)`)
+
+func (m *model) previewLine(l string, n, w int) string {
+	if n < 6 {
+		if loc := hdrRe.FindStringSubmatchIndex(l); loc != nil {
+			l = sHdrName.Render(l[:loc[3]+1]) + l[loc[3]+1:]
+		}
+	}
+	if m.highlightRe != nil {
+		l = m.highlightRe.ReplaceAllStringFunc(l, func(s string) string { return sMark.Render(s) })
+	}
+	return ansi.Truncate(l, w, "")
+}
+
+func (m *model) row(r index.Result, sel bool, w int) string {
+	mark := "  "
+	if r.Semantic {
+		mark = sSem.Render("≈ ")
+	}
+	unread := !strings.Contains(r.Flags, "S")
+	from := fromName(r.From)
+	subj := strings.ReplaceAll(r.Subject, "\t", " ")
+	st := lipgloss.NewStyle()
+	if unread {
+		st = sBold
+	}
+	left := mark + sDim.Render(r.Date.Format("2006-01-02")) + " " +
+		sAcct.Render(pad(r.Account, 10)) + " " + st.Render(pad(from, 20)) + " " + st.Render(subj)
+	snip := strings.NewReplacer("[", "", "]", "", "\t", " ").Replace(r.Snippet)
+	if snip != "" {
+		left += "  " + sDim.Render(snip)
+	}
+	line := ansi.Truncate(left, w-1, "…")
+	if sel {
+		pad := max(0, w-1-ansi.StringWidth(line))
+		return sMark.Render("▌") + sSel.Render(line+strings.Repeat(" ", pad))
+	}
+	return " " + line
+}
+
+func pad(s string, n int) string {
+	s = ansi.Truncate(s, n, "…")
+	return s + strings.Repeat(" ", max(0, n-ansi.StringWidth(s)))
+}
+
+func fromName(s string) string {
+	if i := strings.Index(s, " <"); i > 0 {
+		return strings.Trim(s[:i], `"`)
+	}
+	return s
+}
