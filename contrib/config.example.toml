@@ -73,6 +73,7 @@ password_cmd  = "security find-generic-password -s fastmail-imap -w"
 # push_flags    = true                    # offlineimap is two-way
 # push_deletes  = true
 # push_new      = true                    # upload local-only msgs (mutt moves, drafts)
+# archive_folder = "Archive"              # for `mailsync archive`; Gmail default: drop INBOX label
 # postsync_hook = "~/bin/mail-postsync.sh"
 # folders_exclude = ["[Gmail]/Trash", "[Gmail]/Important", "[Gmail]/Spam"]
 # [account.nametrans]                     # remote -> local (your remote nametrans)

@@ -29,6 +29,23 @@ Requires Go 1.27+. Built on [go-imap v2](https://github.com/emersion/go-imap).
 
 Config: `~/.config/mailsync/config.toml` (see `contrib/config.example.toml`).
 
+## Archiving from neomutt/mutt
+
+`mailsync archive` archives the message piped into it. It finds the message by Message-ID in your accounts' INBOX folders, so one macro works for every account:
+
+- **Gmail:** the INBOX copy is removed. All Mail already has the message locally, and `push_deletes` drops the INBOX label on the server. No file moves, no uploads.
+- **Other servers:** the file moves to the account's `archive_folder` (default `Archive`). `push_new` uploads it and `push_deletes` removes it from INBOX.
+- **Then:** mailsync runs `notmuch new` plus your `tag_batch` right away, so the message leaves a `path:/INBOX/` view and gets your archive tags immediately. It also asks the daemon to sync now, so the server changes within a second or two.
+
+```muttrc
+set pipe_split = yes
+macro index,pager e "<enter-command>set wait_key=no<enter><pipe-message>mailsync archive<enter><enter-command>set wait_key=yes<enter><sync-mailbox>" "archive"
+# tagged messages
+macro index E "<enter-command>set wait_key=no<enter><tag-prefix><pipe-message>mailsync archive<enter><enter-command>set wait_key=yes<enter><sync-mailbox>" "archive tagged"
+```
+
+Requires `push_deletes = true` (and `push_new = true` outside Gmail). You can also run `mailsync archive --id '<message-id>'` by hand. Add `-v` to see what was done.
+
 ## OAuth2 (built-in oama)
 
 mailsync includes a Go port of [oama-rs](https://github.com/drselump14/oama-rs), itself a Rust port of [oama](https://github.com/pdobsan/oama) by Peter Dobsan (BSD-3-Clause, see `internal/oauth/LICENSE`). No external `oama` binary is needed.

@@ -17,6 +17,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/drselump14/mailsync/internal/archive"
 	"github.com/drselump14/mailsync/internal/auth"
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/ctl"
@@ -43,6 +44,8 @@ Commands:
   ctl pause|resume [account]    pause/resume syncing
   ctl renew [account]           force oama token renewal, then sync
   ctl reload                    re-read config file
+  archive [--id <msgid>]        archive message(s) piped from the mail client
+                                (Gmail: drop INBOX label; else move to archive_folder)
   auth <account>                authorize the account's OAuth2 (opens browser)
   oauth <cmd> ...               built-in oama: access|renew|show|authorize|printenv|template
   token <account>               check that a token can be obtained (not printed)
@@ -96,6 +99,8 @@ func main() {
 		err = verifyCondstore(ctx, *cfgPath, args[1:])
 	case "folders":
 		err = foldersCmd(ctx, *cfgPath, args[1:])
+	case "archive":
+		err = archiveCmd(ctx, *cfgPath, log, *verbose, args[1:])
 	case "oauth":
 		err = oauthCmd(ctx, *cfgPath, args[1:])
 	case "auth", "token":
@@ -526,3 +531,61 @@ func oauthCmd(ctx context.Context, cfgPath string, args []string) error {
 	}
 	return nil
 }
+
+// archiveCmd: `mailsync archive [--id <msgid>]...`; with no --id, reads the
+// message(s) from stdin (neomutt: <pipe-message>mailsync archive<enter>).
+func archiveCmd(ctx context.Context, cfgPath string, log *slog.Logger, verbose bool, args []string) error {
+	fs := flag.NewFlagSet("archive", flag.ContinueOnError)
+	var ids multiFlag
+	fs.Var(&ids, "id", "Message-ID to archive (repeatable); default: read message(s) from stdin")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		ids = archive.MessageIDs(os.Stdin)
+	}
+	if len(ids) == 0 {
+		return fmt.Errorf("archive: no Message-ID (pipe a message in or use --id)")
+	}
+	type target struct{ acct, folder string }
+	syncs := map[target]bool{}
+	var errs []string
+	for _, id := range ids {
+		res, err := archive.Archive(cfg, id)
+		if err != nil {
+			errs = append(errs, err.Error())
+		}
+		for _, r := range res {
+			if verbose {
+				fmt.Printf("%s: %s %s\n", r.Account, id, r.Action)
+			}
+			for _, f := range r.Folders {
+				syncs[target{r.Account, f}] = true
+			}
+		}
+	}
+	// Update notmuch now so the client view changes immediately.
+	nm := hooks.New(cfg.Notmuch, cfg.Postsync, cfg.General.StateDir, log.With("hook", "postsync"))
+	if err := nm.NotmuchNow(ctx); err != nil {
+		errs = append(errs, err.Error())
+	}
+	// Push to the server now (daemon); otherwise the next sync does it.
+	for t := range syncs {
+		if _, err := ctl.Call(cfg.General.Socket, ctl.Request{Cmd: "sync", Target: t.acct + "/" + t.folder}, 3*time.Second); err != nil && verbose {
+			fmt.Fprintln(os.Stderr, "daemon not reachable; the change is pushed on the next sync")
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%s", strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+type multiFlag []string
+
+func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }

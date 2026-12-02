@@ -211,6 +211,29 @@ func (r *Runner) Run(ctx context.Context, changes []Change) error {
 	return nil
 }
 
+// NotmuchNow runs only the notmuch stage (new + tag batch), e.g. right after
+// `mailsync archive` moved files, so the mail client view updates at once.
+func (r *Runner) NotmuchNow(ctx context.Context) error {
+	if !r.NotmuchEnabled() {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	env := os.Environ()
+	if r.nm.Config != "" {
+		env = append(env, "NOTMUCH_CONFIG="+r.nm.Config)
+	}
+	if out, err := r.exec(ctx, env, r.nm.Cmd, "new", "--quiet"); err != nil {
+		return fmt.Errorf("notmuch new: %v: %s", err, out)
+	}
+	if r.nm.TagBatch != "" {
+		if out, err := r.exec(ctx, env, r.nm.Cmd, "tag", "--batch", "--input="+r.nm.TagBatch); err != nil {
+			return fmt.Errorf("notmuch tag --batch: %v: %s", err, out)
+		}
+	}
+	return nil
+}
+
 // Note is a desktop notification.
 type Note struct {
 	Title, Subtitle, Message, Group string

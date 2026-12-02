@@ -109,6 +109,10 @@ type Account struct {
 	PushFlags   bool `toml:"push_flags"`   // local flag changes -> server
 	PushDeletes bool `toml:"push_deletes"` // locally deleted files -> \Deleted + UID EXPUNGE
 	PushNew     bool `toml:"push_new"`     // local-only messages (mutt moves, drafts) -> APPEND
+
+	// ArchiveFolder for `mailsync archive` (server name). Default: Gmail
+	// "[Gmail]/All Mail" (archive = drop the INBOX label), else "Archive".
+	ArchiveFolder string `toml:"archive_folder"`
 }
 
 // ReadOnly reports whether folders can be opened with EXAMINE.
@@ -232,6 +236,12 @@ func (c *Config) normalize() error {
 		if a.Sep == "" {
 			a.Sep = "."
 		}
+		if a.ArchiveFolder == "" {
+			a.ArchiveFolder = "Archive"
+			if a.Gmail() {
+				a.ArchiveFolder = "[Gmail]/All Mail"
+			}
+		}
 		if a.Maildir == "" {
 			a.Maildir = filepath.Join(g.MaildirRoot, a.Name)
 		}
@@ -259,6 +269,12 @@ func (c *General) Layout(a *Account) *layout.Layout {
 		Sep:        a.Sep,
 		NameTrans:  a.NameTrans,
 	}
+}
+
+// Gmail reports whether the account is on Gmail / Google Workspace.
+func (a *Account) Gmail() bool {
+	h := strings.ToLower(a.Host)
+	return h == "imap.gmail.com" || h == "imap.googlemail.com"
 }
 
 // WantFolder applies include/exclude patterns to a server folder name. A
