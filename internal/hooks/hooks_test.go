@@ -42,13 +42,14 @@ func TestRunPipeline(t *testing.T) {
 	cmd, logf := fake(t, "/mail")
 	batch := filepath.Join(t.TempDir(), "tags")
 	os.WriteFile(batch, []byte("+x -- tag:new\n"), 0o600)
-	r := New(config.Notmuch{Enabled: true, Cmd: cmd, TagBatch: batch}, config.Postsync{Notifier: "none", Commands: []string{"echo after:$MAILSYNC_ACCOUNTS:$MAILSYNC_NEW >> " + logf}}, "", slog.New(slog.DiscardHandler))
+	r := New(config.Notmuch{Enabled: true, Cmd: cmd, TagBatch: batch, After: []string{"echo nm-after:$MAILSYNC_NEW >> " + logf}}, config.Postsync{Notifier: "none", Commands: []string{"echo after:$MAILSYNC_ACCOUNTS:$MAILSYNC_NEW >> " + logf}}, "", slog.New(slog.DiscardHandler))
 	if err := r.Run(context.Background(), []Change{{Account: "b", New: 2}, {Account: "a", New: 1}, {Account: "b"}}); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
 		"new --quiet|a,b|3",
 		"tag --batch --input=" + batch + "|a,b|3",
+		"nm-after:3",
 		"after:a,b:3",
 	}
 	if got := calls(t, logf); strings.Join(got, "\n") != strings.Join(want, "\n") {

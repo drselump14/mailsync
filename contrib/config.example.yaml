@@ -1,0 +1,71 @@
+# ~/.config/mailsync/config.yaml   (TOML is accepted too: config.toml)
+# Quote folder names starting with "[" — e.g. "[Gmail]/All Mail".
+# Unknown or mistyped keys are rejected.
+
+general:
+  maildir_root: ~/Mail                 # account maildirs go under <root>/<account>
+  state_dir: ~/.local/state/mailsync   # or ~/.offlineimap to share offlineimap's state
+  notify: true                         # notification on login problems
+  # socket: ~/.local/state/mailsync/ctl.sock
+  # oauth: builtin                     # built-in oama (default) | oama = external oama_cmd
+  # auto_reauth: true                  # revoked grant -> open browser to re-authorize
+  # reauth_cooldown: 30m
+
+# OAuth2 client settings (oama-compatible; replaces ~/.config/oama/config.yaml).
+# Tokens live in ~/.local/state/oama, shared with the oama CLI.
+oauth:
+  encryption:
+    tag: KEYRING                       # or: tag: GPG + contents: <key id>
+  services:
+    google:
+      client_id: application-CLIENT-ID
+      client_secret_cmd: pass email/my-app | tail -1   # or client_secret: ...
+    microsoft:
+      client_id: application-CLIENT-ID
+
+notmuch:
+  enabled: true
+  tag_batch: ~/.config/notmuch/tag-rules
+  # debounce: 2s
+
+postsync:
+  commands: ["sketchybar --trigger notmuch_updated"]
+  # notify: true                      # new unread INBOX mail via terminal-notifier
+  # notify_max_age: 24h               # skip old mail moved back into INBOX
+  # notify_click: open -a kitty
+
+account:
+  - name: personal
+    host: imap.gmail.com
+    user: me@gmail.com
+    oama_service: google               # auth: oauth2 (default)
+    interval: 5m
+    idle: [INBOX]
+    push_flags: true                   # two-way: local flag changes -> server
+    push_deletes: true                 # local deletes -> server (Gmail: removes label = archive)
+    push_new: true                     # local-only messages (mutt moves, drafts) -> APPEND
+    folders_exclude: ["[Gmail]/Trash", "[Gmail]/Important", "[Gmail]/Spam"]
+    nametrans:                         # remote -> local folder names
+      "[Gmail]/Drafts": drafts
+      "[Gmail]/Sent Mail": sent
+      "[Gmail]/Starred": flagged
+      "[Gmail]/All Mail": archive
+
+  - name: work
+    host: outlook.office365.com
+    user: me@example.com
+    oama_service: microsoft            # device-code flow
+    idle: [INBOX]
+    folders_exclude: ["Calendar*", "Contacts", "Journal", "Notes", "Tasks", "Sync Issues*"]
+
+  - name: fastmail
+    host: imap.fastmail.com
+    user: me@fastmail.com
+    auth: password
+    password_cmd: security find-internet-password -a me@fastmail.com -s imap.fastmail.com -w
+    archive_folder: Archive            # for `mailsync archive`
+
+# Taking over an existing offlineimap setup (no re-download):
+#   general.state_dir: ~/.offlineimap, account.maildir: offlineimap's localfolders,
+#   account.offlineimap_account: the [Account X] name, sep: ".", nametrans as above.
+#   Run `mailsync plan <account>` first.

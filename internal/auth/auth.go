@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -21,6 +22,18 @@ import (
 
 // ErrAuth marks a failure the user must fix (e.g. re-run `oama authorize`).
 var ErrAuth = errors.New("authentication failed")
+
+// NeedsAuthorize reports whether err means the OAuth grant itself is gone
+// (refresh token revoked/expired, or never authorized), so only a new
+// interactive authorization can fix it.
+func NeedsAuthorize(err error) bool {
+	var oe *oauth.OAuthError
+	if errors.As(err, &oe) && oe.Code == "invalid_grant" {
+		return true
+	}
+	var na oauth.ErrNotAuthorized
+	return errors.As(err, &na)
+}
 
 type Provider struct {
 	Gen  config.General
@@ -37,13 +50,13 @@ func (p *Provider) Login(ctx context.Context, c *imapclient.Client) error {
 			return fmt.Errorf("password_cmd: %w", err)
 		}
 		if err := c.Login(p.Acct.User, pw).Wait(); err != nil {
-			return fmt.Errorf("%w: %v", ErrAuth, err)
+			return fmt.Errorf("%w: %w", ErrAuth, err)
 		}
 		return nil
 	case "oauth2":
 		tok, err := p.Token(ctx)
 		if err != nil {
-			return fmt.Errorf("%w: %v", ErrAuth, err)
+			return fmt.Errorf("%w: %w", ErrAuth, err)
 		}
 		err = c.Authenticate(&xoauth2{user: p.Acct.User, token: tok})
 		if err == nil {
@@ -51,14 +64,14 @@ func (p *Provider) Login(ctx context.Context, c *imapclient.Client) error {
 		}
 		// Token may be stale/revoked: force renewal, retry once.
 		if rerr := p.Renew(ctx); rerr != nil {
-			return fmt.Errorf("%w: %v (renew: %v)", ErrAuth, err, rerr)
+			return fmt.Errorf("%w: %v (renew: %w)", ErrAuth, err, rerr)
 		}
 		tok, terr := p.Token(ctx)
 		if terr != nil {
-			return fmt.Errorf("%w: %v", ErrAuth, terr)
+			return fmt.Errorf("%w: %w", ErrAuth, terr)
 		}
 		if err := c.Authenticate(&xoauth2{user: p.Acct.User, token: tok}); err != nil {
-			return fmt.Errorf("%w: %v", ErrAuth, err)
+			return fmt.Errorf("%w: %w", ErrAuth, err)
 		}
 		return nil
 	}
@@ -67,7 +80,7 @@ func (p *Provider) Login(ctx context.Context, c *imapclient.Client) error {
 
 func (p *Provider) builtin() bool { return p.Gen.OAuth != "oama" }
 
-func (p *Provider) env() (*oauth.Env, error) { return oauth.Load(p.Gen.OamaConfig) }
+func (p *Provider) env() (*oauth.Env, error) { return p.Gen.OAuthEnv() }
 
 // Token returns an access token, renewing it when expired (built-in OAuth,
 // or the external `oama access`).
@@ -111,7 +124,7 @@ func (p *Provider) Renew(ctx context.Context) error {
 
 // Authorize runs the interactive authorization (browser, or device code for
 // Microsoft's default device endpoint).
-func (p *Provider) Authorize(ctx context.Context) error {
+func (p *Provider) Authorize(ctx context.Context, out io.Writer) error {
 	if p.Acct.Auth != "oauth2" {
 		return fmt.Errorf("account %s does not use oauth2", p.Acct.Name)
 	}
@@ -128,7 +141,7 @@ func (p *Provider) Authorize(ctx context.Context) error {
 			return err
 		}
 		device := strings.HasSuffix(svc.AuthEndpoint, "/devicecode")
-		return env.Authorize(ctx, p.Acct.OamaService, p.Acct.OamaEmail, oauth.AuthorizeOpts{Open: true, Device: device})
+		return env.Authorize(ctx, p.Acct.OamaService, p.Acct.OamaEmail, oauth.AuthorizeOpts{Open: true, Device: device, Out: out})
 	}
 	cmd := exec.CommandContext(ctx, p.Gen.OamaCmd, "authorize", p.Acct.OamaService, p.Acct.OamaEmail)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr

@@ -2,7 +2,9 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -10,11 +12,15 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/drselump14/mailsync/internal/layout"
+	"github.com/drselump14/mailsync/internal/oauth"
 )
 
 type Duration struct{ time.Duration }
+
+func (d Duration) MarshalText() ([]byte, error) { return []byte(d.String()), nil }
 
 func (d *Duration) UnmarshalText(b []byte) error {
 	v, err := time.ParseDuration(string(b))
@@ -26,109 +32,145 @@ func (d *Duration) UnmarshalText(b []byte) error {
 }
 
 type Config struct {
-	Path     string    `toml:"-"`
-	General  General   `toml:"general"`
-	Notmuch  Notmuch   `toml:"notmuch"`
-	Postsync Postsync  `toml:"postsync"`
-	Accounts []Account `toml:"account"`
+	Path     string   `toml:"-" yaml:"-"`
+	General  General  `toml:"general" yaml:"general"`
+	Notmuch  Notmuch  `toml:"notmuch" yaml:"notmuch"`
+	Postsync Postsync `toml:"postsync" yaml:"postsync"`
+	// OAuth: oama-style settings (encryption + services) inline, instead of
+	// a separate ~/.config/oama/config.yaml. Token storage stays oama's.
+	OAuth    *oauth.Configuration `toml:"oauth" yaml:"oauth"`
+	Accounts []Account            `toml:"account" yaml:"account"`
 }
 
 // Postsync runs after the notmuch stage for syncs that changed mail.
 type Postsync struct {
-	Commands []string `toml:"commands"` // sh -c, with MAILSYNC_ACCOUNTS / MAILSYNC_NEW
+	Commands []string `toml:"commands" yaml:"commands"` // sh -c, with MAILSYNC_ACCOUNTS / MAILSYNC_NEW
 	// New-mail notification (default on): unread messages arriving in
 	// NotifyFolders. Notifier: "terminal-notifier" (default; falls back to
 	// osascript when missing), "osascript", "none", or a path to a
 	// terminal-notifier-compatible command.
-	Notify        *bool    `toml:"notify"`
-	Notifier      string   `toml:"notifier"`
-	NotifyFolders []string `toml:"notify_folders"` // default ["INBOX"]
-	NotifyClick   string   `toml:"notify_click"`   // shell command on click (terminal-notifier -execute)
+	Notify        *bool    `toml:"notify" yaml:"notify"`
+	Notifier      string   `toml:"notifier" yaml:"notifier"`
+	NotifyFolders []string `toml:"notify_folders" yaml:"notify_folders"` // default ["INBOX"]
+	NotifyClick   string   `toml:"notify_click" yaml:"notify_click"`     // shell command on click (terminal-notifier -execute)
 	// Skip messages that arrived (server INTERNALDATE) longer ago than this:
 	// old mail restored or moved into INBOX isn't "new". Default 24h; "0s" = no limit.
-	NotifyMaxAge *Duration `toml:"notify_max_age"`
-	Sound        string    `toml:"sound"` // default "default"; "" or "none" for silent
+	NotifyMaxAge *Duration `toml:"notify_max_age" yaml:"notify_max_age"`
+	Sound        string    `toml:"sound" yaml:"sound"` // default "default"; "" or "none" for silent
 }
 
 func (p Postsync) NotifyEnabled() bool { return (p.Notify == nil || *p.Notify) && p.Notifier != "none" }
 
 // Notmuch runs `notmuch new` after syncs that changed mail.
 type Notmuch struct {
-	Enabled  bool     `toml:"enabled"`
-	Cmd      string   `toml:"cmd"`       // default "notmuch"
-	Config   string   `toml:"config"`    // NOTMUCH_CONFIG, optional
-	TagBatch string   `toml:"tag_batch"` // notmuch tag --batch --input=FILE after new
-	After    []string `toml:"after"`     // sh -c commands run after tagging
-	Debounce Duration `toml:"debounce"`  // daemon: coalesce changes, default 2s
+	Enabled  bool     `toml:"enabled" yaml:"enabled"`
+	Cmd      string   `toml:"cmd" yaml:"cmd"`             // default "notmuch"
+	Config   string   `toml:"config" yaml:"config"`       // NOTMUCH_CONFIG, optional
+	TagBatch string   `toml:"tag_batch" yaml:"tag_batch"` // notmuch tag --batch --input=FILE after new
+	After    []string `toml:"after" yaml:"after"`         // sh -c commands run after tagging
+	Debounce Duration `toml:"debounce" yaml:"debounce"`   // daemon: coalesce changes, default 2s
 }
 
 type General struct {
-	MaildirRoot string `toml:"maildir_root"`
-	StateDir    string `toml:"state_dir"`
-	Socket      string `toml:"socket"`
-	Notify      bool   `toml:"notify"`
-	OamaCmd     string `toml:"oama_cmd"`
+	MaildirRoot string `toml:"maildir_root" yaml:"maildir_root"`
+	StateDir    string `toml:"state_dir" yaml:"state_dir"`
+	Socket      string `toml:"socket" yaml:"socket"`
+	Notify      bool   `toml:"notify" yaml:"notify"`
+	OamaCmd     string `toml:"oama_cmd" yaml:"oama_cmd"`
 	// OAuth: "builtin" (default; Go port of oama-rs) or "oama" (run OamaCmd).
 	// Both use the same oama config file and token storage.
-	OAuth      string `toml:"oauth"`
-	OamaConfig string `toml:"oama_config"` // default ~/.config/oama/config.yaml
+	OAuth string `toml:"oauth" yaml:"oauth"`
+	// Daemon: when an account's OAuth grant is revoked/expired, open the
+	// browser to re-authorize (default true), at most once per cooldown.
+	AutoReauth     *bool    `toml:"auto_reauth" yaml:"auto_reauth"`
+	ReauthCooldown Duration `toml:"reauth_cooldown" yaml:"reauth_cooldown"` // default 30m
+	OamaConfig     string   `toml:"oama_config" yaml:"oama_config"`         // default ~/.config/oama/config.yaml; unused if the config has an oauth section
+
+	// OAuthInline is the top-level `oauth:` section, copied here so code that
+	// only sees General can find it.
+	OAuthInline *oauth.Configuration `toml:"-" yaml:"-"`
 }
 
 type Account struct {
-	Name string `toml:"name"`
-	Host string `toml:"host"`
-	Port int    `toml:"port"`
+	Name string `toml:"name" yaml:"name"`
+	Host string `toml:"host" yaml:"host"`
+	Port int    `toml:"port" yaml:"port"`
 	// TLS: "implicit" (default, port 993), "starttls", or "none" (testing only).
-	TLS  string `toml:"tls"`
-	User string `toml:"user"`
+	TLS  string `toml:"tls" yaml:"tls"`
+	User string `toml:"user" yaml:"user"`
 	// Auth: "oauth2" (via oama, XOAUTH2) or "password" (via password_cmd).
-	Auth        string `toml:"auth"`
-	OamaEmail   string `toml:"oama_email"`   // defaults to user
-	OamaService string `toml:"oama_service"` // google | microsoft, for `mailsync auth`
-	PasswordCmd string `toml:"password_cmd"`
+	Auth        string `toml:"auth" yaml:"auth"`
+	OamaEmail   string `toml:"oama_email" yaml:"oama_email"`     // defaults to user
+	OamaService string `toml:"oama_service" yaml:"oama_service"` // google | microsoft, for `mailsync auth`
+	PasswordCmd string `toml:"password_cmd" yaml:"password_cmd"`
 
-	Interval Duration `toml:"interval"`
-	Idle     []string `toml:"idle"`
-	Include  []string `toml:"folders_include"` // glob patterns; empty = all
-	Exclude  []string `toml:"folders_exclude"`
-	Maildir  string   `toml:"maildir"` // defaults to <maildir_root>/<name>
+	Interval Duration `toml:"interval" yaml:"interval"`
+	Idle     []string `toml:"idle" yaml:"idle"`
+	Include  []string `toml:"folders_include" yaml:"folders_include"` // glob patterns; empty = all
+	Exclude  []string `toml:"folders_exclude" yaml:"folders_exclude"`
+	Maildir  string   `toml:"maildir" yaml:"maildir"` // defaults to <maildir_root>/<name>
 
 	// offlineimap-compatible layout. Point state_dir at ~/.offlineimap,
 	// maildir at offlineimap's localfolders, and set offlineimap_account to
 	// the [Account X] name to share state with an existing offlineimap setup.
-	OfflineimapAccount string            `toml:"offlineimap_account"` // default: name
-	LocalRepository    string            `toml:"local_repository"`    // default: <account>-Local
-	RemoteRepository   string            `toml:"remote_repository"`   // default: <account>-Remote
-	Sep                string            `toml:"sep"`                 // local folder separator, default "."
-	NameTrans          map[string]string `toml:"nametrans"`           // remote folder -> local folder
+	OfflineimapAccount string            `toml:"offlineimap_account" yaml:"offlineimap_account"` // default: name
+	LocalRepository    string            `toml:"local_repository" yaml:"local_repository"`       // default: <account>-Local
+	RemoteRepository   string            `toml:"remote_repository" yaml:"remote_repository"`     // default: <account>-Remote
+	Sep                string            `toml:"sep" yaml:"sep"`                                 // local folder separator, default "."
+	NameTrans          map[string]string `toml:"nametrans" yaml:"nametrans"`                     // remote folder -> local folder
 
 	// Command run (via sh -c) after a sync that changed something.
-	PostsyncHook string `toml:"postsync_hook"`
+	PostsyncHook string `toml:"postsync_hook" yaml:"postsync_hook"`
 
 	// Two-way options (off by default: the server is never modified).
-	PushFlags   bool `toml:"push_flags"`   // local flag changes -> server
-	PushDeletes bool `toml:"push_deletes"` // locally deleted files -> \Deleted + UID EXPUNGE
-	PushNew     bool `toml:"push_new"`     // local-only messages (mutt moves, drafts) -> APPEND
+	PushFlags   bool `toml:"push_flags" yaml:"push_flags"`     // local flag changes -> server
+	PushDeletes bool `toml:"push_deletes" yaml:"push_deletes"` // locally deleted files -> \Deleted + UID EXPUNGE
+	PushNew     bool `toml:"push_new" yaml:"push_new"`         // local-only messages (mutt moves, drafts) -> APPEND
 
 	// ArchiveFolder for `mailsync archive` (server name). Default: Gmail
 	// "[Gmail]/All Mail" (archive = drop the INBOX label), else "Archive".
-	ArchiveFolder string `toml:"archive_folder"`
+	ArchiveFolder string `toml:"archive_folder" yaml:"archive_folder"`
 }
 
 // ReadOnly reports whether folders can be opened with EXAMINE.
 func (a *Account) ReadOnly() bool { return !a.PushFlags && !a.PushDeletes && !a.PushNew }
 
+// DefaultPath: ~/.config/mailsync/config.yaml, or config.toml if only that
+// exists (both formats are supported, chosen by extension).
 func DefaultPath() string {
+	dir := filepath.Join(home(), ".config", "mailsync")
 	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
-		return filepath.Join(x, "mailsync", "config.toml")
+		dir = filepath.Join(x, "mailsync")
 	}
-	return filepath.Join(home(), ".config", "mailsync", "config.toml")
+	for _, n := range []string{"config.yaml", "config.yml", "config.toml"} {
+		if _, err := os.Stat(filepath.Join(dir, n)); err == nil {
+			return filepath.Join(dir, n)
+		}
+	}
+	return filepath.Join(dir, "config.yaml")
 }
 
 func Load(p string) (*Config, error) {
 	var c Config
-	if _, err := toml.DecodeFile(p, &c); err != nil {
-		return nil, fmt.Errorf("load config %s: %w", p, err)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return nil, fmt.Errorf("load config: %w", err)
+	}
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".yaml", ".yml":
+		dec := yaml.NewDecoder(bytes.NewReader(b))
+		dec.KnownFields(true) // typos and unquoted "[Gmail]/..." fail loudly
+		if err := dec.Decode(&c); err != nil && err != io.EOF {
+			return nil, fmt.Errorf("load config %s: %w", p, err)
+		}
+	default:
+		md, err := toml.Decode(string(b), &c)
+		if err != nil {
+			return nil, fmt.Errorf("load config %s: %w", p, err)
+		}
+		if und := md.Undecoded(); len(und) > 0 {
+			return nil, fmt.Errorf("load config %s: unknown key(s): %v", p, und)
+		}
 	}
 	c.Path = p
 	if err := c.normalize(); err != nil {
@@ -157,10 +199,16 @@ func (c *Config) normalize() error {
 	if g.OAuth == "" {
 		g.OAuth = "builtin"
 	}
+	if g.ReauthCooldown.Duration == 0 {
+		g.ReauthCooldown.Duration = 30 * time.Minute
+	}
 	if g.OAuth != "builtin" && g.OAuth != "oama" {
 		return fmt.Errorf("general.oauth must be \"builtin\" or \"oama\", got %q", g.OAuth)
 	}
 	g.OamaConfig = expand(g.OamaConfig)
+	if c.OAuth != nil {
+		g.OAuthInline = c.OAuth
+	}
 	n := &c.Notmuch
 	if n.Cmd == "" {
 		n.Cmd = "notmuch"
@@ -269,6 +317,17 @@ func (c *General) Layout(a *Account) *layout.Layout {
 		Sep:        a.Sep,
 		NameTrans:  a.NameTrans,
 	}
+}
+
+func (g *General) AutoReauthEnabled() bool { return g.AutoReauth == nil || *g.AutoReauth }
+
+// OAuthEnv returns the OAuth environment: the inline `oauth:` section if
+// present, else the oama config file.
+func (g *General) OAuthEnv() (*oauth.Env, error) {
+	if g.OAuthInline != nil {
+		return oauth.New(*g.OAuthInline, "mailsync config (oauth section)")
+	}
+	return oauth.Load(g.OamaConfig)
 }
 
 // Gmail reports whether the account is on Gmail / Google Workspace.

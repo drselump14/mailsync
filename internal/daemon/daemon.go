@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -312,6 +313,69 @@ type worker struct {
 	mu           sync.Mutex
 	st           ctl.Status
 	authNotified bool
+
+	reauthMu      sync.Mutex
+	reauthRunning bool
+	lastReauth    time.Time
+}
+
+// authorizeFunc runs the interactive authorization (replaced in tests).
+var authorizeFunc = func(ctx context.Context, p *auth.Provider, out io.Writer) error {
+	return p.Authorize(ctx, out)
+}
+
+// logWriter turns authorization progress text into log lines.
+type logWriter struct{ log *slog.Logger }
+
+func (l logWriter) Write(b []byte) (int, error) {
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			l.log.Info("reauth: " + line)
+		}
+	}
+	return len(b), nil
+}
+
+// maybeReauth starts the browser authorization when the account's OAuth
+// grant is gone, at most once per cooldown and one at a time.
+func (w *worker) maybeReauth(ctx context.Context, err error) bool {
+	if w.acct.Auth != "oauth2" || !w.gen.AutoReauthEnabled() || !auth.NeedsAuthorize(err) {
+		return false
+	}
+	w.reauthMu.Lock()
+	if w.reauthRunning || (!w.lastReauth.IsZero() && time.Since(w.lastReauth) < w.gen.ReauthCooldown.Duration) {
+		w.reauthMu.Unlock()
+		return false
+	}
+	w.reauthRunning, w.lastReauth = true, time.Now()
+	w.reauthMu.Unlock()
+
+	go func() {
+		defer func() {
+			w.reauthMu.Lock()
+			w.reauthRunning = false
+			w.reauthMu.Unlock()
+		}()
+		w.notify(w.acct.Name + ": sign-in expired — approve access in the browser window that just opened")
+		w.log.Warn("OAuth grant revoked or missing; starting browser re-authorization", "timeout", "10m")
+		actx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		defer cancel()
+		p := &auth.Provider{Gen: w.gen, Acct: w.acct}
+		if err := authorizeFunc(actx, p, logWriter{w.log}); err != nil {
+			w.log.Error("re-authorization failed", "err", err, "retry_after", w.gen.ReauthCooldown.Duration)
+			w.mu.Lock()
+			w.st.State, w.st.LastError = "needs-reauth", "re-authorization failed: "+err.Error()
+			w.mu.Unlock()
+			return
+		}
+		w.log.Info("re-authorized; syncing")
+		w.notify(w.acct.Name + ": re-authorized, syncing")
+		select {
+		case w.reqs <- syncReq{}:
+		default:
+		}
+	}()
+	return true
 }
 
 func (w *worker) status() ctl.Status {
@@ -446,6 +510,10 @@ func (w *worker) sync(ctx context.Context, folders []string) error {
 	case errors.Is(err, auth.ErrAuth):
 		w.st.State, w.st.LastError = "needs-reauth", err.Error()
 		w.log.Error("auth failed", "err", err)
+		if w.maybeReauth(ctx, err) {
+			w.st.State = "reauthorizing"
+			w.authNotified = true // the reauth flow notifies
+		}
 		if !w.authNotified {
 			w.authNotified = true
 			hint := "run: mailsync auth " + w.acct.Name

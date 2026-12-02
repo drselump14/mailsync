@@ -174,7 +174,7 @@ func (r *Runner) Run(ctx context.Context, changes []Change) error {
 			}
 		}
 	}
-	for _, cmd := range r.ps.Commands {
+	for _, cmd := range append(append([]string{}, r.nm.After...), r.ps.Commands...) {
 		if out, err := r.exec(ctx, env, "sh", "-c", cmd); err != nil {
 			errs = append(errs, fmt.Sprintf("%q: %v: %s", cmd, err, out))
 		}

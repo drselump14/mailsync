@@ -38,28 +38,28 @@ const (
 
 // Encryption: {tag: GPG, contents: KEYID} or {tag: KEYRING}.
 type Encryption struct {
-	Tag      string `yaml:"tag"`
-	Contents string `yaml:"contents,omitempty"`
+	Tag      string `yaml:"tag" toml:"tag"`
+	Contents string `yaml:"contents,omitempty" toml:"contents,omitempty"`
 }
 
 func (e Encryption) GPG() bool { return strings.EqualFold(e.Tag, "GPG") }
 
 type Service struct {
-	AuthEndpoint    string     `yaml:"auth_endpoint,omitempty"`
-	AuthHTTPMethod  HTTPMethod `yaml:"auth_http_method,omitempty"`
-	AuthParamsMode  ParamsMode `yaml:"auth_params_mode,omitempty"`
-	TokenEndpoint   string     `yaml:"token_endpoint,omitempty"`
-	TokenHTTPMethod HTTPMethod `yaml:"token_http_method,omitempty"`
-	TokenParamsMode ParamsMode `yaml:"token_params_mode,omitempty"`
-	AuthScope       string     `yaml:"auth_scope,omitempty"`
-	RedirectURI     string     `yaml:"redirect_uri,omitempty"`
-	Tenant          string     `yaml:"tenant,omitempty"`
-	AccessType      string     `yaml:"access_type,omitempty"`
-	Prompt          string     `yaml:"prompt,omitempty"`
-	ClientID        string     `yaml:"client_id,omitempty"`
-	ClientIDCmd     string     `yaml:"client_id_cmd,omitempty"`
-	ClientSecret    string     `yaml:"client_secret,omitempty"`
-	ClientSecretCmd string     `yaml:"client_secret_cmd,omitempty"`
+	AuthEndpoint    string     `yaml:"auth_endpoint,omitempty" toml:"auth_endpoint,omitempty"`
+	AuthHTTPMethod  HTTPMethod `yaml:"auth_http_method,omitempty" toml:"auth_http_method,omitempty"`
+	AuthParamsMode  ParamsMode `yaml:"auth_params_mode,omitempty" toml:"auth_params_mode,omitempty"`
+	TokenEndpoint   string     `yaml:"token_endpoint,omitempty" toml:"token_endpoint,omitempty"`
+	TokenHTTPMethod HTTPMethod `yaml:"token_http_method,omitempty" toml:"token_http_method,omitempty"`
+	TokenParamsMode ParamsMode `yaml:"token_params_mode,omitempty" toml:"token_params_mode,omitempty"`
+	AuthScope       string     `yaml:"auth_scope,omitempty" toml:"auth_scope,omitempty"`
+	RedirectURI     string     `yaml:"redirect_uri,omitempty" toml:"redirect_uri,omitempty"`
+	Tenant          string     `yaml:"tenant,omitempty" toml:"tenant,omitempty"`
+	AccessType      string     `yaml:"access_type,omitempty" toml:"access_type,omitempty"`
+	Prompt          string     `yaml:"prompt,omitempty" toml:"prompt,omitempty"`
+	ClientID        string     `yaml:"client_id,omitempty" toml:"client_id,omitempty"`
+	ClientIDCmd     string     `yaml:"client_id_cmd,omitempty" toml:"client_id_cmd,omitempty"`
+	ClientSecret    string     `yaml:"client_secret,omitempty" toml:"client_secret,omitempty"`
+	ClientSecretCmd string     `yaml:"client_secret_cmd,omitempty" toml:"client_secret_cmd,omitempty"`
 }
 
 func defaults() Service {
@@ -118,8 +118,8 @@ func merge(def, c Service) Service {
 }
 
 type Configuration struct {
-	Encryption Encryption         `yaml:"encryption"`
-	Services   map[string]Service `yaml:"services"`
+	Encryption Encryption         `yaml:"encryption" toml:"encryption"`
+	Services   map[string]Service `yaml:"services" toml:"services"`
 }
 
 // Env is a loaded oama environment.
@@ -161,10 +161,6 @@ func expandTilde(p string) string {
 
 // Load reads the oama config ("" or DefaultConfig = XDG default location).
 func Load(configArg string) (*Env, error) {
-	stateDir := xdgDir("XDG_STATE_HOME", ".local/state")
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return nil, fmt.Errorf("can't create state dir %s: %w", stateDir, err)
-	}
 	cfgFile := filepath.Join(xdgDir("XDG_CONFIG_HOME", ".config"), "config.yaml")
 	if configArg != "" && configArg != DefaultConfig {
 		cfgFile = expandTilde(configArg)
@@ -177,6 +173,24 @@ func Load(configArg string) (*Env, error) {
 	if err := yaml.Unmarshal(b, &c); err != nil {
 		return nil, fmt.Errorf("invalid oama configuration file %s: %w", cfgFile, err)
 	}
+	return New(c, cfgFile)
+}
+
+// New builds an environment from an in-memory configuration (e.g. the
+// `oauth:` section of mailsync's own config). source names it in messages.
+// Token storage is the same as oama's.
+func New(c Configuration, source string) (*Env, error) {
+	stateDir := xdgDir("XDG_STATE_HOME", ".local/state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return nil, fmt.Errorf("can't create state dir %s: %w", stateDir, err)
+	}
+	if c.Encryption.Tag == "" {
+		return nil, fmt.Errorf("%s: oauth encryption.tag must be GPG or KEYRING", source)
+	}
+	if c.Encryption.GPG() && c.Encryption.Contents == "" {
+		return nil, fmt.Errorf("%s: GPG encryption needs contents: <key id>", source)
+	}
+	cfgFile := source
 	env := &Env{StateDir: stateDir, ConfigFile: cfgFile, Config: c, Services: map[string]Service{}}
 	for name, sc := range c.Services {
 		def, ok := builtin(name)

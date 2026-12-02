@@ -28,7 +28,7 @@ Requires Go 1.27+. Built on [go-imap v2](https://github.com/emersion/go-imap).
     mailsync ctl renew work       # force `oama renew`, then sync
     mailsync ctl reload           # re-read the config
 
-Config: `~/.config/mailsync/config.toml` (see `contrib/config.example.toml`).
+Config: `~/.config/mailsync/config.yaml` (see `contrib/config.example.yaml`). TOML (`config.toml`) works too. Unknown or mistyped keys are rejected. `mailsync config` prints the effective config with secrets redacted.
 
 ## Archiving from neomutt/mutt
 
@@ -63,13 +63,25 @@ mailsync oauth renew|show <email>
 mailsync oauth printenv | template
 ```
 
-```toml
-[general]
-# oauth       = "builtin"                     # default; "oama" runs the external oama_cmd instead
-# oama_config = "~/.config/oama/config.yaml"
+The OAuth client settings can live **in the mailsync config** (`oauth:` section, same fields as oama's config.yaml), so no separate oama config is needed. Without that section, mailsync reads `oama_config` (default `~/.config/oama/config.yaml`). Tokens are stored where oama keeps them either way.
+
+```yaml
+oauth:
+  encryption: {tag: GPG, contents: YOURKEYID}   # or {tag: KEYRING}
+  services:
+    google: {client_id: ..., client_secret_cmd: "pass email/app | tail -1"}
+general:
+  # auto_reauth: true       # default
+  # reauth_cooldown: 30m
 ```
 
-Start with `mailsync oauth template > ~/.config/oama/config.yaml` and fill in your OAuth client id/secret.
+**Automatic re-authorization.** Expired access tokens are always renewed silently. If Google or Microsoft revokes the grant itself (`invalid_grant`), or an account was never authorized, the daemon:
+- opens the consent page in your browser,
+- sends a notification,
+- shows the account as `reauthorizing`,
+- syncs as soon as you approve.
+
+It tries at most once per `reauth_cooldown`, and gives up after 10 minutes if you don't approve. `mailsync auth <account>` starts the same flow by hand.
 
 ## TUI
 
@@ -144,15 +156,15 @@ After any sync that changed mail, one pipeline runs: **notmuch** → **postsync 
 - **Debounced in the daemon:** changes within `[notmuch] debounce`, default 2s, are batched into one run.
 - **One-shot:** `mailsync sync` runs the pipeline once at the end.
 
-```toml
-[postsync]
-commands       = ["sketchybar --trigger notmuch_updated"]  # sh -c; MAILSYNC_ACCOUNTS, MAILSYNC_NEW set
-notify         = true                  # default true
-notifier       = "terminal-notifier"   # default; osascript fallback if missing; "osascript"; "none"; or a compatible binary
-notify_folders = ["INBOX"]             # default; only unread new mail here triggers a notification
-notify_max_age = "24h"                 # default; skip mail that arrived longer ago ("0s" = no limit)
-notify_click   = "open -a kitty"       # optional: shell command when the notification is clicked
-sound          = "default"             # "none" for silent
+```yaml
+postsync:
+  commands: ["sketchybar --trigger notmuch_updated"]  # sh -c; MAILSYNC_ACCOUNTS, MAILSYNC_NEW set
+  notify: true                    # default true
+  notifier: terminal-notifier     # default; osascript fallback if missing; osascript | none | a compatible binary
+  notify_folders: [INBOX]         # default; only unread new mail here triggers a notification
+  notify_max_age: 24h             # default; skip mail that arrived longer ago (0s = no limit)
+  notify_click: open -a kitty     # optional: shell command when the notification is clicked
+  sound: default                  # none = silent
 ```
 
 **Notifications:**
@@ -173,12 +185,12 @@ Commands:
 
 ### notmuch
 
-```toml
-[notmuch]
-enabled   = true
-tag_batch = "~/.config/notmuch/tag-rules"        # notmuch tag --batch --input=FILE
-after     = ["sketchybar --trigger notmuch_updated"]
-# cmd      = "notmuch"   config = "~/.notmuch-config"   debounce = "2s"
+```yaml
+notmuch:
+  enabled: true
+  tag_batch: ~/.config/notmuch/tag-rules   # notmuch tag --batch --input=FILE
+  after: ["some-command"]                  # optional: run right after tagging, before postsync.commands
+  # cmd: notmuch   config: ~/.notmuch-config   debounce: 2s
 ```
 
 After any sync that changed mail, mailsync runs `notmuch new --quiet`, then `notmuch tag --batch` (if `tag_batch` is set), then each `after` command (`sh -c`).

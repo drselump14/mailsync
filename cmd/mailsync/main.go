@@ -17,6 +17,8 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"go.yaml.in/yaml/v3"
+
 	"github.com/drselump14/mailsync/internal/archive"
 	"github.com/drselump14/mailsync/internal/auth"
 	"github.com/drselump14/mailsync/internal/config"
@@ -54,6 +56,7 @@ Commands:
   token <account>               check that a token can be obtained (not printed)
   folders <account>             list server folders with message counts
   plan <account>                read-only: what the next sync would do per folder
+  config [show]                 print the effective config (secrets redacted)
   postsync                      run the post-sync pipeline now (notmuch, commands)
   postsync check                check notmuch + notifier setup
   postsync test-notify          send a test notification
@@ -103,6 +106,8 @@ func main() {
 		err = verifyCondstore(ctx, *cfgPath, args[1:])
 	case "folders":
 		err = foldersCmd(ctx, *cfgPath, args[1:])
+	case "config":
+		err = configCmd(*cfgPath, args[1:])
 	case "plan":
 		err = planCmd(ctx, *cfgPath, args[1:])
 	case "archive":
@@ -292,7 +297,7 @@ func authCmd(ctx context.Context, cfgPath, cmd string, args []string) error {
 	}
 	p := &auth.Provider{Gen: cfg.General, Acct: *a}
 	if cmd == "auth" {
-		if err := p.Authorize(ctx); err != nil {
+		if err := p.Authorize(ctx, os.Stdout); err != nil {
 			return err
 		}
 		// Nudge a running daemon so it picks up the new token right away.
@@ -464,11 +469,13 @@ func oauthCmd(ctx context.Context, cfgPath string, args []string) error {
 		fmt.Print(oauth.Template)
 		return nil
 	}
-	oamaCfg := ""
-	if cfg, err := config.Load(cfgPath); err == nil {
-		oamaCfg = cfg.General.OamaConfig
+	var env *oauth.Env
+	var err error
+	if cfg, cerr := config.Load(cfgPath); cerr == nil {
+		env, err = cfg.General.OAuthEnv()
+	} else {
+		env, err = oauth.Load("") // standalone use without a mailsync config
 	}
-	env, err := oauth.Load(oamaCfg)
 	if err != nil {
 		return err
 	}
@@ -701,5 +708,33 @@ func planCmd(ctx context.Context, cfgPath string, args []string) error {
 	if problems > 0 {
 		return fmt.Errorf("%d folder(s) need attention", problems)
 	}
+	return nil
+}
+
+// configCmd prints the effective configuration as YAML, secrets redacted.
+func configCmd(cfgPath string, args []string) error {
+	if len(args) > 0 && args[0] != "show" {
+		return fmt.Errorf("config: unknown subcommand %q", args[0])
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	if cfg.OAuth != nil {
+		red := *cfg.OAuth
+		red.Services = map[string]oauth.Service{}
+		for n, s := range cfg.OAuth.Services {
+			if s.ClientSecret != "" {
+				s.ClientSecret = "<redacted>"
+			}
+			red.Services[n] = s
+		}
+		cfg.OAuth = &red
+	}
+	out, err := yaml.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("# %s\n%s", cfg.Path, out)
 	return nil
 }
