@@ -382,6 +382,24 @@ Commands:
     mailsync postsync test-notify   # send a test notification
     mailsync postsync               # run the pipeline now
 
+### One-time codes (OTP)
+
+New unread mail carrying a verification / login code ("認証コード: 482913", "G-482913 is your Google verification code", "Your sign-in code: 482 913", ...) can trigger actions. Off by default:
+
+```yaml
+postsync:
+  otp:
+    enabled: true
+    clipboard: true    # default; pbcopy the code
+    notify: true       # default; notification "Code 482913 · account" (replaces the new-mail one)
+    command: ""        # optional sh -c; MAILSYNC_OTP, MAILSYNC_OTP_FROM, MAILSYNC_OTP_SUBJECT, MAILSYNC_ACCOUNT set
+    max_age: 10m       # default; ignore codes in mail that arrived longer ago
+```
+
+- **Detection is local** and keyword based (English, Japanese, a few other languages): a 4–8 digit code (or a mixed code like `K7Q2ZP`) near "verification code", "one-time password", "認証コード", "ワンタイムパスワード", "OTP", ... Years, amounts, dates, times, postal codes, order and phone numbers are skipped, as are meeting passcodes (Zoom, Teams) and booking confirmation codes.
+- **Only `notify_folders`** (default INBOX), unread mail, once per Message-ID.
+- **The code is never logged**, and the command's output is not kept in error messages.
+
 ### notmuch
 
 ```yaml

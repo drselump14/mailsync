@@ -92,6 +92,33 @@ type Postsync struct {
 	// old mail restored or moved into INBOX isn't "new". Default 24h; "0s" = no limit.
 	NotifyMaxAge *Duration `toml:"notify_max_age" yaml:"notify_max_age"`
 	Sound        string    `toml:"sound" yaml:"sound"` // default "default"; "" or "none" for silent
+	// OTP: act on one-time codes (verification / login codes) in new
+	// unread mail in NotifyFolders. Off by default.
+	OTP OTP `toml:"otp" yaml:"otp"`
+}
+
+// OTP actions for new mail that carries a one-time code. The code is never
+// logged.
+type OTP struct {
+	Enabled   bool  `toml:"enabled" yaml:"enabled"`
+	Clipboard *bool `toml:"clipboard" yaml:"clipboard"` // pbcopy the code (default true)
+	Notify    *bool `toml:"notify" yaml:"notify"`       // notification showing the code (default true)
+	// Command runs via sh -c with MAILSYNC_OTP, MAILSYNC_OTP_FROM,
+	// MAILSYNC_OTP_SUBJECT and MAILSYNC_ACCOUNT set.
+	Command string `toml:"command" yaml:"command"`
+	// Ignore codes in mail that arrived longer ago than this (default 10m).
+	MaxAge *Duration `toml:"max_age" yaml:"max_age"`
+}
+
+func (o OTP) ClipboardOn() bool { return o.Clipboard == nil || *o.Clipboard }
+func (o OTP) NotifyOn() bool    { return o.Notify == nil || *o.Notify }
+
+// MaxAgeOr returns max_age, default 10 minutes.
+func (o OTP) MaxAgeOr() time.Duration {
+	if o.MaxAge == nil {
+		return 10 * time.Minute
+	}
+	return o.MaxAge.Duration
 }
 
 func (p Postsync) NotifyEnabled() bool { return (p.Notify == nil || *p.Notify) && p.Notifier != "none" }

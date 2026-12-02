@@ -26,6 +26,7 @@ import (
 	"github.com/drselump14/mailsync/internal/layout"
 	"github.com/drselump14/mailsync/internal/maildir"
 	"github.com/drselump14/mailsync/internal/msginfo"
+	"github.com/drselump14/mailsync/internal/otp"
 	"github.com/drselump14/mailsync/internal/status"
 )
 
@@ -111,6 +112,7 @@ type NewMsg struct {
 	MessageID             string    // for notification dedupe
 	Preview               string    // first ~80 chars of the body
 	Date                  time.Time // server INTERNALDATE (arrival time)
+	OTP                   string    // one-time code found in the message, if any
 }
 
 // Details are kept for up to this many unread new messages per folder per
@@ -626,7 +628,8 @@ func (s *Syncer) syncFolder(c *imapclient.Client, lay *layout.Layout, f layout.F
 				if len(fr.Unseen) < maxUnseenInfo {
 					in := msginfo.ParseAll(body)
 					fr.Unseen = append(fr.Unseen, NewMsg{Folder: f.Remote, From: in.From, Subject: in.Subject,
-						MessageID: in.MessageID, Preview: in.Preview, Date: buf.InternalDate})
+						MessageID: in.MessageID, Preview: in.Preview, Date: buf.InternalDate,
+						OTP: findOTP(in.Subject, body, buf.InternalDate)})
 				}
 			}
 		}
@@ -797,4 +800,13 @@ func toMaildirFlags(flags []imap.Flag) string {
 		}
 	}
 	return maildir.NormFlags(b.String())
+}
+
+// findOTP looks for a one-time code in recent mail (codes expire; old mail
+// from a first sync isn't worth decoding again).
+func findOTP(subject string, body []byte, arrived time.Time) string {
+	if !arrived.IsZero() && time.Since(arrived) > 24*time.Hour {
+		return ""
+	}
+	return otp.Find(subject, msginfo.Extract(body, 16<<10).Body)
 }

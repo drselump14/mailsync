@@ -78,7 +78,7 @@ func (r *Runner) fresh(c Change, seen *seenStore) (msgs []syncer.NewMsg, n int) 
 }
 
 func (r *Runner) Enabled() bool {
-	return r != nil && (r.nm.Enabled || len(r.ps.Commands) > 0 || r.ps.NotifyEnabled())
+	return r != nil && (r.nm.Enabled || len(r.ps.Commands) > 0 || r.ps.NotifyEnabled() || r.ps.OTP.Enabled)
 }
 
 func (r *Runner) NotmuchEnabled() bool { return r != nil && r.nm.Enabled }
@@ -179,11 +179,16 @@ func (r *Runner) Run(ctx context.Context, changes []Change) error {
 			errs = append(errs, fmt.Sprintf("%q: %v: %s", cmd, err, out))
 		}
 	}
-	if r.ps.NotifyEnabled() {
-		var seen *seenStore
-		if r.seenPath != "" {
-			seen = loadSeen(r.seenPath)
+	var seen *seenStore
+	if r.seenPath != "" && (r.ps.NotifyEnabled() || r.ps.OTP.Enabled) {
+		seen = loadSeen(r.seenPath)
+	}
+	if r.ps.OTP.Enabled {
+		for _, a := range names {
+			errs = append(errs, r.otpActions(ctx, byAcct[a], seen)...)
 		}
+	}
+	if r.ps.NotifyEnabled() {
 		for _, a := range names {
 			c := byAcct[a]
 			if c.Unseen == 0 {
@@ -197,10 +202,10 @@ func (r *Runner) Run(ctx context.Context, changes []Change) error {
 				errs = append(errs, "notify: "+err.Error())
 			}
 		}
-		if seen != nil {
-			if err := seen.save(); err != nil {
-				errs = append(errs, "save notified list: "+err.Error())
-			}
+	}
+	if seen != nil {
+		if err := seen.save(); err != nil {
+			errs = append(errs, "save notified list: "+err.Error())
 		}
 	}
 	r.log.Info("postsync done", "accounts", strings.Join(names, ","), "new", total,
