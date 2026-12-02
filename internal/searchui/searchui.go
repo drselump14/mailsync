@@ -305,6 +305,10 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+c":
 		return m, tea.Quit
 	case "enter":
+		if !m.ed.normal { // from typing to browsing the results
+			m.ed.toNormal()
+			return m, nil
+		}
 		return m, m.open(false)
 	case "ctrl+o":
 		return m, m.open(true)
@@ -411,7 +415,11 @@ func (m *model) View() string {
 	if m.searching {
 		status = spinner[m.frame%len(spinner)] + " " + status
 	}
-	right := sDim.Render(sortName + " · enter open · ctrl-o keep · ctrl-s sort · esc/q quit")
+	hint := sortName + " · enter: browse results · ctrl-s sort"
+	if m.ed.normal {
+		hint = sortName + " · j/k move · enter open · ctrl-o keep · i edit · ctrl-s sort · q quit"
+	}
+	right := sDim.Render(hint)
 	if m.flash != "" {
 		right = sMark.Render(m.flash)
 	}

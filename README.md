@@ -138,7 +138,7 @@ Query syntax: words (all must match), `"phrase"`, `-exclude`, `a OR b`, `from:` 
 `mailsync search -i` opens mailsync's own search UI (bubbletea, no external tools):
 - Results update as you type, newest first. **ctrl-s** switches to best match first. `≈` marks mail matched by meaning only.
 - A preview of the selected message shows below the list, with your search words highlighted.
-- **enter** opens the chosen message in neomutt, inside a read-only maildir of all results. **ctrl-o** opens it and keeps the search open.
+- **enter** while typing moves to the results (normal mode). There, `j`/`k` move, and **enter** opens the chosen message in neomutt, inside a read-only maildir of all results. **ctrl-o** opens it and keeps the search open.
 - The query line has vim modes, and starts in insert mode. **esc** switches to normal mode:
   - motions: `h l w b e 0 ^ $`
   - edits: `x X D C s S p P`, and operators `d`/`c` with `w e b $ 0` (`dd`, `cw`, …)
