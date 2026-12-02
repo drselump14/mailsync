@@ -40,10 +40,13 @@ Config: `~/.config/mailsync/config.yaml` (see `contrib/config.example.yaml`). TO
 
 ```muttrc
 set pipe_split = yes
-macro index,pager e "<enter-command>set wait_key=no<enter><pipe-message>mailsync archive<enter><enter-command>set wait_key=yes<enter><sync-mailbox>" "archive"
+# pipe_decode strips headers (incl. Message-ID): switch it off around the pipe.
+macro index,pager e "<enter-command>unset pipe_decode<enter><pipe-message>mailsync archive<enter><enter-command>set pipe_decode<enter><sync-mailbox>" "archive"
 # tagged messages
-macro index E "<enter-command>set wait_key=no<enter><tag-prefix><pipe-message>mailsync archive<enter><enter-command>set wait_key=yes<enter><sync-mailbox>" "archive tagged"
+macro index E "<enter-command>unset pipe_decode<enter><tag-prefix><pipe-message>mailsync archive<enter><enter-command>set pipe_decode<enter><sync-mailbox>" "archive tagged"
 ```
+
+If you don't use `pipe_decode`, drop the two `<enter-command>` parts. Silence the "Press any key" prompt with `set wait_key = no`.
 
 Requires `push_deletes = true` (and `push_new = true` outside Gmail). You can also run `mailsync archive --id '<message-id>'` by hand. Add `-v` to see what was done.
 

@@ -575,7 +575,9 @@ func archiveCmd(ctx context.Context, cfgPath string, log *slog.Logger, verbose b
 		ids = archive.MessageIDs(os.Stdin)
 	}
 	if len(ids) == 0 {
-		return fmt.Errorf("archive: no Message-ID (pipe a message in or use --id)")
+		return fmt.Errorf("archive: no Message-ID in the piped message (pipe a message in or use --id).\n" +
+			"neomutt/mutt with pipe_decode set strips headers: unset it around the pipe, e.g.\n" +
+			`  macro index e "<enter-command>unset pipe_decode<enter><pipe-message>mailsync archive<enter><enter-command>set pipe_decode<enter><sync-mailbox>"`)
 	}
 	type target struct{ acct, folder string }
 	syncs := map[target]bool{}
