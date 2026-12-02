@@ -136,7 +136,7 @@ Query syntax: words (all must match), `"phrase"`, `-exclude`, `a OR b`, `from:` 
 ### Interactive search (fzf, kitty split)
 
 `mailsync search -i` opens an [fzf](https://github.com/junegunn/fzf) search UI:
-- results update as you type (hybrid ranking; `≈` marks mail matched by meaning only),
+- results update as you type, newest first (**ctrl-s** switches to best match first; `≈` marks mail matched by meaning only),
 - a preview pane shows the highlighted message,
 - **enter** opens the chosen message in neomutt, inside a read-only maildir of all results,
 - **ctrl-o** does the same but keeps the search open,

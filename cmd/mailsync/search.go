@@ -161,6 +161,7 @@ func searchCmd(ctx context.Context, cfgPath string, args []string) error {
 	pane := fs.String("pane", "overlay", "with -i in kitty: overlay (on top of neomutt), vsplit, hsplit or none")
 	inner := fs.Bool("inner", false, "internal: run the interactive UI here")
 	format := fs.String("format", "table", "output: table or fzf")
+	sortBy := fs.String("sort", "relevance", "relevance or date (newest first)")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: mailsync search [flags] query...\n")
 		fs.PrintDefaults()
@@ -204,6 +205,13 @@ func searchCmd(ctx context.Context, cfgPath string, args []string) error {
 	}
 	defer x.Close()
 	t0 := time.Now()
+	switch *sortBy {
+	case "relevance":
+	case "date", "newest":
+		x.NewestFirst = true
+	default:
+		return fmt.Errorf("--sort: relevance or date")
+	}
 	switch *mode {
 	case "hybrid":
 		m, err := loadEmbedder(cfg)

@@ -55,6 +55,9 @@ type Index struct {
 	db *sql.DB
 	// Embedder enables hybrid (keyword + semantic) ranking in Search.
 	Embedder Embedder
+	// NewestFirst: Search returns the newest matches, sorted by date,
+	// instead of the most relevant.
+	NewestFirst bool
 }
 
 func Open(path string) (*Index, error) {
@@ -292,7 +295,11 @@ func (x *Index) Search(ctx context.Context, query string, limit int) ([]Result, 
 		if where != "" {
 			sqlq += " AND " + where
 		}
-		sqlq += " ORDER BY bm25(fts, 5.0, 3.0, 2.0, 1.0)"
+		if x.NewestFirst {
+			sqlq += " ORDER BY d.date DESC"
+		} else {
+			sqlq += " ORDER BY bm25(fts, 5.0, 3.0, 2.0, 1.0)"
+		}
 	} else {
 		sqlq = `SELECT d.id, coalesce(d.msgid,'') FROM docs d WHERE ` + where + ` ORDER BY d.date DESC`
 	}
@@ -338,6 +345,9 @@ func (x *Index) Search(ctx context.Context, query string, limit int) ([]Result, 
 			r.Semantic = !exact[id]
 			out = append(out, r)
 		}
+	}
+	if x.NewestFirst {
+		sort.SliceStable(out, func(i, j int) bool { return out[i].Date.After(out[j].Date) })
 	}
 	return out, nil
 }

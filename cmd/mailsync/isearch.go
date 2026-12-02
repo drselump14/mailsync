@@ -108,19 +108,28 @@ func isearch(ctx context.Context, cfg *config.Config, cfgPath string, o isearchO
 func isearchLoop(ctx context.Context, cfg *config.Config, cfgPath, self, muttrc string, o isearchOpts) error {
 	base := shq(self) + " -c " + shq(cfgPath)
 	logf := shq(stateFile(cfg, "search.log"))
-	reload := "reload(sleep 0.1; " + base + " search --format fzf --limit 300 -- {q} 2>>" + logf + " || true)"
+	// The prompt carries the sort order (fzf exports it as $FZF_PROMPT):
+	// "mail> " = newest first, "relevance> " = best match first.
+	search := "s=date; [ \"$FZF_PROMPT\" = 'relevance> ' ] && s=relevance; " +
+		base + " search --format fzf --limit 300 --sort $s -- {q} 2>>" + logf + " || true"
+	reload := "reload(sleep 0.1; " + search + ")"
+	toggle := `transform-prompt([ "$FZF_PROMPT" = 'mail> ' ] && echo 'relevance> ' || echo 'mail> ')+reload(` + search + ")"
 	isearchLog(cfg, "ui start: inner=%v neomutt-window=%q TERM=%q SHELL=%q", o.inner, os.Getenv("MAILSYNC_NEOMUTT_WINDOW"), os.Getenv("TERM"), os.Getenv("SHELL"))
 	query := o.query
+	prompt := "mail> "
+	promptFile := stateFile(cfg, "search.prompt")
+	remember := "execute-silent(printf %s \"$FZF_PROMPT\" > " + shq(promptFile) + ")+"
 	target := os.Getenv("MAILSYNC_NEOMUTT_WINDOW")
 	to := os.Getenv("MAILSYNC_KITTY_TO")
 	for {
 		cmd := exec.CommandContext(ctx, "fzf",
 			"--ansi", "--disabled", "--no-sort", "--layout=reverse", "--info=inline-right",
 			"--delimiter=\t", "--with-nth=2..", "--print-query", "--expect=ctrl-o",
-			"--query", query, "--prompt", "mail> ",
-			"--header", "enter: open · ctrl-o: open, keep searching · esc: close · ≈ similar meaning\n"+
+			"--query", query, "--prompt", prompt,
+			"--bind", "enter:"+remember+"accept", "--bind", "ctrl-o:"+remember+"accept",
+			"--header", "enter: open · ctrl-o: open, keep searching · ctrl-s: newest/relevance · esc: close · ≈ similar meaning\n"+
 				"from: to: subject: account: folder: is:unread after:YYYY-MM-DD -word \"phrase\"",
-			"--bind", "start:"+reload, "--bind", "change:"+reload,
+			"--bind", "start:"+reload, "--bind", "change:"+reload, "--bind", "ctrl-s:"+toggle,
 			"--preview", base+" show --highlight {q} -- {1}",
 			"--preview-window", "down,55%,wrap,border-top")
 		cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
@@ -134,7 +143,10 @@ func isearchLoop(ctx context.Context, cfg *config.Config, cfgPath, self, muttrc 
 		}
 		query, key, sel := lines[0], lines[1], lines[2]
 		path, _, _ := strings.Cut(sel, "\t")
-		if err := chooseResult(ctx, cfg, muttrc, o.maildir, query, path); err != nil {
+		if b, err := os.ReadFile(promptFile); err == nil && len(b) > 0 {
+			prompt = string(b)
+		}
+		if err := chooseResult(ctx, cfg, muttrc, o.maildir, query, path, prompt == "mail> "); err != nil {
 			return err
 		}
 		if target != "" {
@@ -150,7 +162,7 @@ func isearchLoop(ctx context.Context, cfg *config.Config, cfgPath, self, muttrc 
 
 // chooseResult writes the full result set as a maildir and a muttrc
 // snippet that opens it on the chosen message.
-func chooseResult(ctx context.Context, cfg *config.Config, muttrc, dir, query, path string) error {
+func chooseResult(ctx context.Context, cfg *config.Config, muttrc, dir, query, path string, newest bool) error {
 	x, err := index.Open(cfg.Index.Path)
 	if err != nil {
 		return err
@@ -160,6 +172,7 @@ func chooseResult(ctx context.Context, cfg *config.Config, muttrc, dir, query, p
 		defer m.Close()
 		x.Embedder = m
 	}
+	x.NewestFirst = newest
 	t0 := time.Now()
 	rs, err := x.Search(ctx, query, 500)
 	if err != nil {
