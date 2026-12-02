@@ -60,6 +60,18 @@ set query_command = "mailsync address '%s'"   # address completion from the sear
 
 Together with `mailsync search` and `mailsync address`, this replaces notmuch for daily use. The `[notmuch]` integration remains available but optional.
 
+## Inbox at a glance (terminal, widgets, Alfred, status bars)
+
+```
+mailsync inbox              # ✉️  3 in Inbox · 2 unread, then a numbered list (newest first, all accounts)
+mailsync inbox -i           # …then "open #:" opens the chosen message in neomutt
+mailsync inbox --unread     # only unread
+mailsync inbox --count      # just the number, e.g. for sketchybar
+mailsync inbox --json       # {count, unread, messages:[{id, subject, from, date, account, unread, path}]} (e.g. Übersicht)
+mailsync inbox --alfred     # Alfred Script Filter items (arg = Message-ID)
+mailsync open <message-id>  # neomutt on that message (INBOX mail opens in @Inbox, so `e` archives)
+```
+
 ## Search
 
 mailsync keeps its own full-text index (SQLite FTS5, `~/.local/state/mailsync/index.db`). The daemon builds it in the background and updates it after each sync. You can also run `mailsync index [update|status|rebuild]` by hand.

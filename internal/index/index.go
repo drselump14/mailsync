@@ -355,6 +355,13 @@ func (x *Index) Search(ctx context.Context, query string, limit int) ([]Result, 
 	return out, nil
 }
 
+// PathOf returns a file path for a Message-ID ("" if not indexed).
+func (x *Index) PathOf(msgid string) string {
+	var p string
+	_ = x.db.QueryRow(`SELECT path FROM docs WHERE trim(msgid, '<>') = ? LIMIT 1`, strings.Trim(msgid, "<>")).Scan(&p)
+	return p
+}
+
 // Count returns how many messages are indexed.
 func (x *Index) Count() (int, error) {
 	var n int
