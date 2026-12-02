@@ -9,98 +9,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/drselump14/mailsync/internal/config"
+	"github.com/drselump14/mailsync/internal/inbox"
 	"github.com/drselump14/mailsync/internal/index"
-	"github.com/drselump14/mailsync/internal/maildir"
-	"github.com/drselump14/mailsync/internal/msginfo"
 	"github.com/drselump14/mailsync/internal/views"
 )
-
-type inboxMsg struct {
-	ID           string    `json:"id"`
-	Subject      string    `json:"subject"`
-	From         string    `json:"from"`
-	Date         time.Time `json:"date"`
-	DateRelative string    `json:"date_relative"`
-	Account      string    `json:"account"`
-	Unread       bool      `json:"unread"`
-	Path         string    `json:"path"`
-}
-
-func inboxDir(cfg *config.Config, a *config.Account) string {
-	lay := cfg.General.Layout(a)
-	return lay.MaildirPath(lay.Resolve("INBOX", '/'))
-}
-
-// inboxMessages lists every account's INBOX, newest first, merged by
-// Message-ID.
-func inboxMessages(cfg *config.Config) []inboxMsg {
-	seen := map[string]bool{}
-	var out []inboxMsg
-	for i := range cfg.Accounts {
-		a := &cfg.Accounts[i]
-		dir := inboxDir(cfg, a)
-		for _, sub := range []string{"new", "cur"} {
-			ents, _ := os.ReadDir(filepath.Join(dir, sub))
-			for _, e := range ents {
-				if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
-					continue
-				}
-				flags := maildir.FlagsOf(e.Name())
-				if strings.ContainsRune(flags, 'T') {
-					continue
-				}
-				p := filepath.Join(dir, sub, e.Name())
-				data, err := os.ReadFile(p)
-				if err != nil {
-					continue
-				}
-				d := msginfo.Extract(data, 0)
-				from, _ := msginfo.Parse(data)
-				key := d.MessageID
-				if key == "" {
-					key = p
-				}
-				if seen[key] {
-					continue
-				}
-				seen[key] = true
-				m := inboxMsg{ID: strings.Trim(d.MessageID, "<>"), Subject: d.Subject, From: from,
-					Account: a.Name, Unread: !strings.ContainsRune(flags, 'S'), Path: p}
-				if d.Date > 0 {
-					m.Date = time.Unix(d.Date, 0)
-				} else if fi, err := os.Stat(p); err == nil {
-					m.Date = fi.ModTime()
-				}
-				m.DateRelative = relTime(m.Date)
-				out = append(out, m)
-			}
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Date.After(out[j].Date) })
-	return out
-}
-
-func relTime(t time.Time) string {
-	d := time.Since(t)
-	switch {
-	case d < time.Minute:
-		return "just now"
-	case d < time.Hour:
-		return fmt.Sprintf("%d min ago", int(d.Minutes()))
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%d h ago", int(d.Hours()))
-	case d < 7*24*time.Hour:
-		return fmt.Sprintf("%d days ago", int(d.Hours()/24))
-	}
-	return t.Format("2006-01-02")
-}
 
 // inboxCmd: mailsync inbox [--unread] [--limit N] [--json|--alfred|--count] [-i]
 func inboxCmd(cfgPath string, args []string) error {
@@ -121,9 +38,9 @@ func inboxCmd(cfgPath string, args []string) error {
 	if err != nil {
 		return err
 	}
-	all := inboxMessages(cfg)
+	all := inbox.Messages(cfg)
 	nUnread := 0
-	var msgs []inboxMsg
+	var msgs []inbox.Message
 	for _, m := range all {
 		if m.Unread {
 			nUnread++
@@ -142,7 +59,7 @@ func inboxCmd(cfgPath string, args []string) error {
 		return nil
 	case *asJSON:
 		if msgs == nil {
-			msgs = []inboxMsg{}
+			msgs = []inbox.Message{}
 		}
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{"count": len(all), "unread": nUnread, "messages": msgs})
 	case *alfred:
@@ -195,7 +112,7 @@ func openCmd(cfgPath string, args []string) error {
 		return err
 	}
 	id := strings.Trim(strings.TrimPrefix(args[0], "id:"), "<>")
-	for _, m := range inboxMessages(cfg) {
+	for _, m := range inbox.Messages(cfg) {
 		if m.ID == id {
 			return openMessage(cfg, id, m.Path)
 		}
@@ -227,7 +144,7 @@ func openMessage(cfg *config.Config, id, path string) error {
 func neomuttArgs(cfg *config.Config, id, path string) []string {
 	folder := filepath.Dir(filepath.Dir(path))
 	for i := range cfg.Accounts {
-		if folder == inboxDir(cfg, &cfg.Accounts[i]) && cfg.Views.Enabled {
+		if folder == inbox.Dir(cfg, &cfg.Accounts[i]) && cfg.Views.Enabled {
 			folder = views.Dir(cfg.Views.Root, views.Inbox)
 		}
 	}

@@ -65,6 +65,7 @@ Commands:
   inbox [--unread] [-i] [--json|--alfred|--count]
                                 list INBOX mail across accounts (terminal, widgets, Alfred)
   open <message-id>             open a message in neomutt
+  api token [--generate]        show / create the HTTP API token (keychain)
   folders <account>             list server folders with message counts
   plan <account>                read-only: what the next sync would do per folder
   config [show]                 print the effective config (secrets redacted)
@@ -119,6 +120,8 @@ func main() {
 		err = verifyCondstore(ctx, *cfgPath, args[1:])
 	case "folders":
 		err = foldersCmd(ctx, *cfgPath, args[1:])
+	case "api":
+		err = apiCmd(args[1:])
 	case "inbox":
 		err = inboxCmd(*cfgPath, args[1:])
 	case "open":

@@ -62,6 +62,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.start(ctx, cfg)
 	d.mu.Unlock()
 	d.log.Info("daemon started", "accounts", len(cfg.Accounts), "socket", cfg.General.Socket)
+	if cfg.API.Listen != "" {
+		d.startAPI(ctx, cfg)
+	}
 
 	for {
 		conn, err := ln.Accept()

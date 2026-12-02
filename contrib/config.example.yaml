@@ -37,6 +37,10 @@ index:                               # full-text search index (mailsync search)
   # enabled: true
   # path: ~/.local/state/mailsync/index.db
 
+api:                                 # HTTP API (Home Assistant, clocks); token: `mailsync api token --generate`
+  # listen: 127.0.0.1:8767
+  # cors_origin: "*"
+
 postsync:
   commands: ["sketchybar --trigger notmuch_updated"]
   # notify: true                      # new unread INBOX mail via terminal-notifier

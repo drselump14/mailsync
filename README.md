@@ -72,6 +72,51 @@ mailsync inbox --alfred     # Alfred Script Filter items (arg = Message-ID)
 mailsync open <message-id>  # neomutt on that message (INBOX mail opens in @Inbox, so `e` archives)
 ```
 
+## HTTP API (Home Assistant, clocks, dashboards)
+
+```yaml
+api:
+  listen: 0.0.0.0:8767     # or 127.0.0.1:8767 for local-only (no token needed)
+  cors_origin: "*"         # for browser-based clocks/dashboards
+```
+
+**Authentication:**
+- `mailsync api token --generate` stores a random token in the keychain, and `mailsync api token` shows it.
+- Send it as `Authorization: Bearer <token>`, or as `?token=` (browsers can't set headers on EventSource).
+- Listening on anything but loopback **requires** a token: the daemon refuses to start the API without one.
+
+| Endpoint | Returns |
+|---|---|
+| `GET /api/inbox?limit=5&unread=1` | `{count, unread, messages:[{id, subject, from, date, date_relative, account, unread}]}` |
+| `GET /api/inbox/count` | `{"count": 3, "unread": 2}` |
+| `GET /api/status` | per-account sync state (as `mailsync ctl status`) |
+| `GET /api/search?q=…&limit=20` | ranked results `{id, date, account, folder, from, subject, snippet, unread}` |
+| `GET /api/stream` | Server-Sent Events: an `inbox` event (count, unread, top 5) on connect and whenever it changes |
+| `POST /api/sync?target=account[/folder]` | trigger a sync (202) |
+| `GET /healthz` | liveness, no auth |
+
+Home Assistant (`configuration.yaml`, with `mailsync_auth: "Bearer <token>"` in `secrets.yaml`):
+
+```yaml
+rest:
+  - resource: http://my-mac.local:8767/api/inbox?limit=5
+    headers:
+      Authorization: !secret mailsync_auth
+    scan_interval: 30
+    sensor:
+      - name: Mail unread
+        unique_id: mailsync_unread
+        icon: mdi:email
+        value_template: "{{ value_json.unread }}"
+      - name: Mail inbox
+        unique_id: mailsync_inbox
+        value_template: "{{ value_json.count }}"
+        json_attributes: [messages]
+```
+
+A clock or dashboard can poll `/api/inbox/count`, or subscribe to `/api/stream` for instant updates:
+`new EventSource("http://my-mac.local:8767/api/stream?token=…").addEventListener("inbox", e => show(JSON.parse(e.data)))`.
+
 ## Search
 
 mailsync keeps its own full-text index (SQLite FTS5, `~/.local/state/mailsync/index.db`). The daemon builds it in the background and updates it after each sync. You can also run `mailsync index [update|status|rebuild]` by hand.

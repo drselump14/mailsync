@@ -12,11 +12,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"crypto/rand"
+	"encoding/base64"
 	"log/slog"
 
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/daemon"
 	"github.com/drselump14/mailsync/internal/index"
+	"github.com/drselump14/mailsync/internal/secret"
 	"github.com/drselump14/mailsync/internal/views"
 )
 
@@ -243,5 +246,31 @@ func addressCmd(ctx context.Context, cfgPath string, args []string) error {
 	for _, a := range as {
 		fmt.Printf("%s\t%s\t%d messages\n", a.Email, a.Name, a.Count)
 	}
+	return nil
+}
+
+// apiCmd: mailsync api token [--generate]
+func apiCmd(args []string) error {
+	if len(args) == 0 || args[0] != "token" {
+		return fmt.Errorf("usage: mailsync api token [--generate]")
+	}
+	if len(args) > 1 && args[1] == "--generate" {
+		b := make([]byte, 24)
+		if _, err := rand.Read(b); err != nil {
+			return err
+		}
+		tok := base64.RawURLEncoding.EncodeToString(b)
+		if err := secret.Set("api:token", "mailsync API token", tok); err != nil {
+			return err
+		}
+		fmt.Println("generated a new API token and stored it in the keychain (api:token).")
+		fmt.Println("show it with `mailsync api token`; restart the daemon to use it.")
+		return nil
+	}
+	tok, err := secret.Get("api:token")
+	if err != nil {
+		return fmt.Errorf("no API token stored; create one with `mailsync api token --generate`")
+	}
+	fmt.Println(tok)
 	return nil
 }

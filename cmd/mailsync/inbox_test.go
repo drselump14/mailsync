@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/drselump14/mailsync/internal/config"
+	"github.com/drselump14/mailsync/internal/inbox"
 )
 
 func writeMsg(t *testing.T, dir, sub, name, id, from, subj, date string) {
@@ -29,7 +30,7 @@ func TestInboxMessages(t *testing.T) {
 	writeMsg(t, filepath.Join(root, "h", "INBOX"), "new", "4,U=4", "new@x", "Mom <m@home>", "Dinner", "Wed, 02 Dec 2026 18:00:00 +0900")
 	writeMsg(t, filepath.Join(root, "h", "INBOX"), "new", "5,U=5", "a.b+c@x", "Billing <b@acme.com>", "Invoice", "Mon, 30 Nov 2026 10:00:00 +0900") // same mail, 2nd account
 
-	ms := inboxMessages(cfg)
+	ms := inbox.Messages(cfg)
 	var got []string
 	for _, m := range ms {
 		u := "read"

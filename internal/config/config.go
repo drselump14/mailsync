@@ -39,10 +39,20 @@ type Config struct {
 	Postsync Postsync `toml:"postsync" yaml:"postsync"`
 	Index    Index    `toml:"index" yaml:"index"`
 	Views    Views    `toml:"views" yaml:"views"`
+	API      API      `toml:"api" yaml:"api"`
 	// OAuth: oama-style settings (encryption + services) inline, instead of
 	// a separate ~/.config/oama/config.yaml. Token storage stays oama's.
 	OAuth    *oauth.Configuration `toml:"oauth" yaml:"oauth"`
 	Accounts []Account            `toml:"account" yaml:"account"`
+}
+
+// API is the daemon's HTTP API (for Home Assistant, clocks, dashboards).
+type API struct {
+	Listen string `toml:"listen" yaml:"listen"` // e.g. 127.0.0.1:8767 or 0.0.0.0:8767; "" = off
+	// TokenCmd prints the bearer token; default: keychain item api:token
+	// (`mailsync api token --generate`). Required unless listening on loopback.
+	TokenCmd string `toml:"token_cmd" yaml:"token_cmd"`
+	CORS     string `toml:"cors_origin" yaml:"cors_origin"` // Access-Control-Allow-Origin, e.g. "*"
 }
 
 // Views are cross-account maildirs of hard links (@Inbox, @Unread,
@@ -248,6 +258,9 @@ func (c *Config) normalize() error {
 	n.Config, n.TagBatch = expand(n.Config), expand(n.TagBatch)
 	if n.Debounce.Duration == 0 {
 		n.Debounce.Duration = 2 * time.Second
+	}
+	if c.API.TokenCmd == "" {
+		c.API.TokenCmd = secret.LookupCmd("api:token", true)
 	}
 	if c.Views.Root == "" {
 		c.Views.Root = g.MaildirRoot
