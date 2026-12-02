@@ -57,13 +57,21 @@ func isearch(ctx context.Context, cfg *config.Config, cfgPath string, o isearchO
 		return err
 	}
 	if _, err := exec.LookPath("fzf"); err != nil {
-		return fmt.Errorf("interactive search needs fzf (brew install fzf)")
+		err = fmt.Errorf("interactive search needs fzf on PATH (brew install fzf)")
+		if o.inner {
+			fmt.Fprintf(os.Stderr, "mailsync search: %v\n(press enter)", err)
+			fmt.Scanln()
+		}
+		return err
 	}
 	win := os.Getenv("KITTY_WINDOW_ID")
 	if !o.inner && o.pane != "none" && win != "" {
 		if kitty, err := exec.LookPath("kitty"); err == nil {
+			// New kitty windows get kitty's environment, whose PATH lacks
+			// the user's (e.g. Homebrew's fzf): pass ours along.
 			args := []string{"@", "launch", "--title", "mail search", "--cwd", "current",
-				"--next-to", "id:" + win, "--env", "MAILSYNC_NEOMUTT_WINDOW=" + win}
+				"--next-to", "id:" + win, "--env", "MAILSYNC_NEOMUTT_WINDOW=" + win,
+				"--env", "PATH=" + os.Getenv("PATH")}
 			if o.pane == "overlay" {
 				args = append(args, "--type", "overlay")
 			} else {
@@ -80,7 +88,13 @@ func isearch(ctx context.Context, cfg *config.Config, cfgPath string, o isearchO
 			}
 		}
 	}
-	return isearchLoop(ctx, cfg, cfgPath, self, muttrc, o)
+	err = isearchLoop(ctx, cfg, cfgPath, self, muttrc, o)
+	if err != nil && o.inner {
+		// The window closes when we exit: keep the error readable.
+		fmt.Fprintf(os.Stderr, "mailsync search: %v\n(press enter)", err)
+		fmt.Scanln()
+	}
+	return err
 }
 
 func isearchLoop(ctx context.Context, cfg *config.Config, cfgPath, self, muttrc string, o isearchOpts) error {
