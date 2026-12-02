@@ -26,7 +26,7 @@ func put(t *testing.T, root, folder, name, msg string) string {
 	return p
 }
 
-func mail(id, from, to, subj, date, body string) string {
+func mkmail(id, from, to, subj, date, body string) string {
 	return "Message-ID: <" + id + ">\r\nFrom: " + from + "\r\nTo: " + to + "\r\nSubject: " + subj +
 		"\r\nDate: " + date + "\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + body + "\r\n"
 }
@@ -48,13 +48,13 @@ func subjects(t *testing.T, x *Index, q string) string {
 func TestIndexAndSearch(t *testing.T) {
 	dir := t.TempDir()
 	work, home := filepath.Join(dir, "work"), filepath.Join(dir, "home")
-	put(t, work, "INBOX", "1.a,U=1:2,", mail("inv@x", "Billing <billing@acme.com>", "me@work.com", "Invoice INV-2026-0042",
+	put(t, work, "INBOX", "1.a,U=1:2,", mkmail("inv@x", "Billing <billing@acme.com>", "me@work.com", "Invoice INV-2026-0042",
 		"Mon, 02 Nov 2026 10:00:00 +0900", "Please find attached the invoice for October. 請求書をお送りします。"))
-	put(t, work, "archive", "2.a,U=2:2,S", mail("inv@x", "Billing <billing@acme.com>", "me@work.com", "Invoice INV-2026-0042",
+	put(t, work, "archive", "2.a,U=2:2,S", mkmail("inv@x", "Billing <billing@acme.com>", "me@work.com", "Invoice INV-2026-0042",
 		"Mon, 02 Nov 2026 10:00:00 +0900", "Please find attached the invoice for October. 請求書をお送りします。")) // same message in All Mail
-	put(t, work, "archive", "3.a,U=3:2,FS", mail("mtg@x", "Tanaka <tanaka@corp.jp>", "me@work.com", "来週の会議について",
+	put(t, work, "archive", "3.a,U=3:2,FS", mkmail("mtg@x", "Tanaka <tanaka@corp.jp>", "me@work.com", "来週の会議について",
 		"Tue, 10 Nov 2026 09:00:00 +0900", "会議の資料を共有します。agenda attached"))
-	put(t, home, "INBOX", "4.a,U=4:2,S", mail("trip@x", "Mom <mom@home.org>", "me@home.org", "Trip photos",
+	put(t, home, "INBOX", "4.a,U=4:2,S", mkmail("trip@x", "Mom <mom@home.org>", "me@home.org", "Trip photos",
 		"Sun, 01 Feb 2026 12:00:00 +0900", "Photos from the beach trip. invoice not included"))
 	x, err := Open(filepath.Join(dir, "idx", "index.db"))
 	if err != nil {
@@ -97,7 +97,7 @@ func TestIndexAndSearch(t *testing.T) {
 	// Flag change (rename) + deletion + new file: incremental update.
 	os.Rename(filepath.Join(home, "INBOX", "cur", "4.a,U=4:2,S"), filepath.Join(home, "INBOX", "cur", "4.a,U=4:2,FS"))
 	os.Remove(filepath.Join(work, "INBOX", "cur", "1.a,U=1:2,"))
-	put(t, home, "INBOX", "5.a,U=5", mail("new@x", "Bob <bob@x.org>", "me@home.org", "Dinner tonight",
+	put(t, home, "INBOX", "5.a,U=5", mkmail("new@x", "Bob <bob@x.org>", "me@home.org", "Dinner tonight",
 		"Wed, 02 Dec 2026 18:00:00 +0900", "ramen?"))
 	st, err = x.Update(context.Background(), srcs, nil)
 	if err != nil || st.Added != 1 || st.Renamed != 1 || st.Removed != 1 || st.Unchanged != 2 {
@@ -139,5 +139,23 @@ func TestGrams(t *testing.T) {
 		if got := gramTerm(in); got != want {
 			t.Errorf("gramTerm(%q) = %q want %q", in, got, want)
 		}
+	}
+}
+
+func TestAddresses(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "a")
+	put(t, root, "INBOX", "1:2,S", mkmail("1@x", "Tanaka Taro <tanaka@corp.jp>", "me@x.com, Bob <bob@x.org>", "s1", "Mon, 02 Nov 2026 10:00:00 +0900", "b"))
+	put(t, root, "INBOX", "2:2,S", mkmail("2@x", "Tanaka Taro <tanaka@corp.jp>", "me@x.com", "s2", "Mon, 02 Nov 2026 11:00:00 +0900", "b"))
+	put(t, root, "sent", "3:2,S", mkmail("3@x", "Me <me@x.com>", "Tanaka-san <TANAKA@corp.jp>, Tanabe <tanabe@corp.jp>", "s3", "Mon, 02 Nov 2026 12:00:00 +0900", "b"))
+	x, _ := Open(filepath.Join(dir, "i.db"))
+	defer x.Close()
+	x.Update(context.Background(), []Source{{"a", root}}, nil)
+	got, err := x.Addresses(context.Background(), "tana", 10)
+	if err != nil || len(got) != 2 || got[0].Email != "tanaka@corp.jp" || got[0].Count != 3 || got[0].Name != "Tanaka Taro" || got[1].Email != "tanabe@corp.jp" {
+		t.Fatalf("%v %+v", err, got)
+	}
+	if got, _ := x.Addresses(context.Background(), "bo", 10); len(got) != 1 || got[0].Name != "Bob" {
+		t.Fatalf("short query: %+v", got)
 	}
 }

@@ -30,6 +30,36 @@ Requires Go 1.27+. Built on [go-imap v2](https://github.com/emersion/go-imap).
 
 Config: `~/.config/mailsync/config.yaml` (see `contrib/config.example.yaml`). TOML (`config.toml`) works too. Unknown or mistyped keys are rejected. `mailsync config` prints the effective config with secrets redacted.
 
+## Views (cross-account mailboxes without notmuch)
+
+With `views: {enabled: true}`, the daemon maintains plain maildirs next to your accounts, so any mail client gets unified mailboxes without notmuch:
+
+| View | Contents |
+|---|---|
+| `@Inbox` | every account's INBOX |
+| `@Unread` | unread INBOX messages |
+| `@Flagged` | flagged mail (Gmail: the Starred folder) |
+| `@Sent` | every account's sent folder |
+
+How they work:
+- **Hard links:** view entries are hard links to the account's message files, matched by inode, so they take no extra space.
+- **Two-way:** read/flag changes made in a view reach the real message and the server within seconds. Changes from the server show up in the views.
+- **Deleting an entry** (or the client's trash flag `T`):
+  - in `@Inbox`/`@Unread` it **archives** the message (Gmail: drops the INBOX label);
+  - in `@Flagged` it unflags it;
+  - entries deleted in `@Sent` come back.
+- **Checked every second:** the daemon reconciles whenever a view or source folder changes.
+- **By hand:** `mailsync views sync|status`.
+
+```muttrc
+set spoolfile = "+@Inbox"
+named-mailboxes "Inbox" "+@Inbox" "Unread" "+@Unread" "Flagged" "+@Flagged" "Sent" "+@Sent"
+macro index e "<delete-message><sync-mailbox>" "archive"
+set query_command = "mailsync address '%s'"   # address completion from the search index
+```
+
+Together with `mailsync search` and `mailsync address`, this replaces notmuch for daily use. The `[notmuch]` integration remains available but optional.
+
 ## Search
 
 mailsync keeps its own full-text index (SQLite FTS5, `~/.local/state/mailsync/index.db`). The daemon builds it in the background and updates it after each sync. You can also run `mailsync index [update|status|rebuild]` by hand.

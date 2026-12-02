@@ -38,10 +38,18 @@ type Config struct {
 	Notmuch  Notmuch  `toml:"notmuch" yaml:"notmuch"`
 	Postsync Postsync `toml:"postsync" yaml:"postsync"`
 	Index    Index    `toml:"index" yaml:"index"`
+	Views    Views    `toml:"views" yaml:"views"`
 	// OAuth: oama-style settings (encryption + services) inline, instead of
 	// a separate ~/.config/oama/config.yaml. Token storage stays oama's.
 	OAuth    *oauth.Configuration `toml:"oauth" yaml:"oauth"`
 	Accounts []Account            `toml:"account" yaml:"account"`
+}
+
+// Views are cross-account maildirs of hard links (@Inbox, @Unread,
+// @Flagged, @Sent) kept in sync both ways, replacing notmuch views.
+type Views struct {
+	Enabled bool   `toml:"enabled" yaml:"enabled"`
+	Root    string `toml:"root" yaml:"root"` // default: general.maildir_root
 }
 
 // Index is mailsync's own full-text search index.
@@ -241,6 +249,10 @@ func (c *Config) normalize() error {
 	if n.Debounce.Duration == 0 {
 		n.Debounce.Duration = 2 * time.Second
 	}
+	if c.Views.Root == "" {
+		c.Views.Root = g.MaildirRoot
+	}
+	c.Views.Root = expand(c.Views.Root)
 	if c.Index.Path == "" {
 		c.Index.Path = "~/.local/state/mailsync/index.db"
 	}

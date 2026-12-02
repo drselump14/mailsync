@@ -210,6 +210,32 @@ func (d Dir) Remove(idx *Index, uid uint32) error {
 // imapFlags are the maildir letters that map to IMAP system flags.
 const imapFlags = "DFRST"
 
+// RenameFlags renames the message file at path to carry flags (keeping
+// letters with no IMAP meaning), moving between new/ and cur/ like
+// offlineimap: S -> cur; no flags stays where it is. Returns the new path.
+func RenameFlags(path, flags string) (string, error) {
+	dir := filepath.Dir(path)
+	sub, md := filepath.Base(dir), filepath.Dir(dir)
+	name := filepath.Base(path)
+	prefix, old, _ := strings.Cut(name, ":2,")
+	suffix := []byte(flags)
+	for i := 0; i < len(old); i++ {
+		if strings.IndexByte(imapFlags, old[i]) < 0 {
+			suffix = append(suffix, old[i])
+		}
+	}
+	slices.Sort(suffix)
+	newSub := "cur" // unseen mail already in new/ stays there
+	if sub == "new" && !strings.ContainsRune(flags, 'S') {
+		newSub = "new"
+	}
+	np := filepath.Join(md, newSub, prefix+":2,"+string(slices.Compact(suffix)))
+	if np == path {
+		return path, nil
+	}
+	return np, os.Rename(path, np)
+}
+
 // NormFlags sorts and dedups maildir flag letters, keeping only DFRST.
 func NormFlags(f string) string {
 	b := []byte{}

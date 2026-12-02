@@ -29,6 +29,10 @@ notmuch:
   # archive_tag: archive            # neomutt `e` = <modify-labels-then-hide>+archive; daemon archives it
   # debounce: 2s
 
+views:                               # ~/Mail/@Inbox @Unread @Flagged @Sent (hard links, synced both ways)
+  enabled: true
+  # root: ~/Mail                       # default: general.maildir_root
+
 index:                               # full-text search index (mailsync search)
   # enabled: true
   # path: ~/.local/state/mailsync/index.db

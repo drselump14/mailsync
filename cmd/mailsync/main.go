@@ -60,6 +60,8 @@ Commands:
   token <account>               check that a token can be obtained (not printed)
   search [flags] query...       full-text search (see mailsync search -h)
   index [update|status|rebuild] maintain the search index
+  views [sync|status]           cross-account maildir views (@Inbox @Unread @Flagged @Sent)
+  address <query>               address completion (mutt/neomutt query_command)
   folders <account>             list server folders with message counts
   plan <account>                read-only: what the next sync would do per folder
   config [show]                 print the effective config (secrets redacted)
@@ -114,6 +116,10 @@ func main() {
 		err = verifyCondstore(ctx, *cfgPath, args[1:])
 	case "folders":
 		err = foldersCmd(ctx, *cfgPath, args[1:])
+	case "address":
+		err = addressCmd(ctx, *cfgPath, args[1:])
+	case "views":
+		err = viewsCmd(*cfgPath, args[1:])
 	case "search":
 		err = searchCmd(ctx, *cfgPath, args[1:])
 	case "index":

@@ -142,13 +142,17 @@ func (d *Daemon) start(parent context.Context, cfg *config.Config) {
 			go func() { defer d.wg.Done(); w.watch(ctx, f) }()
 		}
 	}
+	snapshot := make(map[string]*worker, len(d.workers))
+	for k, v := range d.workers {
+		snapshot[k] = v
+	}
 	if cfg.Notmuch.Enabled && cfg.Notmuch.ArchiveTag != "" {
-		snapshot := make(map[string]*worker, len(d.workers))
-		for k, v := range d.workers {
-			snapshot[k] = v
-		}
 		d.wg.Add(1)
 		go func() { defer d.wg.Done(); d.watchArchiveTag(ctx, cfg, snapshot, nm.NotmuchNow) }()
+	}
+	if cfg.Views.Enabled {
+		d.wg.Add(1)
+		go func() { defer d.wg.Done(); d.watchViews(ctx, cfg, snapshot) }()
 	}
 }
 

@@ -12,8 +12,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"log/slog"
+
 	"github.com/drselump14/mailsync/internal/config"
+	"github.com/drselump14/mailsync/internal/daemon"
 	"github.com/drselump14/mailsync/internal/index"
+	"github.com/drselump14/mailsync/internal/views"
 )
 
 func indexSources(cfg *config.Config) []index.Source {
@@ -182,4 +186,62 @@ func clip(s string, n int) string {
 		return s
 	}
 	return string([]rune(s)[:n-1]) + "…"
+}
+
+// viewsCmd: mailsync views [sync|status]
+func viewsCmd(cfgPath string, args []string) error {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	sub := "sync"
+	if len(args) > 0 {
+		sub = args[0]
+	}
+	switch sub {
+	case "sync":
+		eng := daemon.NewViewsEngine(cfg, daemon.New(cfgPath, slog.Default()), nil)
+		st, err := eng.Reconcile()
+		fmt.Println("views:", st)
+		return err
+	case "status":
+		for _, k := range views.All {
+			dir := views.Dir(cfg.Views.Root, k)
+			n, unread := 0, 0
+			for _, sub := range []string{"new", "cur"} {
+				ents, _ := os.ReadDir(filepath.Join(dir, sub))
+				for _, e := range ents {
+					n++
+					if _, f, _ := strings.Cut(e.Name(), ":2,"); !strings.Contains(f, "S") {
+						unread++
+					}
+				}
+			}
+			fmt.Printf("@%-8s %5d messages, %4d unread   %s\n", k, n, unread, dir)
+		}
+		return nil
+	}
+	return fmt.Errorf("usage: mailsync views [sync|status]")
+}
+
+// addressCmd: mailsync address <query>   (neomutt/mutt query_command format)
+func addressCmd(ctx context.Context, cfgPath string, args []string) error {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	x, err := index.Open(cfg.Index.Path)
+	if err != nil {
+		return err
+	}
+	defer x.Close()
+	as, err := x.Addresses(ctx, strings.Join(args, " "), 30)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%d address(es) from the mailsync index\n", len(as))
+	for _, a := range as {
+		fmt.Printf("%s\t%s\t%d messages\n", a.Email, a.Name, a.Count)
+	}
+	return nil
 }
