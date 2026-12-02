@@ -36,20 +36,22 @@ type Options struct {
 }
 
 var (
-	sPrompt  = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
-	sNormal  = lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(lipgloss.Color("11")).Bold(true)
-	sInsert  = lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(lipgloss.Color("10")).Bold(true)
-	sDim     = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	sAcct    = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
-	sSem     = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
-	sBold    = lipgloss.NewStyle().Bold(true)
-	sSel     = lipgloss.NewStyle().Background(lipgloss.Color("236"))
-	sMark    = lipgloss.NewStyle().Foreground(lipgloss.Color("11")).Bold(true)
-	sErr     = lipgloss.NewStyle().Foreground(lipgloss.Color("9"))
-	sRule    = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	sCursor  = lipgloss.NewStyle().Reverse(true)
-	sHdrName = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	spinner  = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+	sPrompt    = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
+	sNormal    = lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(lipgloss.Color("11")).Bold(true)
+	sInsert    = lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(lipgloss.Color("10")).Bold(true)
+	sDim       = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	sAcct      = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
+	sSem       = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
+	sBold      = lipgloss.NewStyle().Bold(true)
+	sSel       = lipgloss.NewStyle().Background(lipgloss.Color("236"))
+	sSelActive = lipgloss.NewStyle().Background(lipgloss.Color("24"))
+	sList      = lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(lipgloss.Color("14")).Bold(true)
+	sMark      = lipgloss.NewStyle().Foreground(lipgloss.Color("11")).Bold(true)
+	sErr       = lipgloss.NewStyle().Foreground(lipgloss.Color("9"))
+	sRule      = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	sCursor    = lipgloss.NewStyle().Reverse(true)
+	sHdrName   = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	spinner    = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 )
 
 const debounce = 120 * time.Millisecond
@@ -98,6 +100,10 @@ type model struct {
 
 	width, height int
 	done          bool
+
+	// inList: in normal mode, the cursor is on the results (j/k move
+	// between messages) rather than on the query line.
+	inList bool
 }
 
 // Run starts the UI (alternate screen) and returns when it is closed.
@@ -305,8 +311,11 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+c":
 		return m, tea.Quit
 	case "enter":
-		if !m.ed.normal { // from typing to browsing the results
-			m.ed.toNormal()
+		if !m.inList { // from the query line to the results
+			if !m.ed.normal {
+				m.ed.toNormal()
+			}
+			m.inList = true
 			return m, nil
 		}
 		return m, m.open(false)
@@ -327,12 +336,17 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "ctrl+d":
 		if m.ed.normal {
+			m.inList = true
 			return m, m.move(m.listHeight() / 2)
 		}
 	case "ctrl+u":
 		if m.ed.normal {
+			m.inList = true
 			return m, m.move(-m.listHeight() / 2)
 		}
+	}
+	if m.ed.normal && m.inList {
+		return m, m.listKey(key)
 	}
 	before := m.ed.String()
 	var eff effect
@@ -354,18 +368,76 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case effQuit:
 		return m, tea.Quit
 	case effDown:
-		cmd = m.move(1)
+		if m.ed.normal { // j on the query line: down into the results
+			m.inList = true
+		} else {
+			cmd = m.move(1) // arrows / ctrl-n while typing
+		}
 	case effUp:
-		cmd = m.move(-1)
+		if !m.ed.normal {
+			cmd = m.move(-1)
+		}
 	case effFirst:
+		m.inList = m.ed.normal
 		cmd = m.move(-len(m.rs))
 	case effLast:
+		m.inList = m.ed.normal
 		cmd = m.move(len(m.rs))
 	}
 	if m.ed.String() != before {
 		return m, m.queryChanged()
 	}
 	return m, cmd
+}
+
+// listKey handles normal-mode keys while the cursor is on the results.
+func (m *model) listKey(key string) tea.Cmd {
+	toQuery := func(pos string) tea.Cmd {
+		m.inList = false
+		switch pos {
+		case "i":
+			m.ed.toInsert()
+		case "a", "A", "/":
+			m.ed.toInsert()
+			m.ed.cur = len(m.ed.text)
+		case "I":
+			m.ed.toInsert()
+			m.ed.cur = m.ed.firstNonBlank()
+		}
+		return nil
+	}
+	if m.ed.pending == "g" {
+		m.ed.pending = ""
+		if key == "g" {
+			return m.move(-len(m.rs))
+		}
+		return nil
+	}
+	switch key {
+	case "j", "down", "ctrl+n":
+		return m.move(1)
+	case "k", "up", "ctrl+p":
+		if m.sel == 0 { // above the first message: back to the query
+			m.inList = false
+			return nil
+		}
+		return m.move(-1)
+	case "g":
+		m.ed.pending = "g"
+	case "G":
+		return m.move(len(m.rs))
+	case "J", "ctrl+e":
+		m.pvScroll++
+	case "K", "ctrl+y":
+		m.pvScroll = max(0, m.pvScroll-1)
+	case "i", "a", "A", "I", "/":
+		return toQuery(key)
+	case "esc":
+		m.inList = false // back to the query line (normal mode)
+	case "q":
+		return tea.Quit
+	}
+	return nil
 }
 
 func (m *model) View() string {
@@ -377,7 +449,10 @@ func (m *model) View() string {
 
 	// query line
 	mode := sInsert.Render(" INSERT ")
-	if m.ed.normal {
+	switch {
+	case m.ed.normal && m.inList:
+		mode = sList.Render("  LIST  ")
+	case m.ed.normal:
 		mode = sNormal.Render(" NORMAL ")
 		if m.ed.pending != "" {
 			mode = sNormal.Render(" " + m.ed.pending + "… ")
@@ -387,10 +462,13 @@ func (m *model) View() string {
 	cur := min(m.ed.cur, len(text))
 	var line strings.Builder
 	line.WriteString(string(text[:cur]))
-	if cur < len(text) {
+	switch {
+	case m.inList:
+		line.WriteString(string(text[cur:]))
+	case cur < len(text):
 		line.WriteString(sCursor.Render(string(text[cur])))
 		line.WriteString(string(text[cur+1:]))
-	} else {
+	default:
 		line.WriteString(sCursor.Render(" "))
 	}
 	b.WriteString(ansi.Truncate(mode+" "+sPrompt.Render("search›")+" "+line.String(), w, "…") + "\n")
@@ -415,9 +493,12 @@ func (m *model) View() string {
 	if m.searching {
 		status = spinner[m.frame%len(spinner)] + " " + status
 	}
-	hint := sortName + " · enter: browse results · ctrl-s sort"
-	if m.ed.normal {
-		hint = sortName + " · j/k move · enter open · ctrl-o keep · i edit · ctrl-s sort · q quit"
+	hint := sortName + " · enter/↓: results · ctrl-s sort"
+	switch {
+	case m.ed.normal && m.inList:
+		hint = sortName + " · j/k move · enter open · ctrl-o keep · i or / edit · ctrl-s sort · q quit"
+	case m.ed.normal:
+		hint = sortName + " · j/enter: results · i edit · q quit"
 	}
 	right := sDim.Render(hint)
 	if m.flash != "" {
@@ -433,7 +514,7 @@ func (m *model) View() string {
 			b.WriteString("\n")
 			continue
 		}
-		b.WriteString(m.row(m.rs[i], i == m.sel, w) + "\n")
+		b.WriteString(m.row(m.rs[i], i == m.sel, m.inList, w) + "\n")
 	}
 
 	// preview
@@ -476,7 +557,7 @@ func (m *model) previewLine(l string, n, w int) string {
 	return ansi.Truncate(l, w, "")
 }
 
-func (m *model) row(r index.Result, sel bool, w int) string {
+func (m *model) row(r index.Result, sel, active bool, w int) string {
 	mark := "  "
 	if r.Semantic {
 		mark = sSem.Render("≈ ")
@@ -497,7 +578,10 @@ func (m *model) row(r index.Result, sel bool, w int) string {
 	line := ansi.Truncate(left, w-1, "…")
 	if sel {
 		pad := max(0, w-1-ansi.StringWidth(line))
-		return sMark.Render("▌") + sSel.Render(line+strings.Repeat(" ", pad))
+		if active {
+			return sMark.Render("▌") + sSelActive.Render(line+strings.Repeat(" ", pad))
+		}
+		return sDim.Render("▌") + sSel.Render(line+strings.Repeat(" ", pad))
 	}
 	return " " + line
 }

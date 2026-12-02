@@ -138,12 +138,15 @@ Query syntax: words (all must match), `"phrase"`, `-exclude`, `a OR b`, `from:` 
 `mailsync search -i` opens mailsync's own search UI (bubbletea, no external tools):
 - Results update as you type, newest first. **ctrl-s** switches to best match first. `≈` marks mail matched by meaning only.
 - A preview of the selected message shows below the list, with your search words highlighted.
-- **enter** while typing moves to the results (normal mode). There, `j`/`k` move, and **enter** opens the chosen message in neomutt, inside a read-only maildir of all results. **ctrl-o** opens it and keeps the search open.
+- The cursor is either on the query line or in the results (`LIST`):
+  - **enter** (or `j` in normal mode) moves from the query line down to the results.
+  - In the results, `j`/`k` move between messages, `k` on the first message returns to the query line, and `i a A I /` jump back to typing.
+  - **enter** opens the chosen message in neomutt, inside a read-only maildir of all results. **ctrl-o** opens it and keeps the search open.
 - The query line has vim modes, and starts in insert mode. **esc** switches to normal mode:
   - motions: `h l w b e 0 ^ $`
   - edits: `x X D C s S p P`, and operators `d`/`c` with `w e b $ 0` (`dd`, `cw`, …)
   - back to insert mode: `i a A I`
-  - results: `j k gg G ctrl-d ctrl-u`
+  - results: `j` (into the list), then `j k gg G ctrl-d ctrl-u`
   - preview: `J K ctrl-e ctrl-y ctrl-f ctrl-b`, or pgup/pgdown in either mode
   - **esc** or **q** closes the search.
 - Insert mode has readline keys (`ctrl-w ctrl-u ctrl-a ctrl-e`). Arrow keys and `ctrl-n`/`ctrl-p` move through the results.
