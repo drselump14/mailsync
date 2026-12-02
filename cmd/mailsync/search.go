@@ -227,6 +227,7 @@ func searchCmd(ctx context.Context, cfgPath string, args []string) error {
 		return writeResults(*mdir, rs, query, took)
 	}
 	if *format == "fzf" {
+		isearchLog(cfg, "reload: %d result(s) in %s (query %d chars, embedder=%v)", len(rs), took.Round(time.Millisecond), utf8.RuneCountInString(query), x.Embedder != nil)
 		printFzf(rs)
 		return nil
 	}

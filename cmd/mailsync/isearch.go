@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -64,26 +65,33 @@ func isearch(ctx context.Context, cfg *config.Config, cfgPath string, o isearchO
 		}
 		return err
 	}
-	win := os.Getenv("KITTY_WINDOW_ID")
-	if !o.inner && o.pane != "none" && win != "" {
+	if !o.inner && o.pane != "none" {
 		if kitty, err := exec.LookPath("kitty"); err == nil {
-			// New kitty windows get kitty's environment, whose PATH lacks
-			// the user's (e.g. Homebrew's fzf): pass ours along.
-			args := []string{"@", "launch", "--title", "mail search", "--cwd", "current",
-				"--next-to", "id:" + win, "--env", "MAILSYNC_NEOMUTT_WINDOW=" + win,
-				"--env", "PATH=" + os.Getenv("PATH")}
-			if o.pane == "overlay" {
-				args = append(args, "--type", "overlay")
-			} else {
-				args = append(args, "--type", "window", "--location", o.pane)
-			}
-			args = append(args, self, "-c", cfgPath, "search", "-i", "--inner", "--maildir", o.maildir)
-			if o.query != "" {
-				args = append(args, "--", o.query)
-			}
-			if out, err := exec.CommandContext(ctx, kitty, args...).CombinedOutput(); err == nil {
-				return nil
-			} else {
+			// The focused kitty window is where the user pressed the key.
+			// $KITTY_WINDOW_ID is unreliable: under tmux/dtach, neomutt
+			// keeps the id of the window its session was started in.
+			to, win := focusedKitty(ctx, kitty)
+			isearchLog(cfg, "launch: focused=%s@%s env KITTY_WINDOW_ID=%q", win, to, os.Getenv("KITTY_WINDOW_ID"))
+			if win != "" {
+				// New kitty windows get kitty's environment, whose PATH
+				// lacks the user's (e.g. Homebrew's fzf): pass ours along.
+				args := []string{"@", "--to", to, "launch", "--title", "mail search", "--cwd", "current",
+					"--next-to", "id:" + win, "--env", "MAILSYNC_NEOMUTT_WINDOW=" + win,
+					"--env", "MAILSYNC_KITTY_TO=" + to, "--env", "PATH=" + os.Getenv("PATH")}
+				if o.pane == "overlay" {
+					args = append(args, "--type", "overlay")
+				} else {
+					args = append(args, "--type", "window", "--location", o.pane)
+				}
+				args = append(args, self, "-c", cfgPath, "search", "-i", "--inner", "--maildir", o.maildir)
+				if o.query != "" {
+					args = append(args, "--", o.query)
+				}
+				out, err := exec.CommandContext(ctx, kitty, args...).CombinedOutput()
+				isearchLog(cfg, "kitty launch: err=%v out=%q", err, bytes.TrimSpace(out))
+				if err == nil {
+					return nil
+				}
 				fmt.Fprintf(os.Stderr, "kitty launch failed (%v: %s); searching here\n", err, bytes.TrimSpace(out))
 			}
 		}
@@ -99,9 +107,12 @@ func isearch(ctx context.Context, cfg *config.Config, cfgPath string, o isearchO
 
 func isearchLoop(ctx context.Context, cfg *config.Config, cfgPath, self, muttrc string, o isearchOpts) error {
 	base := shq(self) + " -c " + shq(cfgPath)
-	reload := "reload(sleep 0.1; " + base + " search --format fzf --limit 300 -- {q} 2>/dev/null || true)"
+	logf := shq(stateFile(cfg, "search.log"))
+	reload := "reload(sleep 0.1; " + base + " search --format fzf --limit 300 -- {q} 2>>" + logf + " || true)"
+	isearchLog(cfg, "ui start: inner=%v neomutt-window=%q TERM=%q SHELL=%q", o.inner, os.Getenv("MAILSYNC_NEOMUTT_WINDOW"), os.Getenv("TERM"), os.Getenv("SHELL"))
 	query := o.query
 	target := os.Getenv("MAILSYNC_NEOMUTT_WINDOW")
+	to := os.Getenv("MAILSYNC_KITTY_TO")
 	for {
 		cmd := exec.CommandContext(ctx, "fzf",
 			"--ansi", "--disabled", "--no-sort", "--layout=reverse", "--info=inline-right",
@@ -127,7 +138,7 @@ func isearchLoop(ctx context.Context, cfg *config.Config, cfgPath, self, muttrc 
 			return err
 		}
 		if target != "" {
-			if err := tellNeomutt(ctx, target, muttrc); err != nil {
+			if err := tellNeomutt(ctx, to, target, muttrc); err != nil {
 				return err
 			}
 		}
@@ -172,15 +183,87 @@ func chooseResult(ctx context.Context, cfg *config.Config, muttrc, dir, query, p
 	return os.WriteFile(muttrc, []byte(`push "`+push+`"`+"\n"), 0o600)
 }
 
+// focusedKitty finds the focused kitty window across running kitty
+// instances: (remote-control address, window id), or "" if none.
+func focusedKitty(ctx context.Context, kitty string) (string, string) {
+	var socks []string
+	if l := os.Getenv("KITTY_LISTEN_ON"); l != "" {
+		socks = append(socks, l)
+		// listen_on unix:/tmp/name gives one socket per instance: /tmp/name-<pid>
+		if p := strings.TrimPrefix(l, "unix:"); p != l {
+			if i := strings.LastIndex(p, "-"); i > 0 {
+				m, _ := filepath.Glob(p[:i] + "-*")
+				for _, s := range m {
+					if "unix:"+s != l {
+						socks = append(socks, "unix:"+s)
+					}
+				}
+			}
+		}
+	}
+	for _, to := range socks {
+		c, cancel := context.WithTimeout(ctx, time.Second)
+		out, err := exec.CommandContext(c, kitty, "@", "--to", to, "ls").Output()
+		cancel()
+		if err != nil {
+			continue
+		}
+		var osws []struct {
+			Focused bool `json:"is_focused"`
+			Tabs    []struct {
+				Focused bool `json:"is_focused"`
+				Windows []struct {
+					ID      int  `json:"id"`
+					Focused bool `json:"is_focused"`
+				} `json:"windows"`
+			} `json:"tabs"`
+		}
+		if json.Unmarshal(out, &osws) != nil {
+			continue
+		}
+		for _, ow := range osws {
+			if !ow.Focused {
+				continue
+			}
+			for _, t := range ow.Tabs {
+				for _, w := range t.Windows {
+					if w.Focused {
+						return to, fmt.Sprint(w.ID)
+					}
+				}
+			}
+		}
+	}
+	return "", ""
+}
+
+// isearchLog appends a line to search.log (diagnostics; no mail content).
+func isearchLog(cfg *config.Config, format string, a ...any) {
+	p := stateFile(cfg, "search.log")
+	if fi, err := os.Stat(p); err == nil && fi.Size() > 1<<20 {
+		os.Remove(p)
+	}
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s "+format+"\n", append([]any{time.Now().Format("15:04:05.000")}, a...)...)
+}
+
 // tellNeomutt types ":source <muttrc>" into the neomutt kitty window and
 // focuses it.
-func tellNeomutt(ctx context.Context, window, muttrc string) error {
-	send := exec.CommandContext(ctx, "kitty", "@", "send-text", "--match", "id:"+window, "--stdin")
+func tellNeomutt(ctx context.Context, to, window, muttrc string) error {
+	rc := []string{"@"}
+	if to != "" {
+		rc = append(rc, "--to", to)
+	}
+	send := exec.CommandContext(ctx, "kitty", append(rc, "send-text", "--match", "id:"+window, "--stdin")...)
 	send.Stdin = strings.NewReader(":source " + muttrc + "\r")
 	if out, err := send.CombinedOutput(); err != nil {
 		return fmt.Errorf("kitty send-text: %v: %s", err, bytes.TrimSpace(out))
 	}
-	_ = exec.CommandContext(ctx, "kitty", "@", "focus-window", "--match", "id:"+window).Run()
+	_ = exec.CommandContext(ctx, "kitty", append(rc, "focus-window", "--match", "id:"+window)...).Run()
 	return nil
 }
 
