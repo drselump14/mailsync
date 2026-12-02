@@ -158,7 +158,7 @@ func searchCmd(ctx context.Context, cfgPath string, args []string) error {
 	prompt := fs.Bool("prompt", false, "read the query from the terminal")
 	mode := fs.String("mode", "hybrid", "hybrid (keywords + meaning, local model) or keyword")
 	interactive := fs.Bool("i", false, "interactive (fzf, live results + preview; in a kitty split when run inside kitty)")
-	pane := fs.String("pane", "vsplit", "with -i in kitty: vsplit, hsplit, overlay or none")
+	pane := fs.String("pane", "overlay", "with -i in kitty: overlay (on top of neomutt), vsplit, hsplit or none")
 	inner := fs.Bool("inner", false, "internal: run the interactive UI here")
 	format := fs.String("format", "table", "output: table or fzf")
 	fs.Usage = func() {

@@ -142,7 +142,7 @@ Query syntax: words (all must match), `"phrase"`, `-exclude`, `a OR b`, `from:` 
 - **ctrl-o** does the same but keeps the search open,
 - **esc** closes the search.
 
-Inside [kitty](https://sw.kovidgoyal.net/kitty/) with remote control enabled (`allow_remote_control yes`), the UI opens in a split next to neomutt, and neomutt stays usable. On enter, mailsync types `:source ~/.local/state/mailsync/search.muttrc` into the neomutt window. Outside kitty, the UI runs full-screen in place of neomutt. `--pane vsplit|hsplit|overlay|none` picks where it opens.
+Inside [kitty](https://sw.kovidgoyal.net/kitty/) with remote control enabled (`allow_remote_control yes`), the UI opens as an overlay on top of neomutt (back to neomutt when done). On enter, mailsync types `:source ~/.local/state/mailsync/search.muttrc` into the neomutt window. Outside kitty, the UI runs full-screen in place of neomutt. `--pane overlay|vsplit|hsplit|none` picks where it opens (vsplit keeps neomutt visible beside it).
 
 ```muttrc
 macro index,pager \\ "<shell-escape>mailsync search -i<enter><enter-command>source ~/.local/state/mailsync/search.muttrc<enter>" "search (mailsync)"
