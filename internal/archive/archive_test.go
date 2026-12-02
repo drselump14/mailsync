@@ -114,7 +114,7 @@ func TestArchiveGmailDropsInboxCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := Archive(cfg, msgIDOf(t, m))
-	if err != nil || len(res) != 1 || !strings.Contains(res[0].Action, "removed from INBOX") || len(res[0].Folders) != 1 {
+	if err != nil || len(res) != 1 || !strings.Contains(res[0].Action, "removed from INBOX") || len(res[0].Folders) != 2 {
 		t.Fatalf("%v %+v", err, res)
 	}
 	all := filepath.Join(cfg.Accounts[0].Maildir, "All Mail")

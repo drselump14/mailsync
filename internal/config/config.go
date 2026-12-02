@@ -64,12 +64,15 @@ func (p Postsync) NotifyEnabled() bool { return (p.Notify == nil || *p.Notify) &
 
 // Notmuch runs `notmuch new` after syncs that changed mail.
 type Notmuch struct {
-	Enabled  bool     `toml:"enabled" yaml:"enabled"`
-	Cmd      string   `toml:"cmd" yaml:"cmd"`             // default "notmuch"
-	Config   string   `toml:"config" yaml:"config"`       // NOTMUCH_CONFIG, optional
-	TagBatch string   `toml:"tag_batch" yaml:"tag_batch"` // notmuch tag --batch --input=FILE after new
-	After    []string `toml:"after" yaml:"after"`         // sh -c commands run after tagging
-	Debounce Duration `toml:"debounce" yaml:"debounce"`   // daemon: coalesce changes, default 2s
+	Enabled  bool   `toml:"enabled" yaml:"enabled"`
+	Cmd      string `toml:"cmd" yaml:"cmd"`             // default "notmuch"
+	Config   string `toml:"config" yaml:"config"`       // NOTMUCH_CONFIG, optional
+	TagBatch string `toml:"tag_batch" yaml:"tag_batch"` // notmuch tag --batch --input=FILE after new
+	// ArchiveTag: messages given this tag while still in an INBOX folder are
+	// archived by the daemon (e.g. neomutt: <modify-labels-then-hide>+archive).
+	ArchiveTag string   `toml:"archive_tag" yaml:"archive_tag"`
+	After      []string `toml:"after" yaml:"after"`       // sh -c commands run after tagging
+	Debounce   Duration `toml:"debounce" yaml:"debounce"` // daemon: coalesce changes, default 2s
 }
 
 type General struct {

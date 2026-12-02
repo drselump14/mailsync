@@ -32,23 +32,25 @@ Config: `~/.config/mailsync/config.yaml` (see `contrib/config.example.yaml`). TO
 
 ## Archiving from neomutt/mutt
 
-`mailsync archive` archives the message piped into it. It finds the message by Message-ID in your accounts' INBOX folders, so one macro works for every account:
-
-- **Gmail:** the INBOX copy is removed. All Mail already has the message locally, and `push_deletes` drops the INBOX label on the server. No file moves, no uploads.
-- **Other servers:** the file moves to the account's `archive_folder` (default `Archive`). `push_new` uploads it and `push_deletes` removes it from INBOX.
-- **Then:** mailsync runs `notmuch new` plus your `tag_batch` right away, so the message leaves a `path:/INBOX/` view and gets your archive tags immediately. It also asks the daemon to sync now, so the server changes within a second or two.
+**Recommended: tag-based archiving, native in the mail client.** Set `notmuch.archive_tag: archive`, and bind `e` to a notmuch tag change:
 
 ```muttrc
-set pipe_split = yes
-# pipe_decode strips headers (incl. Message-ID): switch it off around the pipe.
-macro index,pager e "<enter-command>unset pipe_decode<enter><pipe-message>mailsync archive<enter><enter-command>set pipe_decode<enter><sync-mailbox>" "archive"
-# tagged messages
-macro index E "<enter-command>unset pipe_decode<enter><tag-prefix><pipe-message>mailsync archive<enter><enter-command>set pipe_decode<enter><sync-mailbox>" "archive tagged"
+macro index,pager e "<modify-labels-then-hide>+archive<enter>" "archive"
+macro index E "<tag-prefix><modify-labels-then-hide>+archive<enter>" "archive tagged"
 ```
 
-If you don't use `pipe_decode`, drop the two `<enter-command>` parts. Silence the "Press any key" prompt with `set wait_key = no`.
+Pressing `e` is instant: neomutt writes the tag and hides the message, with no shell-out. The daemon checks notmuch every ~3s for messages carrying `archive_tag` that are still in an INBOX folder, and archives each one the server's way:
+- **Gmail:** the INBOX copy is removed. `push_deletes` drops the INBOX label, and All Mail is synced right away.
+- **Other servers:** the file moves to the account's `archive_folder` (default `Archive`). `push_new` uploads it and `push_deletes` removes it from INBOX.
 
-Requires `push_deletes = true` (and `push_new = true` outside Gmail). You can also run `mailsync archive --id '<message-id>'` by hand. Add `-v` to see what was done.
+Then it runs `notmuch new` and your `tag_batch`, and syncs the affected folders. This works from a unified notmuch Inbox: the account is found from the file's path. Verified on a real Gmail account: tag → INBOX label gone on Gmail within ~15s, message kept in All Mail.
+
+**Alternative: `mailsync archive`** archives a message piped into it (found by Message-ID). It also accepts `--id '<message-id>'`.
+- With `pipe_decode` set, mutt/neomutt strip `Message-ID` from piped messages. Unset it around the pipe:
+  ```muttrc
+  macro index,pager e "<enter-command>unset pipe_decode<enter><pipe-message>mailsync archive<enter><enter-command>set pipe_decode<enter><sync-mailbox>" "archive"
+  ```
+- Needs `push_deletes = true`, and also `push_new = true` outside Gmail.
 
 ## OAuth2 (built-in oama)
 

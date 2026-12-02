@@ -26,6 +26,7 @@ oauth:
 notmuch:
   enabled: true
   tag_batch: ~/.config/notmuch/tag-rules
+  # archive_tag: archive            # neomutt `e` = <modify-labels-then-hide>+archive; daemon archives it
   # debounce: 2s
 
 postsync:

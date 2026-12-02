@@ -73,6 +73,12 @@ func fileID(path string) string {
 	return headerID(f)
 }
 
+// InboxDir is the local INBOX maildir of an account.
+func InboxDir(cfg *config.Config, a *config.Account) string {
+	lay := cfg.General.Layout(a)
+	return lay.MaildirPath(lay.Resolve("INBOX", '/'))
+}
+
 // Archive archives every INBOX copy of msgID across accounts.
 func Archive(cfg *config.Config, msgID string) ([]Result, error) {
 	msgID = strings.TrimSpace(msgID)
@@ -94,7 +100,7 @@ func Archive(cfg *config.Config, msgID string) ([]Result, error) {
 				if fileID(path) != msgID {
 					continue
 				}
-				r, err := archiveFile(cfg, a, path)
+				r, err := ArchiveFile(cfg, a, path)
 				if err != nil {
 					return out, fmt.Errorf("%s: %w", a.Name, err)
 				}
@@ -108,7 +114,8 @@ func Archive(cfg *config.Config, msgID string) ([]Result, error) {
 	return out, nil
 }
 
-func archiveFile(cfg *config.Config, a *config.Account, path string) (Result, error) {
+// ArchiveFile archives one INBOX file of account a.
+func ArchiveFile(cfg *config.Config, a *config.Account, path string) (Result, error) {
 	if !a.PushDeletes {
 		return Result{}, errors.New("archive needs push_deletes = true (otherwise the INBOX copy is downloaded again)")
 	}
@@ -124,6 +131,9 @@ func archiveFile(cfg *config.Config, a *config.Account, path string) (Result, er
 			return res, err
 		}
 		res.Action = "removed from INBOX (Gmail: stays in All Mail)"
+		// Sync All Mail too, so a message archived right after it arrived
+		// (All Mail copy not downloaded yet) shows up there at once.
+		res.Folders = append(res.Folders, a.ArchiveFolder)
 		return res, nil
 	}
 	if !a.PushNew {
