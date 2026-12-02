@@ -35,9 +35,14 @@ Config: `~/.config/mailsync/config.yaml` (see `contrib/config.example.yaml`). TO
 **Recommended: tag-based archiving, native in the mail client.** Set `notmuch.archive_tag: archive`, and bind `e` to a notmuch tag change:
 
 ```muttrc
-macro index,pager e "<modify-labels-then-hide>+archive<enter>" "archive"
-macro index E "<tag-prefix><modify-labels-then-hide>+archive<enter>" "archive tagged"
+macro index e "<modify-labels-then-hide>+archive<enter><sync-mailbox>" "archive"
+macro pager e "<exit><modify-labels-then-hide>+archive<enter><sync-mailbox>" "archive"
+macro index E "<tag-prefix><modify-labels-then-hide>+archive<enter><sync-mailbox>" "archive tagged"
+# Inbox view: exclude the tag, so archived mail disappears immediately
+set spoolfile = "notmuch://?query=path:/INBOX/ and not tag:archive"
 ```
+
+In the pager, `modify-labels-then-hide` can't hide the message, so the pager macro returns to the index first. With `not tag:archive` in the Inbox query, the `<sync-mailbox>` refresh drops the message at once, before the daemon has even moved the file.
 
 Pressing `e` is instant: neomutt writes the tag and hides the message, with no shell-out. The daemon checks notmuch every ~3s for messages carrying `archive_tag` that are still in an INBOX folder, and archives each one the server's way:
 - **Gmail:** the INBOX copy is removed. `push_deletes` drops the INBOX label, and All Mail is synced right away.
