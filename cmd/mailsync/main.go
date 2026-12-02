@@ -58,6 +58,8 @@ Commands:
   auth <account>                authorize the account's OAuth2 (opens browser)
   oauth <cmd> ...               built-in oama: access|renew|show|authorize|printenv|template
   token <account>               check that a token can be obtained (not printed)
+  search [flags] query...       full-text search (see mailsync search -h)
+  index [update|status|rebuild] maintain the search index
   folders <account>             list server folders with message counts
   plan <account>                read-only: what the next sync would do per folder
   config [show]                 print the effective config (secrets redacted)
@@ -112,6 +114,10 @@ func main() {
 		err = verifyCondstore(ctx, *cfgPath, args[1:])
 	case "folders":
 		err = foldersCmd(ctx, *cfgPath, args[1:])
+	case "search":
+		err = searchCmd(ctx, *cfgPath, args[1:])
+	case "index":
+		err = indexCmd(ctx, *cfgPath, args[1:])
 	case "__complete":
 		completeCmd(*cfgPath, args[1:])
 		return

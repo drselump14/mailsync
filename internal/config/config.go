@@ -37,11 +37,20 @@ type Config struct {
 	General  General  `toml:"general" yaml:"general"`
 	Notmuch  Notmuch  `toml:"notmuch" yaml:"notmuch"`
 	Postsync Postsync `toml:"postsync" yaml:"postsync"`
+	Index    Index    `toml:"index" yaml:"index"`
 	// OAuth: oama-style settings (encryption + services) inline, instead of
 	// a separate ~/.config/oama/config.yaml. Token storage stays oama's.
 	OAuth    *oauth.Configuration `toml:"oauth" yaml:"oauth"`
 	Accounts []Account            `toml:"account" yaml:"account"`
 }
+
+// Index is mailsync's own full-text search index.
+type Index struct {
+	Enabled *bool  `toml:"enabled" yaml:"enabled"` // default true
+	Path    string `toml:"path" yaml:"path"`       // default ~/.local/state/mailsync/index.db
+}
+
+func (i Index) On() bool { return i.Enabled == nil || *i.Enabled }
 
 // Postsync runs after the notmuch stage for syncs that changed mail.
 type Postsync struct {
@@ -232,6 +241,10 @@ func (c *Config) normalize() error {
 	if n.Debounce.Duration == 0 {
 		n.Debounce.Duration = 2 * time.Second
 	}
+	if c.Index.Path == "" {
+		c.Index.Path = "~/.local/state/mailsync/index.db"
+	}
+	c.Index.Path = expand(c.Index.Path)
 	ps := &c.Postsync
 	if ps.Notifier == "" {
 		ps.Notifier = "terminal-notifier"

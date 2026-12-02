@@ -30,6 +30,32 @@ Requires Go 1.27+. Built on [go-imap v2](https://github.com/emersion/go-imap).
 
 Config: `~/.config/mailsync/config.yaml` (see `contrib/config.example.yaml`). TOML (`config.toml`) works too. Unknown or mistyped keys are rejected. `mailsync config` prints the effective config with secrets redacted.
 
+## Search
+
+mailsync keeps its own full-text index (SQLite FTS5, `~/.local/state/mailsync/index.db`). The daemon builds it in the background and updates it after each sync. You can also run `mailsync index [update|status|rebuild]` by hand.
+- **Substrings:** any substring of 3+ characters matches in any language. Japanese and Chinese work (`請求書`, `会議の資料`), and so do partial words, order numbers and IDs (`voic`, `0042`).
+- **2-character terms:** Japanese words like `会議` and short words like `PR` use a separate bigram index.
+- **What's indexed:** subject, sender, recipients, body text (HTML is used when the plain part is only a stub) and attachment names.
+- **Results:** ranked (bm25: subject > sender > recipients > body), with copies of the same message (e.g. INBOX + All Mail) merged.
+
+```
+mailsync search 請求書 after:2026-01-01
+mailsync search from:github is:unread -dependabot
+mailsync search '"weekly report"' OR 週報 account:work folder:INBOX
+```
+
+Query syntax: words (all must match), `"phrase"`, `-exclude`, `a OR b`, `from:` `to:` `subject:` `body:`, `account:` `folder:`, `is:unread|read|flagged|replied|draft`, `after:` `before:` (YYYY-MM-DD).
+
+neomutt (results open as a read-only maildir of links):
+
+```muttrc
+macro index \\ "<shell-escape>mailsync search --prompt --limit 500 --maildir ~/.local/state/mailsync/search-results<enter><change-folder-readonly>~/.local/state/mailsync/search-results<enter>" "search (mailsync)"
+```
+
+Measured on ~253k messages:
+- **Index:** 3.4 GB (notmuch's was 4.1 GB). The first build takes ~17 minutes.
+- **Japanese recall:** 5–200× more hits than notmuch, e.g. 会議: 1,129 vs 40.
+
 ## Archiving from neomutt/mutt
 
 **Recommended: tag-based archiving, native in the mail client.** Set `notmuch.archive_tag: archive`, and bind `e` to a notmuch tag change:

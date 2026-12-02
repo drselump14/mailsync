@@ -117,8 +117,16 @@ func (d *Daemon) start(parent context.Context, cfg *config.Config) {
 		go func() { defer d.wg.Done(); nm.Start(ctx) }()
 	}
 
+	var ix *indexer
+	if cfg.Index.On() {
+		ix = &indexer{cfg: cfg, d: d, trig: make(chan string, 16)}
+		d.wg.Add(1)
+		go func() { defer d.wg.Done(); ix.run(ctx) }()
+	}
+
 	for _, a := range cfg.Accounts {
 		w := &worker{
+			ix:   ix,
 			gen:  cfg.General,
 			acct: a,
 			log:  d.log.With("account", a.Name),
@@ -317,6 +325,7 @@ type worker struct {
 	log  *slog.Logger
 	reqs chan syncReq
 	nm   *hooks.Runner
+	ix   *indexer // nil when the search index is off
 
 	mu           sync.Mutex
 	st           ctl.Status
@@ -497,6 +506,9 @@ func (w *worker) sync(ctx context.Context, folders []string) error {
 	}
 	if res.Changed() { // index whatever did change, even on partial failure
 		w.nm.Notify(w.nm.ChangeFrom(w.acct.Name, res))
+		if w.ix != nil {
+			w.ix.notify(w.acct.Name)
+		}
 	}
 
 	w.mu.Lock()

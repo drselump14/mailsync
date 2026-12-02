@@ -74,6 +74,117 @@ func ParseAll(data []byte) Info {
 	return in
 }
 
+func attachmentName(h textproto.MIMEHeader) string {
+	if _, p, err := mime.ParseMediaType(h.Get("Content-Disposition")); err == nil && p["filename"] != "" {
+		return decode(p["filename"])
+	}
+	if _, p, err := mime.ParseMediaType(h.Get("Content-Type")); err == nil && p["name"] != "" {
+		return decode(p["name"])
+	}
+	return ""
+}
+
+// Doc is a message prepared for full-text indexing.
+type Doc struct {
+	MessageID string
+	Subject   string
+	From      string // "Name <addr>"
+	To        string // To + Cc, comma separated
+	Date      int64  // unix seconds (0 if unknown)
+	Body      string // decoded text, whitespace-collapsed, capped
+}
+
+// Extract decodes headers and the text body (plain preferred, HTML
+// stripped, any charset), keeping at most maxBody bytes of body text.
+func Extract(data []byte, maxBody int) Doc {
+	m, err := mail.ReadMessage(bytes.NewReader(data))
+	if err != nil {
+		return Doc{}
+	}
+	d := Doc{
+		MessageID: strings.TrimSpace(m.Header.Get("Message-Id")),
+		Subject:   decode(m.Header.Get("Subject")),
+		From:      decode(m.Header.Get("From")),
+		To:        decode(strings.Join([]string{m.Header.Get("To"), m.Header.Get("Cc")}, ", ")),
+	}
+	if t, err := m.Header.Date(); err == nil {
+		d.Date = t.Unix()
+	}
+	body, _ := io.ReadAll(io.LimitReader(m.Body, 4<<20))
+	var names []string
+	d.Body = text(textproto.MIMEHeader(m.Header), body, 0, maxBody, &names)
+	if len(names) > 0 { // attachment names are searchable too (as in notmuch)
+		d.Body = truncateBytes(d.Body+" "+strings.Join(names, " "), maxBody+1024)
+	}
+	return d
+}
+
+func truncateBytes(t string, max int) string {
+	if len(t) <= max {
+		return t
+	}
+	t = t[:max]
+	for !utf8.ValidString(t) && len(t) > 0 {
+		t = t[:len(t)-1]
+	}
+	return t
+}
+
+// text is like preview but returns up to max bytes and keeps quoted lines.
+// Attachment file names are appended to names.
+func text(h textproto.MIMEHeader, body []byte, depth, max int, names *[]string) string {
+	if depth > 5 {
+		return ""
+	}
+	ctype, params, err := mime.ParseMediaType(h.Get("Content-Type"))
+	if err != nil {
+		ctype, params = "text/plain", map[string]string{"charset": "us-ascii"}
+	}
+	switch {
+	case strings.HasPrefix(ctype, "multipart/"):
+		mr := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+		var plain, htmlText string
+		for {
+			part, err := mr.NextRawPart()
+			if err != nil {
+				break
+			}
+			if fn := attachmentName(part.Header); fn != "" {
+				*names = append(*names, fn)
+			}
+			if strings.HasPrefix(strings.ToLower(part.Header.Get("Content-Disposition")), "attachment") {
+				continue
+			}
+			b, _ := io.ReadAll(io.LimitReader(part, 4<<20))
+			pt, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
+			s := text(part.Header, b, depth+1, max, names)
+			if pt == "text/html" {
+				if htmlText == "" {
+					htmlText = s
+				}
+			} else if s != "" && plain == "" {
+				plain = s
+			}
+		}
+		// A plain part that is only a stub ("view in browser") next to a
+		// rich HTML part: index both, or the real content is missed.
+		if plain != "" && len(plain)*2 < len(htmlText) {
+			return truncateBytes(plain+" "+htmlText, max)
+		}
+		if plain != "" {
+			return plain
+		}
+		return htmlText
+	case ctype == "text/plain" || ctype == "text/html":
+		t := decodeBody(h.Get("Content-Transfer-Encoding"), params["charset"], body)
+		if ctype == "text/html" {
+			t = html.UnescapeString(tagRe.ReplaceAllString(t, " "))
+		}
+		return truncateBytes(strings.Join(strings.Fields(t), " "), max)
+	}
+	return ""
+}
+
 var (
 	tagRe   = regexp.MustCompile(`(?s)<(script|style)[^>]*>.*?</(script|style)>|<[^>]+>`)
 	quoteRe = regexp.MustCompile(`(?m)^>.*$`)

@@ -37,6 +37,7 @@ func TestArchiveByNotmuchTag(t *testing.T) {
 general: {maildir_root: %s, state_dir: %s, socket: %s, notify: false}
 notmuch: {enabled: true, cmd: %s, archive_tag: archive, debounce: 100ms}
 postsync: {notify: false}
+index: {enabled: false}
 account:
   - name: t
     host: %s

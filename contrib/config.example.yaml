@@ -29,6 +29,10 @@ notmuch:
   # archive_tag: archive            # neomutt `e` = <modify-labels-then-hide>+archive; daemon archives it
   # debounce: 2s
 
+index:                               # full-text search index (mailsync search)
+  # enabled: true
+  # path: ~/.local/state/mailsync/index.db
+
 postsync:
   commands: ["sketchybar --trigger notmuch_updated"]
   # notify: true                      # new unread INBOX mail via terminal-notifier

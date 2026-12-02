@@ -14,6 +14,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 
 	"github.com/drselump14/mailsync/internal/ctl"
+	"github.com/drselump14/mailsync/internal/index"
 	"github.com/drselump14/mailsync/internal/testimap"
 )
 
@@ -37,6 +38,8 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 	t.Fatalf("timeout waiting for %s", what)
 }
+
+func init() { indexStartDelay = 200 * time.Millisecond }
 
 func TestDaemonIdleAndCtl(t *testing.T) {
 	srv := testimap.Start(t, "Other")
@@ -65,6 +68,9 @@ maildir_root = %q
 state_dir = %q
 socket = %q
 
+[index]
+path = %q
+
 [notmuch]
 enabled = true
 cmd = %q
@@ -84,7 +90,7 @@ auth = "password"
 password_cmd = "echo %s"
 interval = "1h"
 idle = ["INBOX"]
-`, filepath.Join(dir, "Mail"), filepath.Join(dir, "state"), sock, nmCmd, tnCmd, host, port, testimap.User, testimap.Pass)
+`, filepath.Join(dir, "Mail"), filepath.Join(dir, "state"), sock, filepath.Join(dir, "index.db"), nmCmd, tnCmd, host, port, testimap.User, testimap.Pass)
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -108,6 +114,17 @@ idle = ["INBOX"]
 		return out
 	}
 	waitFor(t, "notmuch after initial sync", func() bool { return len(nmCalls()) == 1 })
+
+	// The daemon builds the search index in the background.
+	waitFor(t, "search index", func() bool {
+		x, err := index.Open(filepath.Join(dir, "index.db"))
+		if err != nil {
+			return false
+		}
+		defer x.Close()
+		rs, _ := x.Search(context.Background(), "subject:first", 0)
+		return len(rs) == 1
+	})
 	if c := nmCalls()[0]; c != "new_--quiet|t|1" {
 		t.Fatalf("notmuch call = %q", c)
 	}

@@ -32,6 +32,8 @@ general:
   notify: false
 postsync:
   notify: false
+index:
+  enabled: false
 oauth:
   encryption: {tag: GPG, contents: FAKEKEY}
   services:

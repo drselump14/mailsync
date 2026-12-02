@@ -37,3 +37,21 @@ func TestParseAllPreview(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractStubPlainAndAttachments(t *testing.T) {
+	raw := "Subject: s\r\nContent-Type: multipart/mixed; boundary=M\r\n\r\n--M\r\n" +
+		"Content-Type: multipart/alternative; boundary=A\r\n\r\n--A\r\nContent-Type: text/plain\r\n\r\nView in browser\r\n" +
+		"--A\r\nContent-Type: text/html\r\n\r\n<p>Your invoice for November is ready. Thanks for being a customer of ours.</p>\r\n--A--\r\n" +
+		"--M\r\nContent-Type: application/pdf; name=\"=?UTF-8?B?6KuL5rGC5pu4LnBkZg==?=\"\r\nContent-Disposition: attachment; filename=\"=?UTF-8?B?6KuL5rGC5pu4LnBkZg==?=\"\r\n\r\nPDF\r\n--M--\r\n"
+	d := Extract([]byte(raw), 32<<10)
+	for _, want := range []string{"View in browser", "invoice for November", "請求書.pdf"} {
+		if !strings.Contains(d.Body, want) {
+			t.Errorf("body missing %q: %q", want, d.Body)
+		}
+	}
+	// A real plain part (not a stub) is used alone.
+	full := strings.Replace(raw, "View in browser", "Your invoice for November is ready, a long enough plain text version of the html one.", 1)
+	if d := Extract([]byte(full), 32<<10); strings.Count(d.Body, "invoice for November") != 1 {
+		t.Errorf("plain+html duplicated: %q", d.Body)
+	}
+}
