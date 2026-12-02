@@ -41,7 +41,6 @@ func stateFile(cfg *config.Config, name string) string {
 	return filepath.Join(filepath.Dir(cfg.Index.Path), name)
 }
 
-
 type isearchOpts struct {
 	maildir, pane, query string
 	inner                bool
