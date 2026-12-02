@@ -160,6 +160,7 @@ func searchCmd(ctx context.Context, cfgPath string, args []string) error {
 	interactive := fs.Bool("i", false, "interactive (vim-style query line, live results + preview; a kitty overlay when run inside kitty)")
 	pane := fs.String("pane", "overlay", "with -i in kitty: overlay (on top of neomutt), vsplit, hsplit or none")
 	inner := fs.Bool("inner", false, "internal: run the interactive UI here")
+	fromMutt := fs.Bool("mutt", false, "with -i: called from a neomutt macro (normally detected)")
 	sortBy := fs.String("sort", "relevance", "relevance or date (newest first)")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: mailsync search [flags] query...\n")
@@ -182,7 +183,7 @@ func searchCmd(ctx context.Context, cfgPath string, args []string) error {
 		if dir == "" {
 			dir = stateFile(cfg, "search-results")
 		}
-		return isearch(ctx, cfg, cfgPath, isearchOpts{maildir: dir, pane: *pane, query: query, inner: *inner})
+		return isearch(ctx, cfg, cfgPath, isearchOpts{maildir: dir, pane: *pane, query: query, inner: *inner, fromMutt: *fromMutt})
 	}
 	if *prompt {
 		tty, err := os.Open("/dev/tty")

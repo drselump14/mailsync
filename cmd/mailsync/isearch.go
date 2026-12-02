@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/drselump14/mailsync/internal/config"
@@ -44,9 +45,35 @@ func stateFile(cfg *config.Config, name string) string {
 type isearchOpts struct {
 	maildir, pane, query string
 	inner                bool
+	fromMutt             bool // run by a neomutt/mutt macro (else: from a terminal)
 }
 
-// isearch launches the UI in a kitty split (when possible) or runs it here.
+// launchedFromMutt reports whether a (neo)mutt process is among our
+// nearest ancestors (macros run commands via "sh -c").
+func launchedFromMutt() bool {
+	pid := os.Getppid()
+	for range 4 {
+		if pid <= 1 {
+			return false
+		}
+		out, err := exec.Command("ps", "-o", "ppid=,comm=", "-p", fmt.Sprint(pid)).Output()
+		if err != nil {
+			return false
+		}
+		f := strings.Fields(string(out))
+		if len(f) < 2 {
+			return false
+		}
+		if strings.Contains(filepath.Base(f[1]), "mutt") {
+			return true
+		}
+		fmt.Sscan(f[0], &pid)
+	}
+	return false
+}
+
+// isearch launches the UI: from neomutt in a kitty overlay (when possible)
+// or in place; from a terminal in place, then opens neomutt on the choice.
 func isearch(ctx context.Context, cfg *config.Config, cfgPath string, o isearchOpts) error {
 	muttrc := stateFile(cfg, "search.muttrc")
 	if err := os.WriteFile(muttrc, nil, 0o600); err != nil { // nothing to do until a choice is made
@@ -56,7 +83,10 @@ func isearch(ctx context.Context, cfg *config.Config, cfgPath string, o isearchO
 	if err != nil {
 		return err
 	}
-	if !o.inner && o.pane != "none" {
+	if !o.inner && !o.fromMutt {
+		o.fromMutt = launchedFromMutt()
+	}
+	if !o.inner && o.fromMutt && o.pane != "none" {
 		if kitty, err := exec.LookPath("kitty"); err == nil {
 			// The focused kitty window is where the user pressed the key.
 			// $KITTY_WINDOW_ID is unreliable: under tmux/dtach, neomutt
@@ -108,7 +138,9 @@ func isearchLoop(ctx context.Context, cfg *config.Config, muttrc string, o isear
 		x.Embedder = m
 	}
 	target, to := os.Getenv("MAILSYNC_NEOMUTT_WINDOW"), os.Getenv("MAILSYNC_KITTY_TO")
-	return searchui.Run(searchui.Options{
+	terminal := !o.inner && !o.fromMutt // from a shell: open neomutt ourselves
+	var chosenID string
+	err = searchui.Run(searchui.Options{
 		Query: o.query,
 		Search: func(ctx context.Context, q string, newest bool) ([]index.Result, error) {
 			return x.SearchSorted(ctx, q, 300, newest)
@@ -117,6 +149,17 @@ func isearchLoop(ctx context.Context, cfg *config.Config, muttrc string, o isear
 			rs, err := x.SearchSorted(ctx, q, 500, newest)
 			if err != nil {
 				return err
+			}
+			if terminal {
+				if err := writeResults(o.maildir, rs, q, 0); err != nil {
+					return err
+				}
+				for _, r := range rs {
+					if r.Path == path {
+						chosenID = strings.Trim(r.MessageID, "<> ")
+					}
+				}
+				return nil
 			}
 			if err := chooseResult(muttrc, o.maildir, q, path, rs); err != nil {
 				return err
@@ -128,6 +171,20 @@ func isearchLoop(ctx context.Context, cfg *config.Config, muttrc string, o isear
 		},
 		KeepOpen: target != "", // beside neomutt, ctrl-o keeps searching
 	})
+	if err != nil || !terminal || chosenID == "" {
+		return err
+	}
+	// Replace this process with neomutt on the results, at the message.
+	nm, err := exec.LookPath("neomutt")
+	if err != nil {
+		return err
+	}
+	dir, _ := filepath.Abs(o.maildir)
+	pattern := regexMeta.ReplaceAllString(chosenID, `\$0`)
+	push := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `<`, `\<`).Replace(pattern)
+	x.Close()
+	return syscall.Exec(nm, []string{"neomutt", "-R", "-f", dir, "-e",
+		fmt.Sprintf(`push "<first-entry><search>~i %s<enter><display-message>"`, push)}, os.Environ())
 }
 
 // chooseResult writes the result set as a maildir and a muttrc snippet

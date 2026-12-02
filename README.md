@@ -151,7 +151,9 @@ Query syntax: words (all must match), `"phrase"`, `-exclude`, `a OR b`, `from:` 
   - **esc** or **q** closes the search.
 - Insert mode has readline keys (`ctrl-w ctrl-u ctrl-a ctrl-e`). Arrow keys and `ctrl-n`/`ctrl-p` move through the results.
 
-Inside [kitty](https://sw.kovidgoyal.net/kitty/) with `allow_remote_control yes`, the UI opens as an overlay on the focused window (where you pressed the key), so it also works when neomutt runs under tmux or dtach. On enter, mailsync types `:source ~/.local/state/mailsync/search.muttrc` into neomutt. Outside kitty, the UI runs in place of neomutt. `--pane overlay|vsplit|hsplit|none` picks where it opens.
+**From a terminal**, run `mailsync search -i [query]`: the UI runs in place, and on enter neomutt starts read-only on the results, opened at the chosen message.
+
+**From neomutt** (detected automatically; `--mutt` forces it): inside [kitty](https://sw.kovidgoyal.net/kitty/) with `allow_remote_control yes`, the UI opens as an overlay on the focused window (where you pressed the key), so it also works when neomutt runs under tmux or dtach. On enter, mailsync types `:source ~/.local/state/mailsync/search.muttrc` into neomutt. Outside kitty, the UI runs in place of neomutt. `--pane overlay|vsplit|hsplit|none` picks where it opens.
 
 ```muttrc
 bind pager \\ noop   # \ is search-toggle in the pager by default
