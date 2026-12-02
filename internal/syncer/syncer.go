@@ -5,6 +5,7 @@ package syncer
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net"
@@ -271,6 +272,8 @@ func (s *Syncer) Run(ctx context.Context, only []string) (Result, error) {
 		want[f] = true
 	}
 	locals := map[string]string{} // local name -> remote, to catch collisions
+	saveFolderCache(lay.FolderCachePath(), list)
+
 	var selected []*imap.ListData
 	for _, mb := range list {
 		if hasAttr(mb.Attrs, imap.MailboxAttrNoSelect) || hasAttr(mb.Attrs, imap.MailboxAttrNonExistent) {
@@ -324,6 +327,20 @@ func (s *Syncer) Run(ctx context.Context, only []string) (Result, error) {
 }
 
 // runHook runs postsync_hook with MAILSYNC_ACCOUNT and MAILSYNC_NEW set.
+// saveFolderCache records selectable server folders (for shell completion).
+func saveFolderCache(path string, list []*imap.ListData) {
+	var names []string
+	for _, mb := range list {
+		if !hasAttr(mb.Attrs, imap.MailboxAttrNoSelect) && !hasAttr(mb.Attrs, imap.MailboxAttrNonExistent) {
+			names = append(names, mb.Mailbox)
+		}
+	}
+	b, _ := json.Marshal(names)
+	if os.MkdirAll(filepath.Dir(path), 0o700) == nil && os.WriteFile(path+".tmp", b, 0o600) == nil {
+		_ = os.Rename(path+".tmp", path)
+	}
+}
+
 func (s *Syncer) runHook(ctx context.Context, res Result) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()

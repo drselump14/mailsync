@@ -62,6 +62,7 @@ Commands:
   plan <account>                read-only: what the next sync would do per folder
   config [show]                 print the effective config (secrets redacted)
   secret set|delete|status ...  store IMAP passwords / OAuth client id+secret in the keychain
+  completion zsh                print the zsh completion script
   postsync                      run the post-sync pipeline now (notmuch, commands)
   postsync check                check notmuch + notifier setup
   postsync test-notify          send a test notification
@@ -111,6 +112,11 @@ func main() {
 		err = verifyCondstore(ctx, *cfgPath, args[1:])
 	case "folders":
 		err = foldersCmd(ctx, *cfgPath, args[1:])
+	case "__complete":
+		completeCmd(*cfgPath, args[1:])
+		return
+	case "completion":
+		err = completionCmd(args[1:])
 	case "secret":
 		err = secretCmd(ctx, *cfgPath, args[1:])
 	case "config":

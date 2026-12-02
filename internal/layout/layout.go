@@ -109,6 +109,11 @@ func (l *Layout) ModSeqPath(f Folder) string {
 	return filepath.Join(l.MetaDir, "mailsync-condstore", "Account-"+l.Account, basename(f.Local)+".json")
 }
 
+// FolderCachePath: server folder names from the last LIST (shell completion).
+func (l *Layout) FolderCachePath() string {
+	return filepath.Join(l.MetaDir, "mailsync-folders", l.Account+".json")
+}
+
 // ReadValidity returns 0 if no value has been saved.
 func ReadValidity(p string) (uint32, error) {
 	b, err := os.ReadFile(p)

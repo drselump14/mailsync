@@ -140,6 +140,12 @@ Verified against offlineimap 8.0.3:
 
       OFFLINEIMAP=$(which offlineimap) go test -run Interop ./internal/syncer/
 
+## Shell completion (zsh)
+
+    mailsync completion zsh > ~/.zfunc/_mailsync    # with fpath+=~/.zfunc before compinit
+
+Completes every subcommand and flag, plus values taken from your config: account names, `account/folder` sync targets (from the folder list cached at each sync, so Tab never waits on the network), OAuth services and emails, and `client_id|client_secret` for `secret set`. It honours `-c <config>`.
+
 ## Behaviour
 
 - **Read-only by default.** Folders are opened with EXAMINE and bodies fetched with BODY.PEEK[]. Without `push_*` the server is never modified. A local flag edit is kept until the server's flags change, and a message deleted locally is downloaded again.
