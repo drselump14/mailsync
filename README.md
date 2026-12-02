@@ -79,7 +79,7 @@ mailsync stores everything in offlineimap's format. If you point it at offlineim
 
 Verified against offlineimap 8.0.3:
 - **Real data:** on a copy of a real Gmail account (INBOX plus a ~2k-message folder), mailsync downloaded nothing and pulled 2 flag changes. Afterwards, `offlineimap --dry-run` on the same data planned no actions.
-- **Regression test:** `TestOfflineimapInterop` runs a full two-way mailsync session (reads, flags, a delete, new server mail, nested and nametrans folders), then requires offlineimap's dry-run to plan nothing. Run it with:
+- **Regression test:** `TestOfflineimapInterop` runs a full two-way mailsync session (reads, flags, a delete, a mutt-style move, a local draft, new server mail, nested and nametrans folders), then requires offlineimap's dry-run to plan nothing. Run it with:
 
       OFFLINEIMAP=$(which offlineimap) go test -run Interop ./internal/syncer/
 
@@ -95,7 +95,14 @@ Verified against offlineimap 8.0.3:
   - Note: offlineimap would try to delete it from All Mail.
 - **UIDVALIDITY change:** the folder is skipped with an error, as offlineimap does. Nothing is deleted.
 - **Lost status DB:** files with a valid `U=`/`FMD5` are adopted, not downloaded again.
-- **Local-only messages** (no UID, or another folder's FMD5, e.g. moved in mutt or a locally saved draft) are **never uploaded**: they are left alone and counted (`local-only` in the summary). Note that offlineimap *does* upload them, so if you run offlineimap on the same data afterwards, it will.
+- **`push_new = true`:** local-only messages are uploaded with APPEND, as offlineimap does. These are files with no UID or with another folder's FMD5, e.g. a message moved in mutt or a draft saved locally.
+  - Flags go up with the message, and the Date header becomes INTERNALDATE (mtime if there is no Date).
+  - The file is then renamed to `U=<APPENDUID>,FMD5=<folder>` and its status row written straight away, so a crash can't upload it twice.
+  - Files marked `T` (deleted) are skipped.
+  - Guard: if more than 50 messages *and* more than half the folder look local-only, mailsync refuses, since that usually means a `sep`/`nametrans` mismatch.
+  - A move in mutt is therefore an upload to the new folder plus a `push_deletes` in the old one.
+  - **On Gmail this is just relabelling:** Gmail matches APPENDs by Message-ID, so uploading a message it already has adds the label and creates no duplicate. Verified on a real account: a mutt move between labels, and APPENDs to All Mail with identical and with different bytes, all left one copy.
+- Without `push_new`, local-only messages are left alone and counted (`local-only` in the summary).
 - **Filters:** `folders_include`/`folders_exclude` match the exact name (`[Gmail]/Trash` works literally) or a glob where `*` also crosses `/`.
 - **CONDSTORE (incremental):** on servers with CONDSTORE (Gmail, Dovecot, Fastmail), mailsync stores the SELECT-time HIGHESTMODSEQ, UIDNEXT and EXISTS per folder in `<state_dir>/mailsync-condstore/` (offlineimap ignores this directory).
   - If all three are unchanged, nothing is fetched.

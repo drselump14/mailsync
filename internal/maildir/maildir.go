@@ -124,6 +124,19 @@ func (d Dir) newName(uid uint32, flags string) string {
 	return strings.ReplaceAll(name, "/", "-")
 }
 
+// Adopt gives a local-only message (rel, from idx.Foreign) its server UID,
+// renaming it in place like offlineimap's change_message_uid.
+func (d Dir) Adopt(idx *Index, rel string, uid uint32, flags string) error {
+	sub, _, _ := strings.Cut(rel, "/")
+	newRel := sub + "/" + d.newName(uid, flags)
+	if err := os.Rename(filepath.Join(d.Path, rel), filepath.Join(d.Path, newRel)); err != nil {
+		return err
+	}
+	idx.UIDs[uid] = newRel
+	idx.Foreign = slices.DeleteFunc(idx.Foreign, func(r string) bool { return r == rel })
+	return nil
+}
+
 // Deliver writes data atomically via tmp/ and records it in idx.
 func (d Dir) Deliver(idx *Index, uid uint32, data []byte, flags string, mtime time.Time) error {
 	name := d.newName(uid, flags)

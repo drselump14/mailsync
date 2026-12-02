@@ -3,12 +3,15 @@
 package syncer
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
 	"net"
+	"net/mail"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -92,12 +95,13 @@ type FolderResult struct {
 	Unseen       []NewMsg // new messages downloaded without \Seen (capped)
 	unseenCount  int
 	Mode         string // how remote flags were read: Mode* constants
+	Uploaded     int    // local-only messages appended to the server (push_new)
 	LocalOnly    int    // local messages without UID (not uploaded)
 	Err          error
 }
 
 func (fr FolderResult) Changed() bool {
-	return fr.New+fr.Deleted+fr.FlagChange+fr.Pushed+fr.PushedDel > 0
+	return fr.New+fr.Deleted+fr.FlagChange+fr.Pushed+fr.PushedDel+fr.Uploaded > 0
 }
 
 // NewMsg describes a newly downloaded unread message (for notifications).
@@ -141,6 +145,7 @@ func (r Result) Summary() string {
 		t.FlagChange += fr.FlagChange
 		t.Pushed += fr.Pushed
 		t.PushedDel += fr.PushedDel
+		t.Uploaded += fr.Uploaded
 		t.KeptArchived += fr.KeptArchived
 		t.LocalOnly += fr.LocalOnly
 		if fr.Err != nil {
@@ -148,8 +153,8 @@ func (r Result) Summary() string {
 		}
 	}
 	s := fmt.Sprintf("%d folders, +%d new, -%d deleted, %d flag changes", len(r.Folders), t.New, t.Deleted, t.FlagChange)
-	if t.Pushed+t.PushedDel > 0 {
-		s += fmt.Sprintf(", pushed %d flags/%d deletes", t.Pushed, t.PushedDel)
+	if t.Pushed+t.PushedDel+t.Uploaded > 0 {
+		s += fmt.Sprintf(", pushed %d flags/%d deletes/%d uploads", t.Pushed, t.PushedDel, t.Uploaded)
 	}
 	if t.KeptArchived > 0 {
 		s += fmt.Sprintf(", %d deleted locally but kept archived", t.KeptArchived)
@@ -300,10 +305,10 @@ func (s *Syncer) Run(ctx context.Context, only []string) (Result, error) {
 		} else if fr.Changed() {
 			s.Log.Info("folder synced", "folder", mb.Mailbox, "local", f.Local, "mode", fr.Mode,
 				"new", fr.New, "deleted", fr.Deleted, "flags", fr.FlagChange,
-				"pushed", fr.Pushed, "pushed_deletes", fr.PushedDel)
+				"pushed", fr.Pushed, "pushed_deletes", fr.PushedDel, "uploaded", fr.Uploaded)
 		}
 		if fr.LocalOnly > 0 {
-			s.Log.Warn("local-only messages left alone (mailsync does not upload)",
+			s.Log.Warn("local-only messages not uploaded (set push_new = true)",
 				"folder", mb.Mailbox, "count", fr.LocalOnly)
 		}
 		res.Folders = append(res.Folders, fr)
@@ -392,6 +397,16 @@ func (s *Syncer) syncFolder(c *imapclient.Client, lay *layout.Layout, f layout.F
 		_ = layout.WriteValidity(lay.LocalValidityPath(f), 42) // offlineimap's maildir magic
 	}
 
+	// Upload local-only messages first (mutt moves, drafts), so the flag
+	// listing below already includes them under their new UIDs.
+	if s.Acct.PushNew && len(idx.Foreign) > 0 {
+		if err := s.upload(c, md, idx, f, sel, db, &fr); err != nil {
+			fr.Err = err
+			fr.LocalOnly = len(idx.Foreign)
+			return
+		}
+		sel.NumMessages += uint32(fr.Uploaded)
+	}
 	fr.LocalOnly = len(idx.Foreign)
 
 	msp := lay.ModSeqPath(f)
@@ -607,6 +622,81 @@ func (s *Syncer) syncFolder(c *imapclient.Client, lay *layout.Layout, f layout.F
 		}
 	}
 	return
+}
+
+// Mass-upload guard: refuse when more than this many messages AND more than
+// half the folder look local-only (e.g. an FMD5/nametrans mismatch would
+// otherwise re-upload the whole folder).
+const uploadGuardMin = 50
+
+func (s *Syncer) upload(c *imapclient.Client, md maildir.Dir, idx *maildir.Index, f layout.Folder,
+	sel *imap.SelectData, db *status.DB, fr *FolderResult) error {
+	n := len(idx.Foreign)
+	if n > uploadGuardMin && n*2 > n+len(idx.UIDs) {
+		return fmt.Errorf("refusing to upload %d of %d local messages: folder identity (FMD5) mismatch? check sep/nametrans settings",
+			n, n+len(idx.UIDs))
+	}
+	uidplus := c.Caps().Has(imap.CapUIDPlus) || c.Caps().Has(imap.CapIMAP4rev2)
+	todo := slices.Clone(idx.Foreign)
+	for i, rel := range todo {
+		s.progress("uploading", i, len(todo))
+		flags := maildir.FlagsOf(rel)
+		if strings.ContainsRune(flags, 'T') {
+			continue // marked deleted locally: don't resurrect it on the server
+		}
+		path := filepath.Join(md.Path, rel)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue // the MUA moved it meanwhile
+			}
+			return err
+		}
+		cmd := c.Append(f.Remote, int64(len(data)), &imap.AppendOptions{Flags: toIMAPFlags(flags), Time: messageDate(data, path)})
+		if _, err := cmd.Write(data); err != nil {
+			cmd.Close()
+			return fmt.Errorf("append %s: %w", rel, err)
+		}
+		if err := cmd.Close(); err != nil {
+			return fmt.Errorf("append %s: %w", rel, err)
+		}
+		ad, err := cmd.Wait()
+		if err != nil {
+			return fmt.Errorf("append %s: %w", rel, err)
+		}
+		if uidplus && ad != nil && ad.UID != 0 && ad.UIDValidity == sel.UIDValidity {
+			uid := uint32(ad.UID)
+			if err := md.Adopt(idx, rel, uid, flags); err != nil {
+				return err
+			}
+			// Status row right away: a crash now must not upload it twice.
+			if err := db.Apply(map[uint32]string{uid: flags}, nil); err != nil {
+				return err
+			}
+		} else {
+			// No APPENDUID: the server copy is downloaded next pass; drop the
+			// local one to avoid a duplicate.
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+			idx.Foreign = slices.DeleteFunc(idx.Foreign, func(r string) bool { return r == rel })
+		}
+		fr.Uploaded++
+	}
+	return nil
+}
+
+// messageDate: the Date header (like offlineimap), else the file mtime.
+func messageDate(data []byte, path string) time.Time {
+	if m, err := mail.ReadMessage(bytes.NewReader(data)); err == nil {
+		if t, err := m.Header.Date(); err == nil {
+			return t
+		}
+	}
+	if st, err := os.Stat(path); err == nil {
+		return st.ModTime()
+	}
+	return time.Time{}
 }
 
 // MergeFlags does a three-way merge: changes made on either side since the

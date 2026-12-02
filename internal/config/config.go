@@ -108,10 +108,11 @@ type Account struct {
 	// Two-way options (off by default: the server is never modified).
 	PushFlags   bool `toml:"push_flags"`   // local flag changes -> server
 	PushDeletes bool `toml:"push_deletes"` // locally deleted files -> \Deleted + UID EXPUNGE
+	PushNew     bool `toml:"push_new"`     // local-only messages (mutt moves, drafts) -> APPEND
 }
 
 // ReadOnly reports whether folders can be opened with EXAMINE.
-func (a *Account) ReadOnly() bool { return !a.PushFlags && !a.PushDeletes }
+func (a *Account) ReadOnly() bool { return !a.PushFlags && !a.PushDeletes && !a.PushNew }
 
 func DefaultPath() string {
 	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {

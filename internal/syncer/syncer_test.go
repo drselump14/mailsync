@@ -66,6 +66,7 @@ func total(r Result) FolderResult {
 		t.FlagChange += f.FlagChange
 		t.Pushed += f.Pushed
 		t.PushedDel += f.PushedDel
+		t.Uploaded += f.Uploaded
 		t.KeptArchived += f.KeptArchived
 		t.LocalOnly += f.LocalOnly
 	}
@@ -511,5 +512,87 @@ func TestSyncModeReported(t *testing.T) {
 	}
 	if strings.Join(modes, " ") != "Archive=empty INBOX=full" {
 		t.Fatalf("progress modes = %v", modes)
+	}
+}
+
+func TestUploadLocalOnly(t *testing.T) {
+	srv := testimap.Start(t, "Archive")
+	c := srv.Client()
+	testimap.Append(t, c, "INBOX", testimap.Msg("keep"))
+	testimap.Append(t, c, "INBOX", testimap.Msg("to-archive"), imap.FlagSeen)
+	s := newSyncer(t, srv.Addr)
+	s.Acct.PushFlags, s.Acct.PushDeletes, s.Acct.PushNew = true, true, true
+	s.mustRun(t)
+	root := s.Acct.Maildir
+	inbox, archive := filepath.Join(root, "INBOX"), filepath.Join(root, "Archive")
+
+	// mutt "move to Archive": the file keeps INBOX's U=/FMD5 in its name.
+	moved := fileFor(t, inbox, 2)
+	if err := os.Rename(filepath.Join(inbox, moved), filepath.Join(archive, moved)); err != nil {
+		t.Fatal(err)
+	}
+	// A draft written locally (no U=, in new/ without info suffix).
+	draft := []byte("From: me@example.com\r\nSubject: draft\r\nDate: Mon, 02 Jan 2006 15:04:05 +0000\r\n\r\nhi\r\n")
+	os.WriteFile(filepath.Join(archive, "new", "1700000000.draft.host"), draft, 0o600)
+	// A local-only message marked deleted: must not be uploaded.
+	os.WriteFile(filepath.Join(archive, "cur", "1700000001.x.host:2,ST"), testimap.Msg("trashed"), 0o600)
+
+	r := total(s.mustRun(t))
+	if r.Uploaded != 2 || r.PushedDel != 1 || r.LocalOnly != 1 {
+		t.Fatalf("result = %+v", r)
+	}
+	if sf := serverFlags(t, c, "INBOX"); len(sf) != 1 {
+		t.Fatalf("INBOX on server = %v", sf)
+	}
+	af := serverFlags(t, c, "Archive")
+	seen := 0
+	for _, f := range af {
+		if f == "S" {
+			seen++
+		}
+	}
+	if len(af) != 2 || seen != 1 {
+		t.Fatalf("Archive on server = %v", af)
+	}
+	got := files(t, archive)
+	ok := 0
+	for _, f := range got {
+		if strings.Contains(f, "FMD5="+md5hex("Archive")) && oimapName.MatchString(f) {
+			ok++
+		}
+	}
+	if ok != 2 || len(got) != 3 {
+		t.Fatalf("archive files = %v", got)
+	}
+	if r := total(s.mustRun(t)); r.Changed() {
+		t.Fatalf("not converged: %+v", r)
+	}
+	if n := len(serverFlags(t, c, "Archive")); n != 2 {
+		t.Fatalf("duplicates on server: %d", n)
+	}
+	c.Select("Archive", nil).Wait()
+	msgs, _ := c.Fetch(imap.UIDSetNum(1), &imap.FetchOptions{InternalDate: true}).Collect() // draft: new/ scanned first
+	if len(msgs) != 1 || msgs[0].InternalDate.Year() != 2006 {
+		t.Fatalf("internal date = %+v", msgs)
+	}
+}
+
+func TestUploadGuard(t *testing.T) {
+	srv := testimap.Start(t)
+	c := srv.Client()
+	testimap.Append(t, c, "INBOX", testimap.Msg("x"))
+	s := newSyncer(t, srv.Addr)
+	s.Acct.PushNew = true
+	s.mustRun(t)
+	inbox := filepath.Join(s.Acct.Maildir, "INBOX")
+	for i := 0; i < 60; i++ {
+		os.WriteFile(filepath.Join(inbox, "cur", "1700000000."+strconv.Itoa(i)+".h,U=9,FMD5=wrong:2,S"), testimap.Msg("m"), 0o600)
+	}
+	res, _ := s.Run(context.Background(), nil)
+	if res.Err() == nil || !strings.Contains(res.Err().Error(), "refusing to upload") {
+		t.Fatalf("expected guard, got %v", res.Err())
+	}
+	if n := len(serverFlags(t, c, "INBOX")); n != 1 {
+		t.Fatalf("server got uploads: %d", n)
 	}
 }
