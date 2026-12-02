@@ -57,7 +57,9 @@ account:
 		authorized <- struct{}{}
 		return nil // pretend the user approved (no token is stored, so login still fails)
 	}
-	defer func() { authorizeFunc = func(ctx context.Context, p *auth.Provider, out io.Writer) error { return p.Authorize(ctx, out) } }()
+	defer func() {
+		authorizeFunc = func(ctx context.Context, p *auth.Provider, out io.Writer) error { return p.Authorize(ctx, out) }
+	}()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error)
