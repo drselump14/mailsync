@@ -113,6 +113,8 @@ type NewMsg struct {
 	Preview               string    // first ~80 chars of the body
 	Date                  time.Time // server INTERNALDATE (arrival time)
 	OTP                   string    // one-time code found in the message, if any
+	Addr, To              string    // sender address; To + Cc
+	Path                  string    // maildir file as delivered (flags may change later)
 }
 
 // Details are kept for up to this many unread new messages per folder per
@@ -629,7 +631,8 @@ func (s *Syncer) syncFolder(c *imapclient.Client, lay *layout.Layout, f layout.F
 					in := msginfo.ParseAll(body)
 					fr.Unseen = append(fr.Unseen, NewMsg{Folder: f.Remote, From: in.From, Subject: in.Subject,
 						MessageID: in.MessageID, Preview: in.Preview, Date: buf.InternalDate,
-						OTP: findOTP(in.Subject, body, buf.InternalDate)})
+						OTP:  findOTP(in.Subject, body, buf.InternalDate),
+						Addr: in.Addr, To: in.To, Path: filepath.Join(md.Path, idx.UIDs[uid])})
 				}
 			}
 		}

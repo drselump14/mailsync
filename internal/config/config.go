@@ -8,6 +8,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,9 +39,11 @@ type Config struct {
 	General  General  `toml:"general" yaml:"general"`
 	Notmuch  Notmuch  `toml:"notmuch" yaml:"notmuch"`
 	Postsync Postsync `toml:"postsync" yaml:"postsync"`
-	Index    Index    `toml:"index" yaml:"index"`
-	Views    Views    `toml:"views" yaml:"views"`
-	API      API      `toml:"api" yaml:"api"`
+	// OnNewMail rules run for new unread mail before notifications.
+	OnNewMail []Rule `toml:"on_new_mail" yaml:"on_new_mail"`
+	Index     Index  `toml:"index" yaml:"index"`
+	Views     Views  `toml:"views" yaml:"views"`
+	API       API    `toml:"api" yaml:"api"`
 	// OAuth: oama-style settings (encryption + services) inline, instead of
 	// a separate ~/.config/oama/config.yaml. Token storage stays oama's.
 	OAuth    *oauth.Configuration `toml:"oauth" yaml:"oauth"`
@@ -92,36 +96,66 @@ type Postsync struct {
 	// old mail restored or moved into INBOX isn't "new". Default 24h; "0s" = no limit.
 	NotifyMaxAge *Duration `toml:"notify_max_age" yaml:"notify_max_age"`
 	Sound        string    `toml:"sound" yaml:"sound"` // default "default"; "" or "none" for silent
-	// OTP: act on one-time codes (verification / login codes) in new
-	// unread mail in NotifyFolders. Off by default.
-	OTP OTP `toml:"otp" yaml:"otp"`
-}
-
-// OTP actions for new mail that carries a one-time code. The code is never
-// logged.
-type OTP struct {
-	Enabled   bool  `toml:"enabled" yaml:"enabled"`
-	Clipboard *bool `toml:"clipboard" yaml:"clipboard"` // pbcopy the code (default true)
-	Notify    *bool `toml:"notify" yaml:"notify"`       // notification showing the code (default true)
-	// Command runs via sh -c with MAILSYNC_OTP, MAILSYNC_OTP_FROM,
-	// MAILSYNC_OTP_SUBJECT and MAILSYNC_ACCOUNT set.
-	Command string `toml:"command" yaml:"command"`
-	// Ignore codes in mail that arrived longer ago than this (default 10m).
-	MaxAge *Duration `toml:"max_age" yaml:"max_age"`
-}
-
-func (o OTP) ClipboardOn() bool { return o.Clipboard == nil || *o.Clipboard }
-func (o OTP) NotifyOn() bool    { return o.Notify == nil || *o.Notify }
-
-// MaxAgeOr returns max_age, default 10 minutes.
-func (o OTP) MaxAgeOr() time.Duration {
-	if o.MaxAge == nil {
-		return 10 * time.Minute
-	}
-	return o.MaxAge.Duration
 }
 
 func (p Postsync) NotifyEnabled() bool { return (p.Notify == nil || *p.Notify) && p.Notifier != "none" }
+
+// Rule acts on new unread mail (in postsync.notify_folders) that matches.
+// Rules run in order; the first match wins unless it sets continue.
+type Rule struct {
+	Name  string    `toml:"name" yaml:"name"`
+	Match RuleMatch `toml:"match" yaml:"match"`
+	// Run: plugin command (sh -c). The message is passed as JSON on stdin;
+	// MAILSYNC_RULE and MAILSYNC_ACCOUNT are set. A leading "mailsync "
+	// runs this binary.
+	Run     string   `toml:"run" yaml:"run"`
+	Notify  *bool    `toml:"notify" yaml:"notify"`   // false: no new-mail notification for it
+	Sound   string   `toml:"sound" yaml:"sound"`     // notification sound for it
+	Actions []string `toml:"actions" yaml:"actions"` // read, flag, archive
+	// Continue: also apply later matching rules.
+	Continue bool `toml:"continue" yaml:"continue"`
+}
+
+// RuleMatch: every field set must match. Strings are regular expressions
+// (Go syntax, case-insensitive unless the pattern says otherwise with (?-i)).
+type RuleMatch struct {
+	Account string `toml:"account" yaml:"account"`
+	Folder  string `toml:"folder" yaml:"folder"`   // server folder name, e.g. INBOX
+	From    string `toml:"from" yaml:"from"`       // sender address or "Name <addr>"
+	To      string `toml:"to" yaml:"to"`           // To + Cc
+	Subject string `toml:"subject" yaml:"subject"` //
+	Body    string `toml:"body" yaml:"body"`       // decoded text body
+	OTP     *bool  `toml:"otp" yaml:"otp"`         // a one-time code was found (or not)
+	// MaxAge: only mail that arrived (server time) at most this long ago.
+	MaxAge *Duration `toml:"max_age" yaml:"max_age"`
+}
+
+var ruleActions = []string{"read", "flag", "archive"}
+
+func (c *Config) checkRules() error {
+	for i, r := range c.OnNewMail {
+		name := r.Name
+		if name == "" {
+			name = fmt.Sprintf("#%d", i+1)
+			c.OnNewMail[i].Name = name
+		}
+		m := r.Match
+		for _, p := range []string{m.Account, m.Folder, m.From, m.To, m.Subject, m.Body} {
+			if p == "" {
+				continue
+			}
+			if _, err := regexp.Compile("(?i)" + p); err != nil {
+				return fmt.Errorf("on_new_mail rule %s: %w", name, err)
+			}
+		}
+		for _, a := range r.Actions {
+			if !slices.Contains(ruleActions, a) {
+				return fmt.Errorf("on_new_mail rule %s: unknown action %q (want %s)", name, a, strings.Join(ruleActions, ", "))
+			}
+		}
+	}
+	return nil
+}
 
 // Notmuch runs `notmuch new` after syncs that changed mail.
 type Notmuch struct {
@@ -239,6 +273,9 @@ func Load(p string) (*Config, error) {
 	}
 	c.Path = p
 	if err := c.normalize(); err != nil {
+		return nil, err
+	}
+	if err := c.checkRules(); err != nil {
 		return nil, err
 	}
 	return &c, nil

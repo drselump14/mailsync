@@ -40,6 +40,8 @@ func decode(s string) string {
 
 type Info struct {
 	From, Subject, MessageID, Preview string
+	Addr                              string // sender address
+	To                                string // To + Cc, decoded
 }
 
 const previewLen = 80
@@ -61,7 +63,9 @@ func ParseAll(data []byte) Info {
 	in.MessageID = strings.TrimSpace(m.Header.Get("Message-Id"))
 	raw := m.Header.Get("From")
 	p := mail.AddressParser{WordDecoder: dec}
+	in.To = decode(strings.Trim(m.Header.Get("To")+", "+m.Header.Get("Cc"), ", "))
 	if a, err := p.Parse(raw); err == nil {
+		in.Addr = a.Address
 		in.From = a.Name
 		if in.From == "" {
 			in.From = a.Address

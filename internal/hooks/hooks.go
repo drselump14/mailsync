@@ -1,8 +1,9 @@
 // Package hooks runs the post-sync pipeline after syncs that changed mail:
 //
-//  1. notmuch: `notmuch new`, then `notmuch tag --batch` ([notmuch])
-//  2. postsync commands ([postsync] commands)
-//  3. new-mail notification via terminal-notifier ([postsync] notify)
+//  1. on_new_mail rules: plugins and actions for matching new mail
+//  2. notmuch: `notmuch new`, then `notmuch tag --batch` ([notmuch])
+//  3. postsync commands ([postsync] commands)
+//  4. new-mail notification via terminal-notifier ([postsync] notify)
 //
 // notmuch allows one writer at a time, so runs are serialized and, in the
 // daemon, debounced across accounts.
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/drselump14/mailsync/internal/config"
+	"github.com/drselump14/mailsync/internal/rules"
 	"github.com/drselump14/mailsync/internal/syncer"
 )
 
@@ -41,6 +43,8 @@ type Runner struct {
 	log      *slog.Logger
 	mu       sync.Mutex // one notmuch writer at a time
 	trig     chan Change
+	cfg      *config.Config // for rule actions (SetRules)
+	rules    []*rules.Rule
 }
 
 // New builds the pipeline. stateDir holds the notified-message memory
@@ -78,7 +82,7 @@ func (r *Runner) fresh(c Change, seen *seenStore) (msgs []syncer.NewMsg, n int) 
 }
 
 func (r *Runner) Enabled() bool {
-	return r != nil && (r.nm.Enabled || len(r.ps.Commands) > 0 || r.ps.NotifyEnabled() || r.ps.OTP.Enabled)
+	return r != nil && (r.nm.Enabled || len(r.ps.Commands) > 0 || r.ps.NotifyEnabled() || len(r.rules) > 0)
 }
 
 func (r *Runner) NotmuchEnabled() bool { return r != nil && r.nm.Enabled }
@@ -165,6 +169,20 @@ func (r *Runner) Run(ctx context.Context, changes []Change) error {
 
 	var errs []string
 	start := time.Now()
+	var seen *seenStore
+	if r.seenPath != "" && (r.ps.NotifyEnabled() || len(r.rules) > 0) {
+		seen = loadSeen(r.seenPath)
+	}
+	sounds := map[string]string{}
+	if len(r.rules) > 0 {
+		for _, a := range names {
+			ss, es := r.applyRules(ctx, byAcct[a], seen)
+			errs = append(errs, es...)
+			for k, v := range ss {
+				sounds[k] = v
+			}
+		}
+	}
 	if r.nm.Enabled {
 		if out, err := r.exec(ctx, env, r.nm.Cmd, "new", "--quiet"); err != nil {
 			errs = append(errs, fmt.Sprintf("notmuch new: %v: %s", err, out))
@@ -179,15 +197,6 @@ func (r *Runner) Run(ctx context.Context, changes []Change) error {
 			errs = append(errs, fmt.Sprintf("%q: %v: %s", cmd, err, out))
 		}
 	}
-	var seen *seenStore
-	if r.seenPath != "" && (r.ps.NotifyEnabled() || r.ps.OTP.Enabled) {
-		seen = loadSeen(r.seenPath)
-	}
-	if r.ps.OTP.Enabled {
-		for _, a := range names {
-			errs = append(errs, r.otpActions(ctx, byAcct[a], seen)...)
-		}
-	}
 	if r.ps.NotifyEnabled() {
 		for _, a := range names {
 			c := byAcct[a]
@@ -198,7 +207,14 @@ func (r *Runner) Run(ctx context.Context, changes []Change) error {
 			if n == 0 {
 				continue
 			}
-			if err := r.Note(ctx, newMailNote(Change{Account: a, Unseen: n, Msgs: msgs})); err != nil {
+			note := newMailNote(Change{Account: a, Unseen: n, Msgs: msgs})
+			for _, m := range msgs { // a rule's sound for (one of) these
+				if snd := sounds[msgKey(a, m)]; snd != "" {
+					note.Sound = snd
+					break
+				}
+			}
+			if err := r.Note(ctx, note); err != nil {
 				errs = append(errs, "notify: "+err.Error())
 			}
 		}
@@ -242,7 +258,8 @@ func (r *Runner) NotmuchNow(ctx context.Context) error {
 // Note is a desktop notification.
 type Note struct {
 	Title, Subtitle, Message, Group string
-	Click                           bool // attach notify_click
+	Click                           bool   // attach notify_click
+	Sound                           string // overrides [postsync] sound
 }
 
 const maxLines = 3
@@ -302,7 +319,7 @@ func (r *Runner) Note(ctx context.Context, n Note) error {
 		if n.Subtitle != "" {
 			script += fmt.Sprintf(" subtitle %q", n.Subtitle)
 		}
-		if s := r.ps.Sound; s != "" && s != "none" {
+		if s := soundOf(r.ps.Sound, n); s != "" && s != "none" {
 			script += fmt.Sprintf(" sound name %q", map[bool]string{true: "Glass", false: s}[s == "default"])
 		}
 		out, err := r.exec(ctx, os.Environ(), "osascript", "-e", script)
@@ -318,7 +335,7 @@ func (r *Runner) Note(ctx context.Context, n Note) error {
 	if n.Group != "" {
 		args = append(args, "-group", n.Group)
 	}
-	if s := r.ps.Sound; s != "" && s != "none" {
+	if s := soundOf(r.ps.Sound, n); s != "" && s != "none" {
 		args = append(args, "-sound", s)
 	}
 	if n.Click && r.ps.NotifyClick != "" {
@@ -329,6 +346,13 @@ func (r *Runner) Note(ctx context.Context, n Note) error {
 		return fmt.Errorf("%s: %v: %s", filepath.Base(bin), err, out)
 	}
 	return nil
+}
+
+func soundOf(def string, n Note) string {
+	if n.Sound != "" {
+		return n.Sound
+	}
+	return def
 }
 
 // terminal-notifier treats values starting with '-' or '[' specially.

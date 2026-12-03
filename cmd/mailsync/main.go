@@ -55,6 +55,9 @@ Commands:
   ctl reload                    re-read config file
   archive [--id <msgid>]        archive message(s) piped from the mail client
                                 (Gmail: drop INBOX label; else move to archive_folder)
+  rules test [FILE...]          show which on_new_mail rules match (stdin: piped message)
+  plugin otp [--no-clipboard] [--no-notify]
+                                built-in plugin: copy + notify a one-time code
   auth <account>                authorize the account's OAuth2 (opens browser)
   oauth <cmd> ...               built-in oama: access|renew|show|authorize|printenv|template
   token <account>               check that a token can be obtained (not printed)
@@ -148,6 +151,10 @@ func main() {
 		err = configCmd(*cfgPath, args[1:])
 	case "plan":
 		err = planCmd(ctx, *cfgPath, args[1:])
+	case "rules":
+		err = rulesCmd(*cfgPath, args[1:])
+	case "plugin":
+		err = pluginCmd(ctx, *cfgPath, log, args[1:])
 	case "archive":
 		err = archiveCmd(ctx, *cfgPath, log, *verbose, args[1:])
 	case "oauth":
@@ -198,6 +205,9 @@ func oneShot(ctx context.Context, cfgPath string, log *slog.Logger, targets []st
 	var failed bool
 	var changes []hooks.Change
 	nm := hooks.New(cfg.Notmuch, cfg.Postsync, cfg.General.StateDir, log.With("hook", "postsync"))
+	if err := nm.SetRules(cfg); err != nil {
+		return err
+	}
 	for _, name := range order {
 		a, _ := cfg.Account(name)
 		s := &syncer.Syncer{Gen: cfg.General, Acct: *a, Log: log.With("account", name)}

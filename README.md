@@ -350,7 +350,7 @@ Completes every subcommand and flag, plus values taken from your config: account
 
 ## Post-sync pipeline: notmuch, hooks, notifications
 
-After any sync that changed mail, one pipeline runs: **notmuch** → **postsync commands** → **new-mail notification**.
+After any sync that changed mail, one pipeline runs: **on_new_mail rules** → **notmuch** → **postsync commands** → **new-mail notification**.
 - **Serialized:** only one pipeline runs at a time.
 - **Debounced in the daemon:** changes within `[notmuch] debounce`, default 2s, are batched into one run.
 - **One-shot:** `mailsync sync` runs the pipeline once at the end.
@@ -382,23 +382,45 @@ Commands:
     mailsync postsync test-notify   # send a test notification
     mailsync postsync               # run the pipeline now
 
-### One-time codes (OTP)
+### Rules for new mail (`on_new_mail`)
 
-New unread mail carrying a verification / login code ("認証コード: 482913", "G-482913 is your Google verification code", "Your sign-in code: 482 913", ...) can trigger actions. Off by default:
+Rules act on new unread mail in `notify_folders` before notmuch runs and notifications are shown. They run in order; the first matching rule wins unless it sets `continue: true`. Each message is handled once (remembered by Message-ID like notifications).
 
 ```yaml
-postsync:
-  otp:
-    enabled: true
-    clipboard: true    # default; pbcopy the code
-    notify: true       # default; notification "Code 482913 · account" (replaces the new-mail one)
-    command: ""        # optional sh -c; MAILSYNC_OTP, MAILSYNC_OTP_FROM, MAILSYNC_OTP_SUBJECT, MAILSYNC_ACCOUNT set
-    max_age: 10m       # default; ignore codes in mail that arrived longer ago
+on_new_mail:
+  - name: otp                      # one-time codes: copy + notify with the code
+    match: { otp: true, max_age: 10m }
+    run: mailsync plugin otp       # instead of the plain new-mail notification
+    notify: false
+  - name: newsletters
+    match: { from: '@producthunt\.com$' }
+    notify: false
+    actions: [read, archive]
+  - name: boss
+    match: { from: 'boss@example\.com', subject: urgent }
+    sound: Sosumi
 ```
 
-- **Detection is local** and keyword based (English, Japanese, a few other languages): a 4–8 digit code (or a mixed code like `K7Q2ZP`) near "verification code", "one-time password", "認証コード", "ワンタイムパスワード", "OTP", ... Years, amounts, dates, times, postal codes, order and phone numbers are skipped, as are meeting passcodes (Zoom, Teams) and booking confirmation codes.
-- **Only `notify_folders`** (default INBOX), unread mail, once per Message-ID.
-- **The code is never logged**, and the command's output is not kept in error messages.
+- **`match`** — every field given must match. Regular expressions, case-insensitive: `account`, `folder` (server name, e.g. `INBOX`), `from` (the address or `Name <addr>`), `to` (To + Cc), `subject`, `body` (decoded text). Also `otp: true|false` (a one-time code was found) and `max_age` (arrival time).
+- **`notify: false`** — no new-mail notification for it. **`sound`** — a different notification sound.
+- **`actions`** — `read` (set \Seen), `flag`, `archive` (like `mailsync archive`). The change is synced to the server right away when the daemon runs (needs `push_flags` / `push_deletes` as usual).
+- **`run`** — a plugin: any command (`sh -c`). The message comes as JSON on stdin; `MAILSYNC_RULE`, `MAILSYNC_ACCOUNT` and `MAILSYNC_CONFIG` are set. Output is discarded (it may hold codes), a non-zero exit is logged. A leading `mailsync ` runs this same binary, so it works under launchd's PATH.
+
+```json
+{"account":"work","folder":"INBOX","path":"/…/INBOX/new/1733…,U=123,FMD5=…:2,",
+ "message_id":"<…>","from":"Example","from_addr":"no-reply@example.com","to":"you@example.com",
+ "subject":"Your code","date":"2026-12-03T10:15:00+09:00","preview":"…","otp":"482913","rule":"otp"}
+```
+
+`path` is the file as delivered; the client may have renamed it since (flags in the name), so look in `cur/` and `new/` for the same name before `:2,`.
+
+**Built-in plugin `mailsync plugin otp`** copies the code (`pbcopy`) and shows "Code 482913 · account" with sender and subject (`--no-clipboard`, `--no-notify`). One-time codes are detected locally, keyword based (English, Japanese, a few other languages): a 4–8 digit code (or a mixed code like `K7Q2ZP`) near "verification code", "one-time password", "認証コード", "ワンタイムパスワード", "OTP", ... Years, amounts, dates, times, postal codes, order and phone numbers, meeting passcodes (Zoom, Teams) and booking confirmation codes are skipped. Codes are never logged.
+
+**Try rules** without acting:
+
+    mailsync rules test ~/.mail/work/INBOX/cur/1733…   # or pipe a message: mutt <pipe-message>
+
+It prints the matching rules, notification, actions and plugins (the code itself is not printed; `max_age` is ignored).
 
 ### notmuch
 

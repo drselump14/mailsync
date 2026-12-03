@@ -116,6 +116,8 @@ _mailsync() {
     'index:maintain the search index'
     'show:print a message readably'
     'archive:archive message(s) piped from the mail client'
+    'rules:test on_new_mail rules against a message'
+    'plugin:built-in on_new_mail plugins (otp)'
     'auth:authorize an account (opens the browser)'
     'token:check a token can be obtained'
     'oauth:built-in oama (access, renew, show, authorize, ...)'
@@ -144,6 +146,8 @@ _mailsync() {
         folders|plan)       _arguments '1:account:__mailsync_accounts' && ret=0 ;;
         verify-condstore)   _arguments '1:account/folder:__mailsync_folders' && ret=0 ;;
         archive)            _arguments '*--id[Message-ID to archive]:message id:' && ret=0 ;;
+        rules)              _arguments '1:subcommand:((test\:"show which rules match a message"))' '*:message file:_files' && ret=0 ;;
+        plugin)             _arguments '1:plugin:((otp\:"copy and notify a one-time code"))' '--no-clipboard[do not copy]' '--no-notify[no notification]' && ret=0 ;;
         completion)         _arguments '1:shell:(zsh)' && ret=0 ;;
         index)              _arguments '1:subcommand:((update\:"index new/changed mail" status\:"size and message count" rebuild\:"rebuild from scratch" model\:"download the local semantic search model"))' && ret=0 ;;
         search)
