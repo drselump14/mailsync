@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"runtime"
@@ -16,6 +17,7 @@ import (
 // stored int8-quantized (4-byte float32 scale + dim bytes) in vecs.
 const vecSchema = `
 CREATE TABLE IF NOT EXISTS vecs (id INTEGER PRIMARY KEY, v BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TRIGGER IF NOT EXISTS docs_ad_vec AFTER DELETE ON docs BEGIN
   DELETE FROM vecs WHERE id = old.id;
 END;
@@ -26,12 +28,69 @@ type Embedder interface {
 	Embed(text string) []float32
 }
 
+// Versioned embedders name their vector space (model, vocab). Vectors from
+// different versions don't compare, so EmbedPending starts over on a change.
+type Versioned interface {
+	Version() string
+}
+
+// BatchEmbedder embeds many texts per call (the embedd service).
+type BatchEmbedder interface {
+	EmbedBatch(texts []string) ([][]float32, error)
+}
+
+const metaVecVersion = "vec_version"
+
+// VecVersion is the embedder version the stored vectors came from ("" =
+// unknown: made before versions were recorded, by the local model).
+func (x *Index) VecVersion() string {
+	var v string
+	x.db.QueryRow(`SELECT v FROM meta WHERE k = ?`, metaVecVersion).Scan(&v)
+	return v
+}
+
+// syncVecVersion drops all vectors when e's version differs from theirs.
+// Unversioned vectors were made by the local model, so a local embedder just
+// claims them. It returns how many vectors were dropped.
+func (x *Index) syncVecVersion(ctx context.Context, e Embedder) (int64, error) {
+	ve, ok := e.(Versioned)
+	if !ok {
+		return 0, nil
+	}
+	cur := ve.Version()
+	if cur == "" {
+		return 0, fmt.Errorf("embedder has no version")
+	}
+	old := x.VecVersion()
+	if old == cur {
+		return 0, nil
+	}
+	// make sure the new embedder works before dropping the old vectors
+	if be, ok := e.(BatchEmbedder); ok {
+		if _, err := be.EmbedBatch([]string{"probe"}); err != nil {
+			return 0, err
+		}
+	}
+	var dropped int64
+	if old != "" || !strings.HasPrefix(cur, "local:") {
+		res, err := x.db.ExecContext(ctx, `DELETE FROM vecs`)
+		if err != nil {
+			return 0, err
+		}
+		dropped, _ = res.RowsAffected()
+	}
+	_, err := x.db.ExecContext(ctx, `INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)`, metaVecVersion, cur)
+	return dropped, err
+}
+
 // embedText is what a message's vector is computed from.
 func embedText(subject, body string) string {
 	return subject + "\n" + body
 }
 
 const embedBodyChars = 2000
+
+const embedBatch = 250 // texts per BatchEmbedder call
 
 func quantize(v []float32) []byte {
 	var m float32
@@ -64,8 +123,12 @@ func dot(q []float32, b []byte) float32 {
 	return acc * s
 }
 
-// EmbedPending computes vectors for messages that have none yet.
+// EmbedPending computes vectors for messages that have none yet. If the
+// embedder's version changed, every message is re-embedded.
 func (x *Index) EmbedPending(ctx context.Context, e Embedder, progress func(done, total int)) (int, error) {
+	if _, err := x.syncVecVersion(ctx, e); err != nil {
+		return 0, err
+	}
 	var total int
 	if err := x.db.QueryRowContext(ctx, `SELECT count(*) FROM docs d LEFT JOIN vecs v ON v.id = d.id WHERE v.id IS NULL`).Scan(&total); err != nil {
 		return 0, err
@@ -99,16 +162,41 @@ func (x *Index) EmbedPending(ctx context.Context, e Embedder, progress func(done
 			break
 		}
 		var wg sync.WaitGroup
+		errs := make([]error, workers)
+		be, batch := e.(BatchEmbedder)
 		for w := range workers {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				for i := w; i < len(jobs); i += workers {
-					jobs[i].v = quantize(e.Embed(jobs[i].text))
+				if !batch {
+					for i := w; i < len(jobs); i += workers {
+						jobs[i].v = quantize(e.Embed(jobs[i].text))
+					}
+					return
+				}
+				// contiguous share of jobs, sent in batches
+				lo, hi := w*len(jobs)/workers, (w+1)*len(jobs)/workers
+				for s := lo; s < hi; s += embedBatch {
+					end := min(s+embedBatch, hi)
+					texts := make([]string, 0, end-s)
+					for _, j := range jobs[s:end] {
+						texts = append(texts, j.text)
+					}
+					vs, err := be.EmbedBatch(texts)
+					if err != nil {
+						errs[w] = err
+						return
+					}
+					for k, v := range vs {
+						jobs[s+k].v = quantize(v)
+					}
 				}
 			}()
 		}
 		wg.Wait()
+		if err := errors.Join(errs...); err != nil {
+			return done, fmt.Errorf("embed: %w", err)
+		}
 		tx, err := x.db.BeginTx(ctx, nil)
 		if err != nil {
 			return done, err

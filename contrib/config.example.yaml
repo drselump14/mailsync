@@ -38,6 +38,9 @@ views:                               # ~/Mail/@Inbox @Unread @Flagged @Sent (har
 index:                               # full-text search index (mailsync search)
   # enabled: true
   # path: ~/.local/state/mailsync/index.db
+  # semantic: true
+  # model: ~/.local/state/mailsync/models/potion-multilingual-128M
+  # embedd: ~/.local/state/embedd/embedd.sock   # embed via the embedd service (your vocab.yaml)
 
 api:                                 # HTTP API (Home Assistant, clocks); token: `mailsync api token --generate`
   # listen: 127.0.0.1:8767

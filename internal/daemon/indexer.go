@@ -2,10 +2,11 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/drselump14/mailsync/internal/config"
-	"github.com/drselump14/mailsync/internal/embed"
+	"github.com/drselump14/mailsync/internal/embedclient"
 	"github.com/drselump14/mailsync/internal/index"
 )
 
@@ -17,26 +18,42 @@ type indexer struct {
 	cfg   *config.Config
 	d     *Daemon
 	trig  chan string
-	model *embed.Model // loaded on first use (semantic search)
+	model embedclient.Embedder // opened on first use (semantic search)
+	down  bool                 // embedd was unavailable last time (log once)
 }
 
-// embed computes vectors for new mail when semantic search is set up.
+// embed computes vectors for new mail when semantic search is set up. With
+// index.embedd set it waits for embedd rather than embed locally.
 func (ix *indexer) embed(ctx context.Context, x *index.Index) {
-	if !ix.cfg.Index.SemanticOn() || !embed.Installed(ix.cfg.Index.Model) {
-		return
-	}
 	if ix.model == nil {
-		m, err := embed.Load(ix.cfg.Index.Model)
+		m, err := embedclient.ForIndexing(ix.cfg)
+		if errors.Is(err, embedclient.ErrUnavailable) {
+			if !ix.down {
+				ix.d.log.Warn("semantic search: waiting for embedd; vectors not updated", "err", err)
+				ix.down = true
+			}
+			return
+		}
 		if err != nil {
 			ix.d.log.Warn("semantic search: load model", "err", err)
 			return
 		}
-		ix.model = m
+		if m == nil {
+			return // off, or no model installed
+		}
+		ix.model, ix.down = m, false
+	}
+	if v := x.VecVersion(); v != "" && v != ix.model.Version() && ix.model.Version() != "" {
+		ix.d.log.Info("semantic search: embedder changed, re-embedding all mail", "from", v, "to", ix.model.Version())
 	}
 	t0 := time.Now()
 	n, err := x.EmbedPending(ctx, ix.model, nil)
 	if err != nil && ctx.Err() == nil {
 		ix.d.log.Warn("semantic search: embedding failed", "err", err)
+		if ix.cfg.Index.Embedd != "" { // embedd went away: reconnect next pass
+			ix.model.Close()
+			ix.model = nil
+		}
 	}
 	if n > 0 {
 		ix.d.log.Info("semantic search: embedded", "messages", n, "took", time.Since(t0).Round(time.Millisecond))

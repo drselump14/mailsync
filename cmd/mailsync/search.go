@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/daemon"
 	"github.com/drselump14/mailsync/internal/embed"
+	"github.com/drselump14/mailsync/internal/embedclient"
 	"github.com/drselump14/mailsync/internal/index"
 	"github.com/drselump14/mailsync/internal/secret"
 	"github.com/drselump14/mailsync/internal/views"
@@ -32,22 +34,26 @@ func indexSources(cfg *config.Config) []index.Source {
 	return out
 }
 
-// loadEmbedder returns the local embedding model, or nil when semantic
-// search is off or the model isn't installed.
-func loadEmbedder(cfg *config.Config) (*embed.Model, error) {
-	if !cfg.Index.SemanticOn() || !embed.Installed(cfg.Index.Model) {
-		return nil, nil
-	}
-	return embed.Load(cfg.Index.Model)
+// loadEmbedder returns the embedder for search queries (embedd, else the
+// local model), or nil when semantic search is off or unavailable.
+func loadEmbedder(cfg *config.Config) (embedclient.Embedder, error) {
+	return embedclient.ForQuery(cfg)
 }
 
 // embedPending computes missing vectors, with terminal progress.
 func embedPending(ctx context.Context, cfg *config.Config, x *index.Index) error {
-	m, err := loadEmbedder(cfg)
+	m, err := embedclient.ForIndexing(cfg)
+	if errors.Is(err, embedclient.ErrUnavailable) {
+		fmt.Fprintln(os.Stderr, "semantic:", err, "- vectors not updated")
+		return nil
+	}
 	if err != nil || m == nil {
 		return err
 	}
 	defer m.Close()
+	if v := x.VecVersion(); v != "" && v != m.Version() {
+		fmt.Fprintf(os.Stderr, "semantic: embedder changed (%s -> %s), re-embedding all mail\n", v, m.Version())
+	}
 	last := time.Now()
 	n, err := x.EmbedPending(ctx, m, func(done, total int) {
 		if time.Since(last) > time.Second || done == total {
@@ -125,11 +131,26 @@ func indexCmd(ctx context.Context, cfgPath string, args []string) error {
 		switch {
 		case !cfg.Index.SemanticOn():
 			fmt.Println("semantic search: off (index.semantic: false)")
-		case !embed.Installed(cfg.Index.Model):
+		case cfg.Index.Embedd == "" && !embed.Installed(cfg.Index.Model):
 			fmt.Println("semantic search: model not installed (mailsync index model)")
 		default:
 			nv, _ := x.VecCount()
 			fmt.Printf("semantic search: on, %d/%d messages embedded\n", nv, n)
+			stored := x.VecVersion()
+			if cfg.Index.Embedd != "" {
+				cur := "not running"
+				if c, err := embedclient.Dial(cfg.Index.Embedd); err == nil {
+					cur = c.Version()
+					c.Close()
+				}
+				fmt.Printf("  embedd %s: %s\n", cfg.Index.Embedd, cur)
+				if cur != "not running" && stored != "" && stored != cur {
+					fmt.Println("  vectors are from another version; the next index pass re-embeds them")
+				}
+			}
+			if stored != "" {
+				fmt.Printf("  vectors: %s\n", stored)
+			}
 		}
 		var size int64
 		for _, suf := range []string{"", "-wal"} {

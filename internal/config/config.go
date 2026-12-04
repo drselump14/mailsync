@@ -90,6 +90,10 @@ type Index struct {
 	// Default on when the model is installed (mailsync index model).
 	Semantic *bool  `toml:"semantic" yaml:"semantic"`
 	Model    string `toml:"model" yaml:"model"` // model dir; default ~/.local/state/mailsync/models/potion-multilingual-128M
+	// Embedd: socket of the embedd service (shared model + your vocab file),
+	// e.g. ~/.local/state/embedd/embedd.sock. When set, stored vectors come
+	// only from embedd; empty = embed in-process with Model.
+	Embedd string `toml:"embedd" yaml:"embedd"`
 }
 
 func (i Index) On() bool { return i.Enabled == nil || *i.Enabled }
@@ -364,6 +368,7 @@ func (c *Config) normalize() error {
 		c.Index.Model = "~/.local/state/mailsync/models/potion-multilingual-128M"
 	}
 	c.Index.Model = expand(c.Index.Model)
+	c.Index.Embedd = expand(c.Index.Embedd)
 	ps := &c.Postsync
 	if ps.Notifier == "" {
 		ps.Notifier = "terminal-notifier"

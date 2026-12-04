@@ -2,6 +2,7 @@ package index
 
 import (
 	"context"
+	"errors"
 	"math"
 	"path/filepath"
 	"strings"
@@ -76,6 +77,33 @@ func TestHybridSearch(t *testing.T) {
 	if n, _ := x.EmbedPending(ctx, conceptEmbedder{}, nil); n != 0 {
 		t.Fatalf("second pass embedded %d", n)
 	}
+
+	// unversioned vectors (made before versions were recorded) are kept by
+	// a local embedder, which records its version
+	if n, _ := x.EmbedPending(ctx, versioned{ver: "local:m"}, nil); n != 0 || x.VecVersion() != "local:m" {
+		t.Fatalf("local claims old vectors: embedded %d, version %q", n, x.VecVersion())
+	}
+	// another version (embedd + vocab) re-embeds everything, in batches
+	b := &versioned{ver: "m@1+v1"}
+	if n, err := x.EmbedPending(ctx, b, nil); err != nil || n != 4 || b.batches == 0 || x.VecVersion() != "m@1+v1" {
+		t.Fatalf("new version: embedded %d (%d batches), version %q, %v", n, b.batches, x.VecVersion(), err)
+	}
+	if n, _ := x.EmbedPending(ctx, b, nil); n != 0 {
+		t.Fatalf("same version re-embedded %d", n)
+	}
+	// embedd down (no version) or failing: error, vectors kept
+	if _, err := x.EmbedPending(ctx, versioned{}, nil); err == nil {
+		t.Fatal("empty version should fail")
+	}
+	if n, _ := x.VecCount(); n != 4 {
+		t.Fatalf("vectors lost: %d", n)
+	}
+	if _, err := x.EmbedPending(ctx, &versioned{ver: "m@2", fail: true}, nil); err == nil {
+		t.Fatal("batch error should surface")
+	}
+	if n, _ := x.VecCount(); n != 4 || x.VecVersion() != "m@1+v1" {
+		t.Fatalf("failed switch dropped vectors: %d left, version %q", n, x.VecVersion())
+	}
 	search := func(q string) []string {
 		t.Helper()
 		rs, err := x.Search(ctx, q, 10)
@@ -123,4 +151,26 @@ func TestHybridSearch(t *testing.T) {
 	if n, _ := x.VecCount(); n != 3 {
 		t.Fatalf("vecs after delete: %d", n)
 	}
+}
+
+// versioned wraps conceptEmbedder with a Version and batch embedding.
+type versioned struct {
+	conceptEmbedder
+	ver     string
+	fail    bool
+	batches int
+}
+
+func (v versioned) Version() string { return v.ver }
+
+func (v *versioned) EmbedBatch(ts []string) ([][]float32, error) {
+	if v.fail {
+		return nil, errors.New("embedd went away")
+	}
+	v.batches++
+	out := make([][]float32, len(ts))
+	for i, t := range ts {
+		out[i] = v.Embed(t)
+	}
+	return out, nil
 }

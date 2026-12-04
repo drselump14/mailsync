@@ -187,6 +187,20 @@ When the model is installed, `mailsync search` (and the neomutt `\` macro) uses 
 
 Use `--mode keyword` for exact matching only. To turn semantic search off, set `index.semantic: false`. The model location is set with `index.model`.
 
+#### Your own vocabulary (embedd)
+
+The model doesn't know your own words (project names, `azan`, `請求書` used in a house-specific way). The [embedd](https://github.com/drselump14/embedd) service adds them: it runs the same model and expands terms from a vocab file (`azan: [prayer times, adhan]`) before embedding. Point mailsync at it:
+
+```yaml
+index:
+  embedd: ~/.local/state/embedd/embedd.sock
+```
+
+- **Stored vectors come only from embedd.** If it's down, the daemon logs it once and leaves vectors alone until it's back. It never falls back to the local model, because that would switch vector spaces and re-embed everything twice.
+- **Queries** use embedd, or the local model while embedd is down.
+- **Versions:** the index records the embedder version (model + vocab) of its vectors. When it changes, for example after you edit the vocab, the next index pass re-embeds all mail. That takes a few minutes for ~250k messages, and semantic results are partial meanwhile. The old vectors are dropped only after embedd answers a test request. `mailsync index status` shows the stored and current versions.
+- Without `index.embedd`, mailsync embeds in-process as before.
+
 Each message gets one 256-dimension vector, computed from its subject and the first 2,000 characters of its body. Vectors are stored int8-quantized in the index (~260 bytes per message, ~65 MB for 253k). Embedding 253k messages takes a few minutes; a hybrid search takes ~0.25 s.
 
 ## Archiving from neomutt/mutt
