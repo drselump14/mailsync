@@ -32,6 +32,8 @@ notmuch:
 views:                               # ~/Mail/@Inbox @Unread @Flagged @Sent (hard links, synced both ways)
   enabled: true
   # root: ~/Mail                       # default: general.maildir_root
+  # all_mail: true                     # also ~/Mail/@All: every account's recent mail
+  # all_mail_max_age: 365d             # @All keeps mail sent within this (0 = all)
 
 index:                               # full-text search index (mailsync search)
   # enabled: true

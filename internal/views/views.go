@@ -5,24 +5,30 @@
 //	@Unread   unread INBOX messages
 //	@Flagged  flagged mail (Gmail: the Starred folder)
 //	@Sent     every account's sent folder
+//	@All      every account's recent mail (opt-in: views.all_mail;
+//	          views.all_mail_max_age, default a year)
 //
 // A view entry is a hard link to the account's message file (same inode),
 // so the two are matched by inode even after either is renamed. Flag
 // changes in either place are merged both ways; deleting an entry in the
 // client archives (Inbox/Unread) or unflags (Flagged) the message. Sent
-// entries come back (deletes there are not pushed).
+// and All entries come back (deletes there are not pushed).
 package views
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/maildir"
@@ -35,9 +41,19 @@ const (
 	Unread  Kind = "Unread"
 	Flagged Kind = "Flagged"
 	Sent    Kind = "Sent"
+	AllMail Kind = "All"
 )
 
+// All lists the views that are always on.
 var All = []Kind{Inbox, Unread, Flagged, Sent}
+
+// Kinds lists the views the config enables.
+func Kinds(cfg *config.Config) []Kind {
+	if cfg.Views.AllMail {
+		return append(append([]Kind{}, All...), AllMail)
+	}
+	return All
+}
 
 // Dir returns the view's maildir.
 func Dir(root string, k Kind) string { return filepath.Join(root, "@"+string(k)) }
@@ -59,6 +75,7 @@ type vfile struct {
 	path  string
 	ino   uint64
 	flags string
+	mtime time.Time
 }
 
 // Engine reconciles the views.
@@ -74,6 +91,8 @@ type Engine struct {
 	Changed func(account string, folders []string)
 
 	state map[Kind]map[uint64]*entry
+	dirty bool                 // state differs from disk
+	dates map[uint64]time.Time // Date header by inode (@All age cutoff)
 }
 
 type Stats struct{ Linked, Unlinked, FlagsToSource, FlagsToView, Archived, Unflagged int }
@@ -88,15 +107,20 @@ func (s Stats) String() string {
 }
 
 func inode(path string) (uint64, bool) {
+	ino, _, ok := stat(path)
+	return ino, ok
+}
+
+func stat(path string) (uint64, time.Time, bool) {
 	fi, err := os.Lstat(path)
 	if err != nil {
-		return 0, false
+		return 0, time.Time{}, false
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
-		return 0, false
+		return 0, time.Time{}, false
 	}
-	return uint64(st.Ino), true
+	return uint64(st.Ino), fi.ModTime(), true
 }
 
 func scanMaildir(dir string) []vfile {
@@ -111,8 +135,8 @@ func scanMaildir(dir string) []vfile {
 				continue
 			}
 			p := filepath.Join(dir, sub, e.Name())
-			if ino, ok := inode(p); ok {
-				out = append(out, vfile{path: p, ino: ino, flags: rawFlags(e.Name())})
+			if ino, mt, ok := stat(p); ok {
+				out = append(out, vfile{path: p, ino: ino, flags: rawFlags(e.Name()), mtime: mt})
 			}
 		}
 	}
@@ -149,9 +173,18 @@ func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 // members lists the source messages that belong to a view.
 func (e *Engine) members(k Kind) map[uint64]source {
 	out := map[uint64]source{}
+	var cutoff time.Time // @All: skip mail sent before this
+	if k == AllMail {
+		if d := e.Cfg.Views.AllMailMaxAge; d != nil && d.Duration > 0 {
+			cutoff = time.Now().Add(-d.Duration)
+		}
+	}
 	add := func(a *config.Account, dir string, keep func(flags string) bool) {
 		for _, f := range scanMaildir(dir) {
 			if strings.ContainsRune(f.flags, 'T') || !keep(f.flags) {
+				continue
+			}
+			if !cutoff.IsZero() && e.sentDate(f).Before(cutoff) {
 				continue
 			}
 			if _, dup := out[f.ino]; !dup {
@@ -180,9 +213,43 @@ func (e *Engine) members(k Kind) map[uint64]source {
 			if d := sentFolder(e.Cfg, a); d != "" {
 				add(a, d, all)
 			}
+		case AllMail:
+			// Gmail's All Mail already holds inbox and sent mail.
+			add(a, localDir(e.Cfg, a, a.ArchiveFolder), all)
+			if !a.Gmail() {
+				add(a, inbox, all)
+				if d := sentFolder(e.Cfg, a); d != "" {
+					add(a, d, all)
+				}
+			}
 		}
 	}
 	return out
+}
+
+// sentDate is a message's Date header (its mtime if unreadable). The mtime
+// (arrival or download time) bounds it, so old files are never read.
+func (e *Engine) sentDate(f vfile) time.Time {
+	if d, ok := e.dates[f.ino]; ok {
+		return d
+	}
+	if e.Cfg.Views.AllMailMaxAge != nil && f.mtime.Before(time.Now().Add(-e.Cfg.Views.AllMailMaxAge.Duration)) {
+		return f.mtime // too old already: skip reading
+	}
+	d := f.mtime
+	if fh, err := os.Open(f.path); err == nil {
+		if m, err := mail.ReadMessage(bufio.NewReader(io.LimitReader(fh, 64<<10))); err == nil {
+			if t, err := m.Header.Date(); err == nil && t.Before(d) {
+				d = t
+			}
+		}
+		fh.Close()
+	}
+	if e.dates == nil {
+		e.dates = map[uint64]time.Time{}
+	}
+	e.dates[f.ino] = d
+	return d
 }
 
 func (e *Engine) load() {
@@ -242,7 +309,7 @@ func (e *Engine) Reconcile() (Stats, error) {
 	// while sources change.
 	for pass := 0; pass < 3; pass++ {
 		var ps Stats
-		for _, k := range All {
+		for _, k := range Kinds(e.Cfg) {
 			if err := e.reconcile(k, &ps, mark); err != nil {
 				errs = append(errs, string(k)+": "+err.Error())
 			}
@@ -257,8 +324,12 @@ func (e *Engine) Reconcile() (Stats, error) {
 			break
 		}
 	}
-	if err := e.save(); err != nil {
-		errs = append(errs, "save state: "+err.Error())
+	if e.dirty {
+		if err := e.save(); err != nil {
+			errs = append(errs, "save state: "+err.Error())
+		} else {
+			e.dirty = false
+		}
 	}
 	if e.Changed != nil {
 		for acct, fs := range changed {
@@ -353,6 +424,7 @@ func (e *Engine) reconcile(k Kind, st *Stats, mark func(*config.Account, string)
 				st.Unlinked++
 			}
 			delete(known, ino)
+			e.dirty = true
 		}
 	}
 
@@ -367,6 +439,7 @@ func (e *Engine) reconcile(k Kind, st *Stats, mark func(*config.Account, string)
 			}
 			en = &entry{Src: src.path, Acct: src.acct.Name, Flags: src.flags}
 			known[ino] = en
+			e.dirty = true
 		}
 		// Merge flags both ways (base = last agreed).
 		srcFlags := ""
@@ -379,6 +452,7 @@ func (e *Engine) reconcile(k Kind, st *Stats, mark func(*config.Account, string)
 			// Source gone (archived/expunged elsewhere): drop the entry.
 			os.Remove(v.path)
 			delete(known, ino)
+			e.dirty = true
 			st.Unlinked++
 			continue
 		}
@@ -399,7 +473,10 @@ func (e *Engine) reconcile(k Kind, st *Stats, mark func(*config.Account, string)
 				v.path = np
 			}
 		}
-		en.Flags, en.Src = merged, srcPath
+		if en.Flags != merged || en.Src != srcPath {
+			en.Flags, en.Src = merged, srcPath
+			e.dirty = true
+		}
 		// Left the view (e.g. read in @Unread, unflagged): unlink.
 		stillMember := member
 		switch k {
@@ -411,6 +488,7 @@ func (e *Engine) reconcile(k Kind, st *Stats, mark func(*config.Account, string)
 		if !stillMember {
 			os.Remove(v.path)
 			delete(known, ino)
+			e.dirty = true
 			st.Unlinked++
 			skip[ino] = true
 		}
@@ -430,6 +508,7 @@ func (e *Engine) reconcile(k Kind, st *Stats, mark func(*config.Account, string)
 			continue
 		}
 		known[ino] = &entry{Src: src.path, Acct: src.acct.Name, Flags: src.flags}
+		e.dirty = true
 		st.Linked++
 	}
 	return nil

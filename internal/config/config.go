@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,8 +26,16 @@ type Duration struct{ time.Duration }
 
 func (d Duration) MarshalText() ([]byte, error) { return []byte(d.String()), nil }
 
+// UnmarshalText takes Go durations plus whole days ("365d").
 func (d *Duration) UnmarshalText(b []byte) error {
-	v, err := time.ParseDuration(string(b))
+	s := string(b)
+	if n, ok := strings.CutSuffix(s, "d"); ok {
+		if days, err := strconv.Atoi(n); err == nil && days >= 0 {
+			d.Duration = time.Duration(days) * 24 * time.Hour
+			return nil
+		}
+	}
+	v, err := time.ParseDuration(s)
 	if err != nil {
 		return err
 	}
@@ -60,10 +69,17 @@ type API struct {
 }
 
 // Views are cross-account maildirs of hard links (@Inbox, @Unread,
-// @Flagged, @Sent) kept in sync both ways, replacing notmuch views.
+// @Flagged, @Sent, optionally @All) kept in sync both ways, replacing
+// notmuch views.
 type Views struct {
 	Enabled bool   `toml:"enabled" yaml:"enabled"`
 	Root    string `toml:"root" yaml:"root"` // default: general.maildir_root
+	// AllMail adds @All: every account's mail in one folder (Gmail: All
+	// Mail; others: INBOX, archive and sent). Off by default: large.
+	AllMail bool `toml:"all_mail" yaml:"all_mail"`
+	// AllMailMaxAge keeps @All to mail sent (Date header) within this long;
+	// default 365d, 0 = everything. Mail clients load a whole folder.
+	AllMailMaxAge *Duration `toml:"all_mail_max_age" yaml:"all_mail_max_age"`
 }
 
 // Index is mailsync's own full-text search index.
@@ -337,6 +353,9 @@ func (c *Config) normalize() error {
 		c.Views.Root = g.MaildirRoot
 	}
 	c.Views.Root = expand(c.Views.Root)
+	if c.Views.AllMailMaxAge == nil {
+		c.Views.AllMailMaxAge = &Duration{365 * 24 * time.Hour}
+	}
 	if c.Index.Path == "" {
 		c.Index.Path = "~/.local/state/mailsync/index.db"
 	}

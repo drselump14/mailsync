@@ -32,7 +32,7 @@ func NewViewsEngine(cfg *config.Config, d *Daemon, changed func(string, []string
 // watchDirs: the folders whose changes require a reconcile.
 func watchDirs(cfg *config.Config) []string {
 	var dirs []string
-	for _, k := range views.All {
+	for _, k := range views.Kinds(cfg) {
 		dirs = append(dirs, views.Dir(cfg.Views.Root, k))
 	}
 	for i := range cfg.Accounts {

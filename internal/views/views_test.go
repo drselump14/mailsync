@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/drselump14/mailsync/internal/config"
 )
@@ -186,4 +187,86 @@ func mustIno(t *testing.T, p string) uint64 {
 		t.Fatalf("no inode for %s", p)
 	}
 	return i
+}
+
+func TestAllMail(t *testing.T) {
+	f := setup(t)
+	f.put("g", "INBOX", "a,U=1:2,")
+	f.put("g", "archive", "x,U=9:2,S")
+	f.put("g", "sent", "d,U=4:2,S") // Gmail: also in All Mail, not added twice
+	f.put("o", "INBOX", "e,U=5:2,")
+	f.put("o", "Sent Messages", "s,U=6:2,S")
+	f.put("o", "Archive", "z,U=7:2,S")
+	e := f.engine()
+	f.run(e)
+	if got := f.view(AllMail); got != "" {
+		t.Fatalf("@All without all_mail: %q", got)
+	}
+	if _, err := os.Stat(Dir(e.Root, AllMail)); err == nil {
+		t.Fatal("@All created without all_mail")
+	}
+
+	f.cfg.Views.AllMail = true
+	f.run(e)
+	if got := f.view(AllMail); got != "e: s:S x:S z:S" {
+		t.Fatalf("@All = %q", got)
+	}
+
+	// Read in @All reaches the source; delete there comes back.
+	v := f.viewFile(AllMail, "e")
+	os.Rename(v, strings.Replace(v, ":2,", ":2,S", 1))
+	f.run(e)
+	if src := f.find("o", "INBOX", "e"); !strings.HasSuffix(src, ":2,S") || f.view(Inbox) != "a: e:S" {
+		t.Fatalf("read in @All: %s inbox=%q", src, f.view(Inbox))
+	}
+	os.Remove(f.viewFile(AllMail, "z"))
+	f.run(e)
+	if f.view(AllMail) != "e:S s:S x:S z:S" || len(f.archived) != 0 {
+		t.Fatalf("delete in @All: %q archived=%v", f.view(AllMail), f.archived)
+	}
+	if st := f.run(f.engine()); st.Any() {
+		t.Fatalf("not converged: %+v", st)
+	}
+}
+
+func TestStateSavedOnlyOnChange(t *testing.T) {
+	f := setup(t)
+	f.put("g", "INBOX", "a,U=1:2,")
+	e := f.engine()
+	f.run(e)
+	fi, err := os.Stat(e.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Chtimes(e.StatePath, fi.ModTime().Add(-time.Hour), fi.ModTime().Add(-time.Hour))
+	f.run(e)
+	if fi2, _ := os.Stat(e.StatePath); !fi2.ModTime().Before(fi.ModTime()) {
+		t.Fatal("state rewritten with nothing changed")
+	}
+}
+
+func TestAllMailMaxAge(t *testing.T) {
+	f := setup(t)
+	f.cfg.Views.AllMail = true
+	f.cfg.Views.AllMailMaxAge = &config.Duration{Duration: 30 * 24 * time.Hour}
+	f.put("g", "archive", "new,U=1:2,S")
+	// Downloaded recently (new mtime) but sent long ago: the Date header counts.
+	old := f.put("g", "archive", "sent2008,U=2:2,S")
+	os.WriteFile(old, []byte("Date: Wed, 24 Sep 2008 21:30:35 +0900\nSubject: x\n\nx\n"), 0o600)
+	// Old mtime: skipped without reading.
+	stale := f.put("o", "Archive", "stale,U=3:2,S")
+	long := time.Now().Add(-60 * 24 * time.Hour)
+	os.Chtimes(stale, long, long)
+	e := f.engine()
+	f.run(e)
+	if got := f.view(AllMail); got != "new:S" {
+		t.Fatalf("@All = %q", got)
+	}
+	// Ages out: unlinked.
+	n := f.find("g", "archive", "new")
+	os.Chtimes(n, long, long)
+	f.run(f.engine())
+	if got := f.view(AllMail); got != "" {
+		t.Fatalf("aged out: %q", got)
+	}
 }

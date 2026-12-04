@@ -190,3 +190,16 @@ oauth:
 		t.Fatalf("inline value must win: %+v", m)
 	}
 }
+
+func TestDurationDays(t *testing.T) {
+	var d Duration
+	if err := d.UnmarshalText([]byte("365d")); err != nil || d.Duration != 365*24*time.Hour {
+		t.Fatalf("365d = %v %v", d.Duration, err)
+	}
+	if err := d.UnmarshalText([]byte("90m")); err != nil || d.Duration != 90*time.Minute {
+		t.Fatalf("90m = %v %v", d.Duration, err)
+	}
+	if err := d.UnmarshalText([]byte("xd")); err == nil {
+		t.Fatal("xd accepted")
+	}
+}

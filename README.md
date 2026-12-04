@@ -40,6 +40,7 @@ With `views: {enabled: true}`, the daemon maintains plain maildirs next to your 
 | `@Unread` | unread INBOX messages |
 | `@Flagged` | flagged mail (Gmail: the Starred folder) |
 | `@Sent` | every account's sent folder |
+| `@All` | every account's recent mail, Gmail "All Mail" style (opt-in: `views: {all_mail: true}`; Gmail: All Mail, others: INBOX + archive + sent). Mail sent (Date header) within `all_mail_max_age` (default `365d`, `0` = all): mail clients load a whole folder, so 200k messages take ~20s to open in neomutt |
 
 How they work:
 - **Hard links:** view entries are hard links to the account's message files, matched by inode, so they take no extra space.
@@ -47,13 +48,15 @@ How they work:
 - **Deleting an entry** (or the client's trash flag `T`):
   - in `@Inbox`/`@Unread` it **archives** the message (Gmail: drops the INBOX label);
   - in `@Flagged` it unflags it;
-  - entries deleted in `@Sent` come back.
+  - entries deleted in `@Sent` or `@All` come back.
 - **Checked every second:** the daemon reconciles whenever a view or source folder changes.
 - **By hand:** `mailsync views sync|status`.
 
 ```muttrc
 set spoolfile = "+@Inbox"
 named-mailboxes "Inbox" "+@Inbox" "Unread" "+@Unread" "Flagged" "+@Flagged" "Sent" "+@Sent"
+named-mailboxes "All Mail" "+@All"                  # with all_mail: true
+set header_cache = ~/.cache/neomutt/headers        # large views open fast
 macro index e "<delete-message><sync-mailbox>" "archive"
 set query_command = "mailsync address '%s'"   # address completion from the search index
 ```

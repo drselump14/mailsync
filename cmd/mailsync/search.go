@@ -301,7 +301,7 @@ func viewsCmd(cfgPath string, args []string) error {
 		fmt.Println("views:", st)
 		return err
 	case "status":
-		for _, k := range views.All {
+		for _, k := range views.Kinds(cfg) {
 			dir := views.Dir(cfg.Views.Root, k)
 			n, unread := 0, 0
 			for _, sub := range []string{"new", "cur"} {
