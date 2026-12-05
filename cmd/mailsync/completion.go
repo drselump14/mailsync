@@ -113,7 +113,7 @@ _mailsync() {
     'ctl:control the running daemon'
     'tui:live view of the daemon'
     'search:full-text search (any language, substrings)'
-    'ask:answer a question from your mail with a local LLM'
+    'ask:find mail from a question (LLM writes the searches)'
     'index:maintain the search index'
     'show:print a message readably'
     'archive:archive message(s) piped from the mail client'

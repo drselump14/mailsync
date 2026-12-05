@@ -73,54 +73,37 @@ func TestMerge(t *testing.T) {
 	}
 }
 
-func TestPrompt(t *testing.T) {
-	msgs := Prompt("berapa?", time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC), []Doc{
-		{N: 1, Date: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC), From: "東京ガス", Subject: "ご請求", Body: " 8,420円 "},
-	})
-	u := msgs[1].Content
-	for _, want := range []string{"Today is 2026-12-05 (Sat)", "[1] Date: 2026-12-04\nFrom: 東京ガス\nSubject: ご請求\n8,420円\n", "Question: berapa?"} {
-		if !strings.Contains(u, want) {
-			t.Errorf("prompt lacks %q:\n%s", want, u)
-		}
-	}
-}
-
 func TestClient(t *testing.T) {
 	var got chatRequest
+	var auth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/models":
 			fmt.Fprint(w, `{"data":[{"id":"foundation"},{"id":"qwen"}]}`)
 		case "/v1/chat/completions":
+			auth = r.Header.Get("Authorization")
 			json.NewDecoder(r.Body).Decode(&got)
-			if !got.Stream {
-				fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"queries\":[\"a\"]}"}}]}`)
-				return
-			}
-			// Osaurus sends progress chunks with no choices before the text.
-			fmt.Fprint(w, "data: {\"choices\":[],\"osaurus_prefill\":{}}\n\n")
-			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"8,420\"}}]}\n\n")
-			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"円 [1]\"}}]}\n\n")
-			fmt.Fprint(w, "data: [DONE]\n\n")
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"queries\":[\"a\"]}"}}]}`)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer srv.Close()
-	c := &Client{Endpoint: srv.URL + "/v1/"}
+	c := &Client{Endpoint: srv.URL + "/v1/", APIKey: "k"}
 	ctx := context.Background()
 
-	p, err := Rewrite(ctx, c, "q")
+	p, _, err := Rewrite(ctx, c, "q", []string{"caps"})
 	if err != nil || p.Queries[0] != "a" {
 		t.Fatalf("Rewrite = %+v, %v", p, err)
 	}
 	if c.Model != "qwen" || got.Model != "qwen" {
 		t.Errorf("model = %q / sent %q, want qwen (foundation skipped)", c.Model, got.Model)
 	}
-	var w strings.Builder
-	text, err := c.Stream(ctx, []Message{{Role: "user", Content: "q"}}, 100, &w)
-	if err != nil || text != "8,420円 [1]" || w.String() != text {
-		t.Errorf("Stream = %q (wrote %q), %v", text, w.String(), err)
+	if auth != "Bearer k" {
+		t.Errorf("Authorization = %q", auth)
+	}
+	if !strings.Contains(got.Messages[0].Content, "accounts are: caps.") {
+		t.Errorf("system prompt lacks the account names")
 	}
 }
 

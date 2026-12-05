@@ -42,9 +42,11 @@ index:                               # full-text search index (mailsync search)
   # model: ~/.local/state/mailsync/models/potion-multilingual-128M
   # embedd: ~/.local/state/embedd/embedd.sock   # embed via the embedd service (your vocab.yaml)
 
-ask:                                 # mailsync ask: answers from your mail via a local LLM
-  # endpoint: http://localhost:1337/v1 # OpenAI-compatible; Osaurus (default), Ollama: http://localhost:11434/v1
-  # model: qwen3-4b-instruct-2507-4bit # default: the first model the endpoint lists
+ask:                                 # mailsync ask: an LLM turns a question into searches (sees no mail)
+  # endpoint: http://localhost:1337/v1 # OpenAI-compatible; Osaurus (default), Ollama: http://localhost:11434/v1,
+  #                                    # DeepSeek: https://api.deepseek.com/v1
+  # model: qwen3-4b-instruct-2507-4bit # default: the first model the endpoint lists (DeepSeek: deepseek-chat)
+  # api_key_cmd: op read op://Private/DeepSeek/credential   # bearer token; not needed for local servers
 
 api:                                 # HTTP API (Home Assistant, clocks); token: `mailsync api token --generate`
   # listen: 127.0.0.1:8767

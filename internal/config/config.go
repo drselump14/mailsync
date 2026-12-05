@@ -69,14 +69,17 @@ type API struct {
 	CORS     string `toml:"cors_origin" yaml:"cors_origin"` // Access-Control-Allow-Origin, e.g. "*"
 }
 
-// Ask is `mailsync ask`: questions answered from your mail by a local LLM
-// behind an OpenAI-compatible API (Osaurus, Ollama, LM Studio, llama.cpp).
+// Ask is `mailsync ask`: an LLM behind an OpenAI-compatible API turns a
+// question into searches. It sees only the question and account names,
+// never mail, so a local (Osaurus, Ollama) or remote (DeepSeek) one works.
 type Ask struct {
 	// Endpoint is the API base URL; default http://localhost:1337/v1
 	// (Osaurus). Ollama: http://localhost:11434/v1.
 	Endpoint string `toml:"endpoint" yaml:"endpoint"`
 	// Model id; default: the first model the endpoint lists.
 	Model string `toml:"model" yaml:"model"`
+	// APIKeyCmd prints a bearer token; "" = none (local servers).
+	APIKeyCmd string `toml:"api_key_cmd" yaml:"api_key_cmd"`
 }
 
 // Views are cross-account maildirs of hard links (@Inbox, @Unread,

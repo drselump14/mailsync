@@ -63,7 +63,7 @@ Commands:
   token <account>               check that a token can be obtained (not printed)
   search [flags] query...       full-text search (see mailsync search -h; -i = interactive)
   show [--highlight q] FILE     print a message readably
-  ask [flags] question...       answer a question from your mail with a local LLM (ask.endpoint)
+  ask [flags] question...       find mail from a question in any language (LLM writes the searches)
   index [update|status|rebuild|model] maintain the search index
   views [sync|status]           cross-account maildir views (@Inbox @Unread @Flagged @Sent)
   address <query>               address completion (mutt/neomutt query_command)

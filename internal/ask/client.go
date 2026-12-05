@@ -1,13 +1,13 @@
-// Package ask answers questions from your mail with a local LLM: the
-// model rewrites the question into searches, mailsync's own index finds
-// the mail, and the model answers from those messages, citing them.
+// Package ask finds mail from a question: an LLM rewrites the question
+// into keyword searches in the language the mail is written in, and
+// mailsync's own index runs them. The LLM sees only the question and the
+// account names, never mail, so a remote one (DeepSeek) is fine too.
 //
 // The LLM is any OpenAI-compatible chat API (Osaurus, Ollama, LM Studio,
-// llama.cpp server). Nothing leaves the machine unless the endpoint does.
+// llama.cpp server, DeepSeek).
 package ask
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -22,6 +22,7 @@ import (
 type Client struct {
 	Endpoint string // base URL, e.g. http://localhost:1337/v1
 	Model    string // "" = the first model the endpoint lists
+	APIKey   string // bearer token; "" = none
 	HTTP     *http.Client
 }
 
@@ -35,9 +36,14 @@ func (c *Client) http() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
 	}
-	// Generous: the first call may load the model (10-20 s on a laptop),
-	// and long answers stream for a while.
-	return &http.Client{Timeout: 5 * time.Minute}
+	// Generous: the first call may load the model (10-20 s on a laptop).
+	return &http.Client{Timeout: 2 * time.Minute}
+}
+
+func (c *Client) auth(req *http.Request) {
+	if c.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	}
 }
 
 func (c *Client) url(path string) string {
@@ -53,6 +59,7 @@ func (c *Client) ResolveModel(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	c.auth(req)
 	resp, err := c.http().Do(req)
 	if err != nil {
 		return fmt.Errorf("LLM endpoint %s: %w (is it running?)", c.Endpoint, err)
@@ -85,16 +92,12 @@ type chatRequest struct {
 	Messages    []Message `json:"messages"`
 	Temperature float64   `json:"temperature"`
 	MaxTokens   int       `json:"max_tokens,omitempty"`
-	Stream      bool      `json:"stream"`
 }
 
 type chatChoice struct {
 	Message struct {
 		Content string `json:"content"`
 	} `json:"message"`
-	Delta struct {
-		Content string `json:"content"`
-	} `json:"delta"`
 }
 
 func (c *Client) post(ctx context.Context, body chatRequest) (*http.Response, error) {
@@ -111,6 +114,7 @@ func (c *Client) post(ctx context.Context, body chatRequest) (*http.Response, er
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	c.auth(req)
 	resp, err := c.http().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("LLM endpoint %s: %w", c.Endpoint, err)
@@ -152,51 +156,4 @@ func (c *Client) Chat(ctx context.Context, msgs []Message, maxTokens int) (strin
 		return "", fmt.Errorf("LLM reply has no choices")
 	}
 	return out.Choices[0].Message.Content, nil
-}
-
-// Stream writes the reply to w as it's generated and returns the whole text.
-func (c *Client) Stream(ctx context.Context, msgs []Message, maxTokens int, w io.Writer) (string, error) {
-	resp, err := c.post(ctx, chatRequest{Messages: msgs, MaxTokens: maxTokens, Stream: true})
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	var all strings.Builder
-	sc := bufio.NewScanner(resp.Body)
-	sc.Buffer(make([]byte, 64<<10), 4<<20)
-	for sc.Scan() {
-		line, ok := strings.CutPrefix(sc.Text(), "data:")
-		if !ok {
-			continue
-		}
-		line = strings.TrimSpace(line)
-		if line == "[DONE]" {
-			break
-		}
-		var chunk struct {
-			Choices []chatChoice `json:"choices"`
-			Error   *struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if json.Unmarshal([]byte(line), &chunk) != nil {
-			continue
-		}
-		if chunk.Error != nil {
-			return all.String(), fmt.Errorf("LLM stream: %s", chunk.Error.Message)
-		}
-		// Some servers send progress chunks with no choices (Osaurus prefill).
-		for _, ch := range chunk.Choices {
-			if t := ch.Delta.Content; t != "" {
-				all.WriteString(t)
-				if _, err := io.WriteString(w, t); err != nil {
-					return all.String(), err
-				}
-			}
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return all.String(), fmt.Errorf("LLM stream: %w", err)
-	}
-	return all.String(), nil
 }

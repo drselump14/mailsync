@@ -25,9 +25,11 @@ func (p Plan) Newest() bool { return p.Sort == "newest" }
 const rewriteSystem = `You turn a question about the user's own email into keyword searches for a mail search engine.
 The mail is mostly Japanese, with some English and Indonesian. Searches match words literally, so use words that would be written IN the email:
 - Japanese companies, schools, city office, banks, bills, deliveries in Japan: Japanese words.
-- International services (GitHub, Google, Apple, Amazon.com, airlines): English words, keep brand names as they are.
-Rules: give 2-4 searches. Each search is 1-2 words. Put synonyms in one search with OR (e.g. 請求 OR 料金). Use only common, correctly written words. Never put dates or words like "last", "next", "terakhir", "bulan lalu" in a search.
-sort: "newest" when the question wants the latest, last, next, or current one; otherwise "relevance".
+- International services (Google, GitHub, AWS, Apple, Amazon.com, airlines, SaaS): English words. Their bills say "invoice", "receipt", "payment", not 請求.
+- Expand abbreviations to the name the sender writes: GCP = "Google Cloud", AWS = "Amazon Web Services", PR = "pull request".
+- The user's mail accounts are: %s. When the question names one, add account:NAME to every search instead of using it as a word.
+Rules: give 2-4 searches. Each search is 1-3 words. Put synonyms in one search with OR (e.g. 請求 OR 料金). Use only common, correctly written words. Never put dates or words like "last", "next", "terakhir", "bulan lalu" in a search.
+sort: "newest" when the question wants the latest, last, next, current, or a recent period (last month, this week); otherwise "relevance".
 Reply with ONLY JSON: {"queries": [...], "sort": "newest" or "relevance"}
 
 Q: tagihan listrik terakhir berapa?
@@ -35,21 +37,27 @@ Q: tagihan listrik terakhir berapa?
 Q: when does my amazon package arrive?
 {"queries": ["Amazon 発送 OR 配達", "Amazon shipped OR delivery"], "sort": "newest"}
 Q: info sekolah anak bulan lalu
-{"queries": ["小学校 OR 学校", "保護者 OR お知らせ"], "sort": "relevance"}
-Q: kapan jadwal servis mobil?
-{"queries": ["車検 OR 点検", "整備 OR 予約"], "sort": "newest"}`
+{"queries": ["小学校 OR 学校", "保護者 OR お知らせ"], "sort": "newest"}
+Q: berapa tagihan AWS bulan ini?
+{"queries": ["\"Amazon Web Services\" invoice OR billing", "AWS invoice OR receipt"], "sort": "newest"}`
 
-// Rewrite asks the model for a Plan. A reply that isn't usable JSON is an
-// error; callers fall back to searching the question as typed.
-func Rewrite(ctx context.Context, c *Client, question string) (Plan, error) {
+// Rewrite asks the model for a Plan, and returns its raw reply too (for
+// -vv). A reply that isn't usable JSON is an error; callers fall back to
+// searching the question as typed.
+func Rewrite(ctx context.Context, c *Client, question string, accounts []string) (Plan, string, error) {
+	acc := "(unknown)"
+	if len(accounts) > 0 {
+		acc = strings.Join(accounts, ", ")
+	}
 	reply, err := c.Chat(ctx, []Message{
-		{Role: "system", Content: rewriteSystem},
+		{Role: "system", Content: fmt.Sprintf(rewriteSystem, acc)},
 		{Role: "user", Content: "Q: " + question},
 	}, 300)
 	if err != nil {
-		return Plan{}, err
+		return Plan{}, "", err
 	}
-	return ParsePlan(reply)
+	p, err := ParsePlan(reply)
+	return p, reply, err
 }
 
 // ParsePlan reads the model's reply: the first {...} in it (models wrap

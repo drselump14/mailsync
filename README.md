@@ -203,30 +203,32 @@ index:
 
 Each message gets one 256-dimension vector, computed from its subject and the first 2,000 characters of its body. Vectors are stored int8-quantized in the index (~260 bytes per message, ~65 MB for 253k). Embedding 253k messages takes a few minutes; a hybrid search takes ~0.25 s.
 
-## Ask (answers from your mail, local LLM)
+## Ask (find mail from a question)
 
-`mailsync ask` answers a question from your mail, in any language, citing the messages it used:
+`mailsync ask` finds mail from a question in any language. An LLM turns the question into keyword searches written the way the mail is (an Indonesian question about a Japanese bill becomes `電気料金 OR 電気ご使用量`; "GCP" becomes `"Google Cloud" invoice`), and the index runs them:
 
 ```
-$ mailsync ask nomor resi yamato terakhir
-Nomor resi Yamato terakhir adalah 4434-4516-1386 [2].
-
-[2] 2026-12-04  cakmet  ヤマト運輸株式会社  お荷物お届け完了のお知らせ
+$ mailsync ask berapa tagihan gcp caps bulan lalu
+searched: "Google Cloud" invoice account:caps  |  GCP billing account:caps
+2026-12-02  caps  Google Payments  Google Cloud Platform & APIs: Your invoice is available for…
+2026-11-02  caps  Google Payments  Google Cloud Platform & APIs: Your invoice is available for…
 ```
 
-1. **Rewrite:** the LLM turns the question into 2–4 keyword searches in the language the mail is written in (an Indonesian question about a Japanese bill becomes `電気料金 OR 電気ご使用量`), plus a sort order (`newest` for "latest/next"). It writes no dates: small models turn "latest" into a date filter that hides last month's mail.
-2. **Retrieve:** each search runs on the index (hybrid, as `mailsync search`, 30 results each). The lists are merged by reciprocal rank fusion, so mail found by several searches comes first, and the top `-n` (default 8) are kept. If the searches find nothing, the question itself is searched.
-3. **Answer:** the LLM gets those messages (date, sender, subject, the first `-body` bytes, default 2000) and answers with `[n]` citations, or says the mail doesn't contain the answer.
+1. **Rewrite:** the LLM gets only the question and your account names, never mail. It returns 2–4 searches and a sort order (`newest` for "latest/next/last month"). It writes no dates: small models turn "latest" into a date filter that hides last month's mail.
+2. **Search:** each search runs on the index (hybrid, as `mailsync search`, 30 results each). The lists are merged by reciprocal rank fusion, so mail found by several searches comes first, and the top `-n` (default 15) are listed. If nothing matches, the question itself is searched.
 
-The LLM is any OpenAI-compatible API on your machine, [Osaurus](https://osaurus.ai) by default:
+`mailsync ask` lists mail and doesn't answer the question: a small local model reading mail misattributes amounts and misreads dates, and a remote one would receive your mail. Read the results, or open them with `--maildir DIR` in neomutt as with `mailsync search`.
+
+The LLM is any OpenAI-compatible API, [Osaurus](https://osaurus.ai) by default. Since it sees no mail, a remote one is fine too:
 
 ```yaml
 ask:
-  endpoint: http://localhost:1337/v1   # Ollama: http://localhost:11434/v1
+  endpoint: http://localhost:1337/v1   # Ollama: http://localhost:11434/v1, DeepSeek: https://api.deepseek.com/v1
   model: qwen3-4b-instruct-2507-4bit   # default: the first model the endpoint lists
+  # api_key_cmd: op read op://Private/DeepSeek/credential   # bearer token, for remote APIs
 ```
 
-`-v` shows the searches, the messages found and timings. With a 4B model on an M1 Pro, an answer takes ~5–25 s (the first call also loads the model). It reads facts well (amounts, dates, tracking numbers); check the cited mail for anything that matters.
+`-v` shows the model's raw reply, each search's hit count and timings. With a 4B model on an M1 Pro the rewrite takes ~1–5 s (~20 s while the model loads), the searches ~2 s.
 
 ## Archiving from neomutt/mutt
 

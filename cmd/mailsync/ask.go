@@ -5,13 +5,14 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/drselump14/mailsync/internal/ask"
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/index"
-	"github.com/drselump14/mailsync/internal/msginfo"
 )
 
 // perSearch is how many results each of the plan's searches contributes
@@ -21,15 +22,16 @@ const perSearch = 30
 // askCmd: mailsync ask [flags] question...
 func askCmd(ctx context.Context, cfgPath string, args []string) error {
 	fs := flag.NewFlagSet("ask", flag.ContinueOnError)
-	n := fs.Int("n", 8, "messages given to the model")
-	bodyBytes := fs.Int("body", 2000, "bytes of each message body given to the model")
-	verbose := fs.Bool("v", false, "show the searches, the messages found and timings")
+	n := fs.Int("n", 15, "messages to list")
+	mdir := fs.String("maildir", "", "write the results as a maildir of symlinks (for neomutt/mutt)")
+	verbose := fs.Bool("v", false, "show the model's raw reply, each search's hit count and timings")
 	model := fs.String("model", "", "model id (default: ask.model, else the endpoint's first model)")
 	endpoint := fs.String("endpoint", "", "OpenAI-compatible base URL (default: ask.endpoint)")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: mailsync ask [flags] question...\n\n"+
-			"Answers a question from your mail with a local LLM: it turns the question into\n"+
-			"searches, runs them on the index, and answers from the messages found, citing them.\n\n")
+			"Finds mail from a question in any language: an LLM turns the question into\n"+
+			"keyword searches (it sees only the question and your account names, never mail),\n"+
+			"and the index runs them. Prints the messages, best first.\n\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -54,6 +56,9 @@ func askCmd(ctx context.Context, cfgPath string, args []string) error {
 	if *model != "" {
 		c.Model = *model
 	}
+	if c.APIKey, err = keyFrom(ctx, cfg.Ask.APIKeyCmd); err != nil {
+		return fmt.Errorf("ask.api_key_cmd: %w", err)
+	}
 	logf := func(format string, a ...any) {
 		if *verbose {
 			fmt.Fprintf(os.Stderr, format+"\n", a...)
@@ -74,15 +79,18 @@ func askCmd(ctx context.Context, cfgPath string, args []string) error {
 
 	// 1. Question -> searches.
 	t0 := time.Now()
-	plan, err := ask.Rewrite(ctx, c, question)
+	plan, raw, err := ask.Rewrite(ctx, c, question, accountNames(cfg))
+	if raw != "" {
+		logf("model reply: %s", strings.Join(strings.Fields(raw), " "))
+	}
 	if err != nil {
 		if ctx.Err() != nil || strings.Contains(err.Error(), "LLM endpoint") {
-			return err // no LLM: nothing to answer with either
+			return err
 		}
-		logf("rewrite failed (%v); searching the question as typed", err)
+		logf("unusable reply (%v); searching the question as typed", err)
 		plan = ask.Plan{Queries: []string{question}, Sort: "relevance"}
 	}
-	logf("model %s · searches (%s, %s):", c.Model, plan.Sort, time.Since(t0).Round(time.Millisecond))
+	logf("searches by %s (%s, %s):", c.Model, plan.Sort, time.Since(t0).Round(time.Millisecond))
 
 	// 2. Searches -> messages.
 	t1 := time.Now()
@@ -90,80 +98,60 @@ func askCmd(ctx context.Context, cfgPath string, args []string) error {
 	for _, q := range plan.Queries {
 		rs, err := x.SearchSorted(ctx, q, perSearch, plan.Newest())
 		if err != nil {
-			logf("  %-40s  error: %v", q, err)
+			logf("  %-44s  error: %v", q, err)
 			continue
 		}
-		logf("  %-40s  %d", q, len(rs))
+		logf("  %-44s  %d", q, len(rs))
 		lists = append(lists, rs)
 	}
 	found := ask.Merge(lists, *n, plan.Newest())
-	if len(found) == 0 && len(plan.Queries) > 0 && plan.Queries[0] != question {
+	if len(found) == 0 && plan.Queries[0] != question {
 		// The model's searches missed: the question itself still gets
 		// meaning-based matches.
 		if rs, err := x.SearchSorted(ctx, question, *n, false); err == nil {
-			logf("  %-40s  %d (fallback: the question as typed)", question, len(rs))
+			logf("  %-44s  %d (fallback: the question as typed)", question, len(rs))
 			found = rs
 		}
 	}
+	took := time.Since(t1)
+	if *mdir != "" {
+		return writeResults(*mdir, found, question, time.Since(t0))
+	}
 	if len(found) == 0 {
-		fmt.Println("No mail found for that question.")
+		fmt.Fprintln(os.Stderr, "No mail found.")
 		return nil
 	}
-	docs := make([]ask.Doc, 0, len(found))
-	for i, r := range found {
-		d := ask.Doc{N: i + 1, Date: r.Date, From: fromName(r.From), Subject: r.Subject, Body: r.Snippet}
-		if data, err := os.ReadFile(r.Path); err == nil {
-			d.Body = msginfo.Extract(data, *bodyBytes).Body
-		}
-		docs = append(docs, d)
-	}
-	logf("%d message(s) in %s", len(docs), time.Since(t1).Round(time.Millisecond))
-	if *verbose {
-		printSources(found)
-		fmt.Fprintln(os.Stderr)
-	}
-
-	// 3. Messages -> answer.
-	t2 := time.Now()
-	text, err := c.Stream(ctx, ask.Prompt(question, time.Now(), docs), 1024, os.Stdout)
-	if err != nil {
-		return err
-	}
-	if !strings.HasSuffix(text, "\n") {
-		fmt.Println()
-	}
-	logf("(answered in %s)", time.Since(t2).Round(time.Millisecond))
 	if !*verbose {
-		fmt.Println()
-		printSources(cited(found, text))
+		fmt.Fprintf(os.Stderr, "searched: %s\n", strings.Join(plan.Queries, "  |  "))
 	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	for _, r := range found {
+		if r.Semantic {
+			r.Snippet = "≈ " + r.Snippet
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.Date.Format("2006-01-02"), r.Account, clip(fromName(r.From), 22), clip(r.Subject, 60), clip(r.Snippet, 60))
+	}
+	tw.Flush()
+	logf("%d message(s); search %s, total %s", len(found), took.Round(time.Millisecond), time.Since(t0).Round(time.Millisecond))
 	return nil
 }
 
-// cited keeps the results the answer refers to as [n]; all of them when it
-// cites none.
-func cited(rs []index.Result, answer string) []index.Result {
-	var out []index.Result
-	for i := range rs {
-		if strings.Contains(answer, fmt.Sprintf("[%d]", i+1)) {
-			out = append(out, rs[i])
-		} else {
-			out = append(out, index.Result{}) // keep numbering
-		}
+// keyFrom runs a *_key_cmd and returns its trimmed output; "" = no key.
+func keyFrom(ctx context.Context, cmd string) (string, error) {
+	if strings.TrimSpace(cmd) == "" {
+		return "", nil
 	}
-	for _, r := range out {
-		if r.Path != "" {
-			return out
-		}
+	out, err := exec.CommandContext(ctx, "sh", "-c", cmd).Output()
+	if err != nil {
+		return "", err
 	}
-	return rs
+	return strings.TrimSpace(string(out)), nil
 }
 
-func printSources(rs []index.Result) {
-	for i, r := range rs {
-		if r.Path == "" {
-			continue
-		}
-		fmt.Fprintf(os.Stderr, "[%d] %s  %-14s  %-22s  %s\n", i+1, r.Date.Format("2006-01-02"), r.Account, clip(fromName(r.From), 22), clip(r.Subject, 60))
+func accountNames(cfg *config.Config) []string {
+	var names []string
+	for _, a := range cfg.Accounts {
+		names = append(names, a.Name)
 	}
+	return names
 }

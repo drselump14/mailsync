@@ -1,10 +1,7 @@
 package ask
 
 import (
-	"fmt"
 	"sort"
-	"strings"
-	"time"
 
 	"github.com/drselump14/mailsync/internal/index"
 )
@@ -66,35 +63,4 @@ func Merge(lists [][]index.Result, k int, newest bool) []index.Result {
 		sort.SliceStable(out, func(i, j int) bool { return out[i].Date.After(out[j].Date) })
 	}
 	return out
-}
-
-// Doc is one message given to the model, numbered for citations.
-type Doc struct {
-	N       int
-	Date    time.Time
-	From    string
-	Subject string
-	Body    string
-}
-
-const answerSystem = `You answer the user's question using ONLY the emails below, which come from the user's own mailbox.
-- Answer in the language of the question. Be brief: the answer first, then one short line of detail if useful.
-- Cite the emails you used as [n]. Quote amounts, dates, codes and names exactly as written in the email.
-- Emails are listed with the date they were sent. "Latest" means the most recent date.
-- Some emails may be unrelated: ignore them.
-- If the emails don't contain the answer, say so in one sentence. Never guess or invent.`
-
-// Prompt builds the answering messages.
-func Prompt(question string, today time.Time, docs []Doc) []Message {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Today is %s.\n\n", today.Format("2006-01-02 (Mon)"))
-	for _, d := range docs {
-		fmt.Fprintf(&b, "[%d] Date: %s\nFrom: %s\nSubject: %s\n%s\n\n", d.N, d.Date.Format("2006-01-02"), d.From, d.Subject, strings.TrimSpace(d.Body))
-	}
-	// Repeated here: small models drift to English after a long Japanese context.
-	fmt.Fprintf(&b, "Question: %s\n(Answer in the language of this question.)", question)
-	return []Message{
-		{Role: "system", Content: answerSystem},
-		{Role: "user", Content: b.String()},
-	}
 }
