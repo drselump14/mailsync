@@ -7,6 +7,9 @@
 //	@Sent     every account's sent folder
 //	@All      every account's recent mail (opt-in: views.all_mail;
 //	          views.all_mail_max_age, default a year)
+//	@Important / @Bulk  INBOX split in two (opt-in: views.triage): mail to
+//	          read one by one, and newsletters/notifications to mark read
+//	          in a batch (see newsletter.Classify)
 //
 // A view entry is a hard link to the account's message file (same inode),
 // so the two are matched by inode even after either is renamed. Flag
@@ -32,16 +35,19 @@ import (
 
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/maildir"
+	"github.com/drselump14/mailsync/internal/newsletter"
 )
 
 type Kind string
 
 const (
-	Inbox   Kind = "Inbox"
-	Unread  Kind = "Unread"
-	Flagged Kind = "Flagged"
-	Sent    Kind = "Sent"
-	AllMail Kind = "All"
+	Inbox      Kind = "Inbox"
+	Unread     Kind = "Unread"
+	Flagged    Kind = "Flagged"
+	Sent       Kind = "Sent"
+	AllMail    Kind = "All"
+	ImportantK Kind = "Important"
+	BulkK      Kind = "Bulk"
 )
 
 // All lists the views that are always on.
@@ -49,10 +55,14 @@ var All = []Kind{Inbox, Unread, Flagged, Sent}
 
 // Kinds lists the views the config enables.
 func Kinds(cfg *config.Config) []Kind {
+	ks := append([]Kind{}, All...)
 	if cfg.Views.AllMail {
-		return append(append([]Kind{}, All...), AllMail)
+		ks = append(ks, AllMail)
 	}
-	return All
+	if cfg.Views.Triage {
+		ks = append(ks, ImportantK, BulkK)
+	}
+	return ks
 }
 
 // Dir returns the view's maildir.
@@ -90,9 +100,15 @@ type Engine struct {
 	// the server folders to sync.
 	Changed func(account string, folders []string)
 
-	state map[Kind]map[uint64]*entry
-	dirty bool                 // state differs from disk
-	dates map[uint64]time.Time // Date header by inode (@All age cutoff)
+	// SendersPath: the per-sender category overrides (views.triage).
+	SendersPath string
+
+	state      map[Kind]map[uint64]*entry
+	cats       map[uint64]newsletter.Category // triage category by inode
+	senders    newsletter.Senders
+	sendersMod time.Time
+	dirty      bool                 // state differs from disk
+	dates      map[uint64]time.Time // Date header by inode (@All age cutoff)
 }
 
 type Stats struct{ Linked, Unlinked, FlagsToSource, FlagsToView, Archived, Unflagged int }
@@ -201,6 +217,8 @@ func (e *Engine) members(k Kind) map[uint64]source {
 			add(a, inbox, all)
 		case Unread:
 			add(a, inbox, func(f string) bool { return !strings.ContainsRune(f, 'S') })
+		case ImportantK, BulkK:
+			e.addTriage(k, a, inbox, out)
 		case Flagged:
 			flagged := func(f string) bool { return strings.ContainsRune(f, 'F') }
 			if a.Gmail() {
@@ -391,7 +409,7 @@ func (e *Engine) reconcile(k Kind, st *Stats, mark func(*config.Account, string)
 			return // source already gone/left the view
 		}
 		switch k {
-		case Inbox, Unread:
+		case Inbox, Unread, ImportantK, BulkK:
 			if e.Archive == nil {
 				return
 			}
@@ -529,4 +547,67 @@ func mergeFlags(base, a, b string) string {
 		}
 	}
 	return string(out)
+}
+
+// addTriage adds the INBOX messages of category k.
+func (e *Engine) addTriage(k Kind, a *config.Account, inbox string, out map[uint64]source) {
+	e.loadSenders()
+	want := newsletter.Important
+	if k == BulkK {
+		want = newsletter.Bulk
+	}
+	for _, f := range scanMaildir(inbox) {
+		if strings.ContainsRune(f.flags, 'T') {
+			continue
+		}
+		if _, dup := out[f.ino]; dup || e.category(f) != want {
+			continue
+		}
+		out[f.ino] = source{acct: a, path: f.path, ino: f.ino, flags: f.flags}
+	}
+}
+
+// category classifies a message once per inode (and again when the
+// sender overrides change).
+func (e *Engine) category(f vfile) newsletter.Category {
+	if c, ok := e.cats[f.ino]; ok {
+		return c
+	}
+	c := newsletter.Important
+	if data, err := os.ReadFile(f.path); err == nil {
+		c, _ = newsletter.Classify(data, e.senders)
+	}
+	if e.cats == nil {
+		e.cats = map[uint64]newsletter.Category{}
+	}
+	e.cats[f.ino] = c
+	return c
+}
+
+// loadSenders rereads the overrides when the file changed, which
+// reclassifies everything.
+func (e *Engine) loadSenders() {
+	var mod time.Time
+	if fi, err := os.Stat(e.SendersPath); err == nil {
+		mod = fi.ModTime()
+	}
+	if e.senders != nil && mod.Equal(e.sendersMod) {
+		return
+	}
+	s, err := newsletter.LoadSenders(e.SendersPath)
+	if err != nil {
+		e.Log.Warn("triage senders", "err", err)
+		s = newsletter.Senders{}
+	}
+	e.senders, e.sendersMod, e.cats = s, mod, nil
+}
+
+// InboxDirs lists each account's local INBOX maildir.
+func InboxDirs(cfg *config.Config) map[string]string {
+	out := map[string]string{}
+	for i := range cfg.Accounts {
+		a := &cfg.Accounts[i]
+		out[a.Name] = localDir(cfg, a, "INBOX")
+	}
+	return out
 }

@@ -16,6 +16,7 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"regexp"
 	"strings"
@@ -72,6 +73,10 @@ func Detect(data []byte) Info {
 	if h == nil {
 		return Info{}
 	}
+	return detect(h, parts, data)
+}
+
+func detect(h textproto.MIMEHeader, parts []msginfo.Part, data []byte) Info {
 	if i := FromHeader(h.Get("List-Unsubscribe"), h.Get("List-Unsubscribe-Post")); i.Newsletter {
 		return i
 	}

@@ -40,6 +40,7 @@ With `views: {enabled: true}`, the daemon maintains plain maildirs next to your 
 | `@Unread` | unread INBOX messages |
 | `@Flagged` | flagged mail (Gmail: the Starred folder) |
 | `@Sent` | every account's sent folder |
+| `@Important` / `@Bulk` | INBOX split in two (opt-in: `views: {triage: true}`): mail to read one by one, and newsletters, notifications and automated mail to mark read in a batch. See [Triage](#triage-important-vs-bulk) |
 | `@All` | every account's recent mail, Gmail "All Mail" style (opt-in: `views: {all_mail: true}`; Gmail: All Mail, others: INBOX + archive + sent). Mail sent (Date header) within `all_mail_max_age` (default `365d`, `0` = all): mail clients load a whole folder, so 200k messages take ~20s to open in neomutt |
 
 How they work:
@@ -243,6 +244,40 @@ ask:
 With `command`, the CLI owns the model and its key (e.g. aichat's DeepSeek client). Pin the temperature to 0, or the searches change from run to run: with aichat, a role file `~/.config/aichat/roles/mailsync-ask.md` with `model: deepseek:deepseek-chat` and `temperature: 0` in its front matter, and `command: AICHAT_CONFIG_DIR=$HOME/.config/aichat aichat -S -r mailsync-ask`. Name the config dir: a neomutt started without your shell's environment (e.g. under dtach) has no `XDG_CONFIG_HOME`, and aichat then reads `~/Library/Application Support/aichat`, where the role doesn't exist. Dates a model writes into a search (`after:…`) are lifted out and applied to every search. `-endpoint`/`-model` on the command line bypass it, e.g. to compare with the local model.
 
 With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local model on an M1 Pro ~1–5 s (~20 s while the model loads).
+
+## Triage (important vs bulk)
+
+With `views: {triage: true}` the daemon splits INBOX into `~/.mail/@Important` (read one by one) and `~/.mail/@Bulk` (mark read in a batch). Like `@Inbox`, read/flag changes go to the real message and deleting archives it.
+
+Mail is **bulk** when, in order:
+1. you said so for its sender (`mailsync triage bulk ADDR`; your `important` overrides win over everything below);
+2. its headers say it is list or automated mail: `List-Unsubscribe`, `List-Id`, `Precedence: bulk|list`, `Auto-Submitted`;
+3. the body has unsubscribe wording (English, Japanese, Indonesian) or points to notification settings ("notification settings", "通知設定");
+4. the sender is a robot address: `no-reply@`, `noreply@`, `notifications@`, `info@`, `alerts@`, `shipment-tracking@`, …
+
+Everything else is **important**. On recent mail that keeps about 1 in 10 messages important: people, banks, bills, deliveries. Bills from a `no-reply@` address land in bulk: mark those senders important.
+
+```sh
+mailsync triage                       # unread INBOX, important first, with the rule that decided
+mailsync triage -a                    # read mail too
+mailsync triage important ADDR        # always important (-d: the whole domain, @example.com covers subdomains)
+mailsync triage bulk ADDR
+mailsync triage forget ADDR           # back to automatic
+mailsync triage senders               # your overrides (state dir: senders.json)
+```
+
+`ADDR` `-` reads a message on stdin and uses its From. neomutt:
+
+```muttrc
+named-mailboxes "Important" "+@Important" "Bulk" "+@Bulk"
+# Esc r: mark every message in the folder read (use in @Bulk)
+macro index \er "<tag-pattern>~U<enter><tag-prefix><clear-flag>N<untag-pattern>~A<enter><sync-mailbox>" "mark all read"
+# move this message's sender: I = always important, B = always bulk
+macro index,pager I "<enter-command>unset pipe_decode<enter><pipe-message>mailsync triage important -<enter><enter-command>set pipe_decode<enter>" "sender: always important"
+macro index,pager B "<enter-command>unset pipe_decode<enter><pipe-message>mailsync triage bulk -<enter><enter-command>set pipe_decode<enter>" "sender: always bulk"
+```
+
+The daemon reclassifies within a second of an override.
 
 ## Newsletters (find and unsubscribe)
 

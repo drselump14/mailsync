@@ -63,6 +63,7 @@ Commands:
   token <account>               check that a token can be obtained (not printed)
   search [flags] query...       full-text search (see mailsync search -h; -i = interactive)
   show [--highlight q] FILE     print a message readably
+  triage [-a] | important|bulk|forget ADDR|-  INBOX split: important vs bulk (newsletters, notifications)
   newsletters [-i] | unsubscribe ADDR...  senders you can unsubscribe from; unsubscribe (one-click)
   ask [flags] question...       find mail from a question in any language (LLM writes the searches)
   index [update|status|rebuild|model] maintain the search index
@@ -140,6 +141,8 @@ func main() {
 		err = searchCmd(ctx, *cfgPath, args[1:])
 	case "ask":
 		err = askCmd(ctx, *cfgPath, args[1:])
+	case "triage":
+		err = triageCmd(ctx, *cfgPath, args[1:])
 	case "newsletters":
 		err = newslettersCmd(ctx, *cfgPath, args[1:])
 	case "show":

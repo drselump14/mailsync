@@ -17,10 +17,11 @@ var viewsEvery = time.Second
 // sync trigger.
 func NewViewsEngine(cfg *config.Config, d *Daemon, changed func(string, []string)) *views.Engine {
 	return &views.Engine{
-		Cfg:       cfg,
-		Root:      cfg.Views.Root,
-		StatePath: filepath.Join(filepath.Dir(cfg.Index.Path), "views.json"),
-		Log:       d.log.With("component", "views"),
+		Cfg:         cfg,
+		Root:        cfg.Views.Root,
+		StatePath:   filepath.Join(filepath.Dir(cfg.Index.Path), "views.json"),
+		SendersPath: filepath.Join(filepath.Dir(cfg.Index.Path), "senders.json"),
+		Log:         d.log.With("component", "views"),
 		Archive: func(a *config.Account, path string) error {
 			_, err := archive.ArchiveFile(cfg, a, path)
 			return err
@@ -71,7 +72,7 @@ func (d *Daemon) watchViews(ctx context.Context, cfg *config.Config, workers map
 			}
 		}
 	})
-	dirs := watchDirs(cfg)
+	dirs := append(watchDirs(cfg), eng.SendersPath) // overrides changed: reclassify
 	last := ""
 	t := time.NewTicker(viewsEvery)
 	defer t.Stop()

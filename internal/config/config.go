@@ -98,6 +98,10 @@ type Views struct {
 	// AllMailMaxAge keeps @All to mail sent (Date header) within this long;
 	// default 365d, 0 = everything. Mail clients load a whole folder.
 	AllMailMaxAge *Duration `toml:"all_mail_max_age" yaml:"all_mail_max_age"`
+	// Triage splits INBOX into @Important (read one by one) and @Bulk
+	// (newsletters, notifications: mark read in a batch). Per-sender
+	// overrides: mailsync triage important|bulk ADDR.
+	Triage bool `toml:"triage" yaml:"triage"`
 }
 
 // Index is mailsync's own full-text search index.
