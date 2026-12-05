@@ -269,13 +269,13 @@ mailsync triage senders               # your overrides (state dir: senders.json)
 
 ```muttrc
 folder-hook . 'unscore *; set sort=threads; set sort_aux=reverse-last-date-received; set index_format="%S %D %-18.18n %s"'
-folder-hook '[@]Inbox$' 'source ~/.local/state/mailsync/triage.muttrc; set sort=score; set sort_aux=reverse-last-date-received; set index_format="%S %D %@triage@ %-18.18n %s"'
+folder-hook '[@]Inbox$' 'source ~/.local/state/mailsync/triage.muttrc; set use_threads=reverse; set sort=reverse-score; set sort_aux=last-date-received; set index_format="%S %D %@triage@ %-18.18n %s"'
 # ,i / ,b: this sender is always important / always bulk, re-sorted at once (,r: mark unread bulk read)
 macro index,pager ,i "<enter-command>unset pipe_decode<enter><pipe-message>mailsync triage important -<enter><enter-command>set pipe_decode<enter><enter-command>source ~/.local/state/mailsync/triage.muttrc<enter>" "sender: always important"
 macro index,pager ,b "<enter-command>unset pipe_decode<enter><pipe-message>mailsync triage bulk -<enter><enter-command>set pipe_decode<enter><enter-command>source ~/.local/state/mailsync/triage.muttrc<enter>" "sender: always bulk"
 ```
 
-(`[@]`: a hook regex starting with `@` would be read as an alias shortcut. `sort=score` puts the highest score first.) neomutt reads the scores when you open the inbox; mail that arrives while it's open is placed by sender (overrides, robot addresses) until you reopen it, because neomutt scores can't match headers.
+(`[@]`: a hook regex starting with `@` would be read as an alias shortcut. `use_threads=reverse` + `sort=reverse-score` keeps threads (so theme rules like `~(~N)` still colour rows) with important threads on top, newest first.) neomutt reads the scores when you open the inbox; mail that arrives while it's open is placed by sender (overrides, robot addresses) until you reopen it, because neomutt scores can't match headers.
 
 ## Newsletters (find and unsubscribe)
 
