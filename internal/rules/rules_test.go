@@ -76,3 +76,22 @@ func TestBodyMatchReadsFile(t *testing.T) {
 		t.Fatal("matched unrelated body")
 	}
 }
+
+func TestNewsletterMatch(t *testing.T) {
+	yes, no := true, false
+	rs := compile(t,
+		config.Rule{Name: "newsletters", Match: config.RuleMatch{Newsletter: &yes}, Notify: &no, Actions: []string{"read"}},
+		config.Rule{Name: "personal", Match: config.RuleMatch{Newsletter: &no}},
+	)
+	news := &Msg{Raw: []byte("From: shop@x.jp\r\nList-Unsubscribe: <https://x.jp/u>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n\r\nセール\r\n")}
+	if p := Evaluate(rs, news, time.Now(), false); len(p.Rules) != 1 || p.Rules[0] != "newsletters" || p.Notify {
+		t.Errorf("newsletter: %+v", p)
+	}
+	if news.Unsubscribe == nil || !news.Unsubscribe.OneClick {
+		t.Errorf("plugins should get the unsubscribe info: %+v", news.Unsubscribe)
+	}
+	friend := &Msg{Raw: []byte("From: friend@x.jp\r\n\r\n明日会おう\r\n")}
+	if p := Evaluate(rs, friend, time.Now(), false); len(p.Rules) != 1 || p.Rules[0] != "personal" {
+		t.Errorf("personal: %+v", p)
+	}
+}

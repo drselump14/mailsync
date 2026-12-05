@@ -11,6 +11,7 @@ import (
 
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/msginfo"
+	"github.com/drselump14/mailsync/internal/newsletter"
 )
 
 // Msg is a new message as rules and plugins see it. Plugins get it as JSON
@@ -28,9 +29,34 @@ type Msg struct {
 	Preview   string    `json:"preview"`
 	OTP       string    `json:"otp,omitempty"` // one-time code, if found
 	Rule      string    `json:"rule,omitempty"`
+	// Unsubscribe: how to leave the list, when a rule asked whether this is
+	// a newsletter (or Newsletter was called).
+	Unsubscribe *newsletter.Info `json:"unsubscribe,omitempty"`
 
 	Raw  []byte  `json:"-"` // message data when there is no file (rules test from stdin)
 	body *string // decoded body, read on first use
+	data []byte  // file contents, read on first use
+}
+
+// Data returns the message file (or Raw), read once.
+func (m *Msg) Data() []byte {
+	if m.Raw != nil {
+		return m.Raw
+	}
+	if m.data == nil && m.Path != "" {
+		m.data, _ = os.ReadFile(m.Path)
+	}
+	return m.data
+}
+
+// Newsletter detects (once) whether the mail can be unsubscribed from, and
+// how; the result is also in m.Unsubscribe for plugins.
+func (m *Msg) Newsletter() newsletter.Info {
+	if m.Unsubscribe == nil {
+		i := newsletter.Detect(m.Data())
+		m.Unsubscribe = &i
+	}
+	return *m.Unsubscribe
 }
 
 // FromLine is "Name <addr>" (or whichever part is known).
@@ -47,10 +73,7 @@ func (m *Msg) FromLine() string {
 // Body returns the decoded text body (read from Path or Raw on first use).
 func (m *Msg) Body() string {
 	if m.body == nil {
-		data := m.Raw
-		if data == nil && m.Path != "" {
-			data, _ = os.ReadFile(m.Path)
-		}
+		data := m.Data()
 		b := ""
 		if data != nil {
 			b = msginfo.Extract(data, 64<<10).Body
@@ -111,7 +134,10 @@ func (r *Rule) Matches(m *Msg, now time.Time, ignoreAge bool) bool {
 			return false
 		}
 	}
-	// body last: it reads the file
+	// these last: they read the file
+	if mt.Newsletter != nil && *mt.Newsletter != m.Newsletter().Newsletter {
+		return false
+	}
 	return r.body == nil || r.body.MatchString(m.Body())
 }
 

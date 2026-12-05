@@ -164,6 +164,9 @@ type RuleMatch struct {
 	Subject string `toml:"subject" yaml:"subject"` //
 	Body    string `toml:"body" yaml:"body"`       // decoded text body
 	OTP     *bool  `toml:"otp" yaml:"otp"`         // a one-time code was found (or not)
+	// Newsletter: the mail offers a way to unsubscribe (List-Unsubscribe
+	// header, or unsubscribe wording in English/Japanese/Indonesian).
+	Newsletter *bool `toml:"newsletter" yaml:"newsletter"`
 	// MaxAge: only mail that arrived (server time) at most this long ago.
 	MaxAge *Duration `toml:"max_age" yaml:"max_age"`
 }

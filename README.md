@@ -244,6 +244,21 @@ With `command`, the CLI owns the model and its key (e.g. aichat's DeepSeek clien
 
 With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local model on an M1 Pro ~1–5 s (~20 s while the model loads).
 
+## Newsletters (find and unsubscribe)
+
+```sh
+mailsync newsletters                 # senders you can unsubscribe from, most mail first (last 180 days)
+mailsync newsletters -i              # interactive: space marks, u unsubscribes (asks y/n), o opens the page
+mailsync newsletters unsubscribe ADDR...   # asks per sender; -y to skip asking
+mailsync newsletters --days 365 --account caps --json
+```
+
+A newsletter is mail with a way out: a `List-Unsubscribe` header, or unsubscribe wording and a link in the body (English, Japanese, Indonesian: "unsubscribe", "配信停止", "配信の解除", "メール配信の設定", "berhenti berlangganan", …). Notification mail with an unsubscribe link (GitHub, GitLab, LinkedIn) is listed too.
+
+`HOW` says what unsubscribing does: **one-click** sends the RFC 8058 POST (no browser; if the sender refuses it, the page opens instead), **link** opens the unsubscribe page, **mailto** opens a mail to the list, **no link** means the mail mentions unsubscribing but no link was found (`enter` in `-i` shows the newest mail's path). Unsubscribes are recorded in `unsubscribed.json` in the state directory; a sender that keeps mailing shows `still sending (N since MM-DD)`.
+
+To file newsletters as they arrive, use the `newsletter: true` rule match below.
+
 ## Archiving from neomutt/mutt
 
 **Recommended: tag-based archiving, native in the mail client.** Set `notmuch.archive_tag: archive`, and bind `e` to a notmuch tag change:
@@ -450,8 +465,8 @@ on_new_mail:
     match: { otp: true, max_age: 10m }
     run: mailsync plugin otp       # instead of the plain new-mail notification
     notify: false
-  - name: newsletters
-    match: { from: '@producthunt\.com$' }
+  - name: newsletters               # anything you can unsubscribe from (English, Japanese, Indonesian)
+    match: { newsletter: true }
     notify: false
     actions: [read, archive]
   - name: boss
@@ -459,7 +474,7 @@ on_new_mail:
     sound: Sosumi
 ```
 
-- **`match`** — every field given must match. Regular expressions, case-insensitive: `account`, `folder` (server name, e.g. `INBOX`), `from` (the address or `Name <addr>`), `to` (To + Cc), `subject`, `body` (decoded text). Also `otp: true|false` (a one-time code was found) and `max_age` (arrival time).
+- **`match`** — every field given must match. Regular expressions, case-insensitive: `account`, `folder` (server name, e.g. `INBOX`), `from` (the address or `Name <addr>`), `to` (To + Cc), `subject`, `body` (decoded text). Also `otp: true|false` (a one-time code was found), `newsletter: true|false` (the mail offers a way to unsubscribe: a `List-Unsubscribe` header, or unsubscribe wording and link in the body: "unsubscribe", "opt out", "配信停止", "配信の解除", "メール配信の設定", "berhenti berlangganan", …; calendar invitations don't count), and `max_age` (arrival time).
 - **`notify: false`** — no new-mail notification for it. **`sound`** — a different notification sound.
 - **`actions`** — `read` (set \Seen), `flag`, `archive` (like `mailsync archive`). The change is synced to the server right away when the daemon runs (needs `push_flags` / `push_deletes` as usual).
 - **`run`** — a plugin: any command (`sh -c`). The message comes as JSON on stdin; `MAILSYNC_RULE`, `MAILSYNC_ACCOUNT` and `MAILSYNC_CONFIG` are set. Output is discarded (it may hold codes), a non-zero exit is logged. A leading `mailsync ` runs this same binary, so it works under launchd's PATH.
@@ -467,10 +482,11 @@ on_new_mail:
 ```json
 {"account":"work","folder":"INBOX","path":"/…/INBOX/new/1733…,U=123,FMD5=…:2,",
  "message_id":"<…>","from":"Example","from_addr":"no-reply@example.com","to":"you@example.com",
- "subject":"Your code","date":"2026-12-03T10:15:00+09:00","preview":"…","otp":"482913","rule":"otp"}
+ "subject":"Your code","date":"2026-12-03T10:15:00+09:00","preview":"…","otp":"482913","rule":"otp",
+ "unsubscribe":{"newsletter":true,"one_click":true,"url":"https://…","source":"header"}}
 ```
 
-`path` is the file as delivered; the client may have renamed it since (flags in the name), so look in `cur/` and `new/` for the same name before `:2,`.
+`unsubscribe` is there when a rule used `newsletter:`. `path` is the file as delivered; the client may have renamed it since (flags in the name), so look in `cur/` and `new/` for the same name before `:2,`.
 
 **Built-in plugin `mailsync plugin otp`** copies the code (`pbcopy`) and shows "Code 482913 · account" with sender and subject (`--no-clipboard`, `--no-notify`). One-time codes are detected locally, keyword based (English, Japanese, a few other languages): a 4–8 digit code (or a mixed code like `K7Q2ZP`) near "verification code", "one-time password", "認証コード", "ワンタイムパスワード", "OTP", ... Years, amounts, dates, times, postal codes, order and phone numbers, meeting passcodes (Zoom, Teams) and booking confirmation codes are skipped. Codes are never logged.
 

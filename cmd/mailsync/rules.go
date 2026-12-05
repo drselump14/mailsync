@@ -49,8 +49,18 @@ func rulesCmd(cfgPath string, args []string) error {
 			return err
 		}
 		p := rules.Evaluate(rs, m, time.Now(), true)
-		fmt.Printf("%s\n  account=%s folder=%s from=%q subject=%q otp=%s\n", f, m.Account, m.Folder,
-			m.FromLine(), m.Subject, maskOTP(m.OTP))
+		nl := m.Newsletter()
+		unsub := "no"
+		if nl.Newsletter {
+			unsub = nl.Source
+			if how := nl.Method(); how != "" {
+				unsub += ", " + how
+			} else {
+				unsub += ", no link found"
+			}
+		}
+		fmt.Printf("%s\n  account=%s folder=%s from=%q subject=%q otp=%s newsletter=%s\n", f, m.Account, m.Folder,
+			m.FromLine(), m.Subject, maskOTP(m.OTP), unsub)
 		if !p.Matched() {
 			fmt.Println("  no rule matches (default: notify)")
 			continue

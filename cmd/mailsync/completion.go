@@ -113,6 +113,7 @@ _mailsync() {
     'ctl:control the running daemon'
     'tui:live view of the daemon'
     'search:full-text search (any language, substrings)'
+    'newsletters:senders you can unsubscribe from (-i: interactive)'
     'ask:find mail from a question (LLM writes the searches)'
     'index:maintain the search index'
     'show:print a message readably'

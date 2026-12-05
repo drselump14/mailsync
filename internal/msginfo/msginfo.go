@@ -333,3 +333,51 @@ func truncate(s string, n int) string {
 	r := []rune(s)
 	return strings.TrimSpace(string(r[:n])) + "…"
 }
+
+// Part is one decoded text part of a message.
+type Part struct {
+	Type string // text/plain or text/html
+	Text string // decoded (charset, transfer encoding), HTML not stripped
+}
+
+// Parts returns the message's text parts, decoded, skipping attachments.
+// Each part keeps at most maxPart bytes.
+func Parts(data []byte, maxPart int) (textproto.MIMEHeader, []Part) {
+	m, err := mail.ReadMessage(bytes.NewReader(data))
+	if err != nil {
+		return nil, nil
+	}
+	body, _ := io.ReadAll(io.LimitReader(m.Body, 4<<20))
+	h := textproto.MIMEHeader(m.Header)
+	var out []Part
+	parts(h, body, 0, maxPart, &out)
+	return h, out
+}
+
+func parts(h textproto.MIMEHeader, body []byte, depth, max int, out *[]Part) {
+	if depth > 5 {
+		return
+	}
+	ctype, params, err := mime.ParseMediaType(h.Get("Content-Type"))
+	if err != nil {
+		ctype, params = "text/plain", map[string]string{"charset": "us-ascii"}
+	}
+	switch {
+	case strings.HasPrefix(ctype, "multipart/"):
+		mr := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+		for {
+			part, err := mr.NextRawPart()
+			if err != nil {
+				return
+			}
+			if strings.HasPrefix(strings.ToLower(part.Header.Get("Content-Disposition")), "attachment") {
+				continue
+			}
+			b, _ := io.ReadAll(io.LimitReader(part, 4<<20))
+			parts(part.Header, b, depth+1, max, out)
+		}
+	case ctype == "text/plain" || ctype == "text/html":
+		t := decodeBody(h.Get("Content-Transfer-Encoding"), params["charset"], body)
+		*out = append(*out, Part{Type: ctype, Text: truncateBytes(t, max)})
+	}
+}
