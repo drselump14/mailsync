@@ -246,7 +246,7 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 
 ## Triage (important vs bulk)
 
-With `views: {triage: true}` your one inbox sorts important mail (read one by one) above bulk mail (newsletters, notifications, automated mail: mark read in a batch). The daemon classifies every INBOX message and writes `triage.muttrc` in the state directory: neomutt scores (important 10, bulk 0; never negative, since neomutt deletes mail scored at or below `$score_threshold_delete`, default -1) and an index label (`%@triage@`: `imp` / `bulk`) and a `,r` macro that marks the unread bulk mail read.
+With `views: {triage: true}` your one inbox sorts important mail (read one by one) above bulk mail (newsletters, notifications, automated mail: mark read in a batch). The daemon classifies every INBOX message and writes `triage.muttrc` in the state directory: neomutt scores (important 10, bulk 0; never negative, since neomutt deletes mail scored at or below `$score_threshold_delete`, default -1) and an index label (`%@triage@`: `imp` / `bulk`) and an `A` macro that marks the unread bulk mail read.
 
 Mail is **bulk** when, in order:
 1. you said so for its sender (`mailsync triage bulk ADDR`; your `important` overrides win over everything below);
@@ -270,7 +270,7 @@ mailsync triage senders               # your overrides (state dir: senders.json)
 ```muttrc
 folder-hook . 'unscore *; set sort=threads; set sort_aux=reverse-last-date-received; set index_format="%S %D %-18.18n %s"'
 folder-hook '[@]Inbox$' 'source ~/.local/state/mailsync/triage.muttrc; set use_threads=reverse; set sort=reverse-score; set sort_aux=last-date-received; set index_format="%S %D %@triage@ %-18.18n %s"'
-# ,i / ,b: this sender is always important / always bulk, re-sorted at once (,r: mark unread bulk read)
+# ,i / ,b: this sender is always important / always bulk, re-sorted at once (A: mark unread bulk read)
 macro index,pager ,i "<enter-command>unset pipe_decode<enter><pipe-message>mailsync triage important -<enter><enter-command>set pipe_decode<enter><enter-command>source ~/.local/state/mailsync/triage.muttrc<enter>" "sender: always important"
 macro index,pager ,b "<enter-command>unset pipe_decode<enter><pipe-message>mailsync triage bulk -<enter><enter-command>set pipe_decode<enter><enter-command>source ~/.local/state/mailsync/triage.muttrc<enter>" "sender: always bulk"
 ```

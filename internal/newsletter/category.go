@@ -171,7 +171,7 @@ func Muttrc(s Senders, known map[string]Category) string {
 	// score can't use ~h (header) patterns: new mail from robot senders only.
 	fmt.Fprintf(&b, "score \"~f '%s'\" =0\nscore ~A =10\n", RobotPattern)
 	fmt.Fprintf(&b, "index-format-hook triage \"~f '%s'\" \"%s\"\nindex-format-hook triage ~A \"%s\"\n", RobotPattern, label(Bulk), label(Important))
-	// ,r: mark unread bulk mail read. Neomutt can't match a score, so
+	// A: mark unread bulk mail read. Neomutt can't match a score, so
 	// the pattern repeats the rules: known bulk mail and bulk senders,
 	// or the header rules unless known important or an important sender.
 	var imp, bulk []string
@@ -198,7 +198,7 @@ func Muttrc(s Senders, known map[string]Category) string {
 		rules = "(" + rules + " !(" + strings.Join(imp, "|") + "))"
 	}
 	pat := "~U (" + strings.Join(append(bulk, rules), "|") + ")"
-	fmt.Fprintf(&b, "macro index ,r \"<tag-pattern>%s<enter><tag-prefix><clear-flag>N<untag-pattern>~A<enter><sync-mailbox>\" \"mark unread bulk mail read (mailsync)\"\n", pat)
+	fmt.Fprintf(&b, "macro index A \"<tag-pattern>%s<enter><tag-prefix><clear-flag>N<untag-pattern>~A<enter><sync-mailbox>\" \"mark unread bulk mail read (mailsync)\"\n", pat)
 	return b.String()
 }
 
