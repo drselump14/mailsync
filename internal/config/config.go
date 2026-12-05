@@ -100,7 +100,7 @@ type Views struct {
 	AllMailMaxAge *Duration `toml:"all_mail_max_age" yaml:"all_mail_max_age"`
 	// Triage writes triage.muttrc (state dir): neomutt scores that put
 	// important INBOX mail above bulk (newsletters, notifications), and
-	// an Esc-r macro marking the bulk mail read. Per-sender overrides:
+	// a ,r macro marking the bulk mail read. Per-sender overrides:
 	// mailsync triage important|bulk ADDR.
 	Triage bool `toml:"triage" yaml:"triage"`
 }

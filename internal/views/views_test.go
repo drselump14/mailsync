@@ -286,7 +286,7 @@ func TestTriage(t *testing.T) {
 	f.run(e)
 	read := func() string { b, _ := os.ReadFile(e.TriageMuttrc()); return string(b) }
 	m := read()
-	for _, want := range []string{`score "~i 'news@x[.]jp'" =0`, `score "~i 'person@x[.]jp'" =10`, `macro index \er "<tag-pattern>~U (~i 'news@x[.]jp'|`} {
+	for _, want := range []string{`score "~i 'news@x[.]jp'" =0`, `score "~i 'person@x[.]jp'" =10`, `macro index ,r "<tag-pattern>~U (~i 'news@x[.]jp'|`, `index-format-hook triage "~i 'news@x[.]jp'" "bulk"`} {
 		if !strings.Contains(m, want) {
 			t.Errorf("triage.muttrc lacks %s:\n%s", want, m)
 		}
