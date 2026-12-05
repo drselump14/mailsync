@@ -1,6 +1,8 @@
 // Package searchui is mailsync's interactive mail search: a query line
 // with vim-style editing, live results (searched in-process as you type)
-// and a preview of the selected message.
+// and a preview of the selected message. In AI mode (ctrl-s) the line is
+// a question instead: enter sends it once to an LLM that writes the
+// searches.
 package searchui
 
 import (
@@ -22,14 +24,22 @@ import (
 // Searcher runs a query (newest: date order instead of relevance).
 type Searcher func(ctx context.Context, query string, newest bool) ([]index.Result, error)
 
-// Opener opens the chosen message (e.g. in neomutt).
-type Opener func(query, path string, newest bool) error
+// Opener opens the chosen message (e.g. in neomutt). shown is the result
+// list on screen when it can't be searched again from query (AI mode);
+// nil otherwise.
+type Opener func(query, path string, newest bool, shown []index.Result) error
+
+// Asker turns a question into searches (shown in the status line) and
+// their merged results.
+type Asker func(ctx context.Context, question string) (searches []string, rs []index.Result, err error)
 
 // Options configure Run.
 type Options struct {
 	Query  string
 	Search Searcher
 	Open   Opener
+	// Ask enables AI mode (ctrl-s); nil = no AI mode.
+	Ask Asker
 	// KeepOpen: ctrl-o opens the message and keeps searching (when the UI
 	// runs beside the mail client rather than in place of it).
 	KeepOpen bool
@@ -37,6 +47,7 @@ type Options struct {
 
 var (
 	sPrompt    = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
+	sAIPrompt  = lipgloss.NewStyle().Foreground(lipgloss.Color("13")).Bold(true)
 	sNormal    = lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(lipgloss.Color("11")).Bold(true)
 	sInsert    = lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(lipgloss.Color("10")).Bold(true)
 	sDim       = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
@@ -68,6 +79,14 @@ type (
 		path  string
 		lines []string // wrapped, unhighlighted
 		err   error
+	}
+	askMsg struct {
+		seq      int
+		question string
+		searches []string
+		rs       []index.Result
+		err      error
+		took     time.Duration
 	}
 	openedMsg struct {
 		err  error
@@ -104,6 +123,11 @@ type model struct {
 	// inList: in normal mode, the cursor is on the results (j/k move
 	// between messages) rather than on the query line.
 	inList bool
+
+	// AI mode: the line is a question, sent on enter (not as you type).
+	ai       bool
+	asked    string   // question the results on screen answer
+	searches []string // what the model searched for
 }
 
 // Run starts the UI (alternate screen) and returns when it is closed.
@@ -129,6 +153,13 @@ func spin() tea.Cmd {
 func (m *model) queryChanged() tea.Cmd {
 	m.seq++
 	seq := m.seq
+	if m.ai {
+		if m.cancel != nil {
+			m.cancel()
+		}
+		m.searching = false
+		return nil // asked on enter
+	}
 	m.highlightRe = termsRe(m.ed.String())
 	return tea.Tick(debounce, func(time.Time) tea.Msg { return tickMsg{seq} })
 }
@@ -161,6 +192,28 @@ func (m *model) startSearch(seq int) tea.Cmd {
 		t0 := time.Now()
 		rs, err := search(ctx, q, newest)
 		return resultsMsg{seq: seq, rs: rs, err: err, took: time.Since(t0)}
+	}
+}
+
+// startAsk sends the question to the LLM (once, on enter).
+func (m *model) startAsk() tea.Cmd {
+	if m.cancel != nil {
+		m.cancel()
+	}
+	q := strings.TrimSpace(m.ed.String())
+	if q == "" {
+		return nil
+	}
+	m.seq++
+	seq := m.seq
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancel = cancel
+	m.searching, m.err = true, nil
+	askFn := m.opt.Ask
+	return func() tea.Msg {
+		t0 := time.Now()
+		searches, rs, err := askFn(ctx, q)
+		return askMsg{seq: seq, question: q, searches: searches, rs: rs, err: err, took: time.Since(t0)}
 	}
 }
 
@@ -230,6 +283,26 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.rs, m.err, m.took, m.shownSeq = msg.rs, nil, msg.took, msg.seq
 		m.sel, m.top, m.pvScroll = 0, 0, 0
 		return m, m.loadPreview()
+	case askMsg:
+		if msg.seq != m.seq || !m.ai {
+			return m, nil // stale, or AI mode was left
+		}
+		m.searching = false
+		if msg.err != nil {
+			if msg.err != context.Canceled {
+				m.err = msg.err
+			}
+			return m, nil
+		}
+		m.rs, m.err, m.took, m.shownSeq = msg.rs, nil, msg.took, msg.seq
+		m.asked, m.searches = msg.question, msg.searches
+		m.highlightRe = termsRe(strings.Join(msg.searches, " "))
+		m.sel, m.top, m.pvScroll = 0, 0, 0
+		if len(m.rs) > 0 { // straight to the results
+			m.ed.toNormal()
+			m.inList = true
+		}
+		return m, m.loadPreview()
 	case previewMsg:
 		m.preview[msg.path] = msg
 		return m, nil
@@ -279,9 +352,13 @@ func (m *model) open(keep bool) tea.Cmd {
 		return nil
 	}
 	q, path, newest, open := m.ed.String(), m.rs[m.sel].Path, m.newest, m.opt.Open
+	var shown []index.Result
+	if m.ai {
+		shown = m.rs
+	}
 	quit := !keep || !m.opt.KeepOpen
 	m.flash = "opening…"
-	return func() tea.Msg { return openedMsg{err: open(q, path, newest), quit: quit} }
+	return func() tea.Msg { return openedMsg{err: open(q, path, newest, shown), quit: quit} }
 }
 
 func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -311,6 +388,9 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+c":
 		return m, tea.Quit
 	case "enter":
+		if m.ai && !m.inList && strings.TrimSpace(m.ed.String()) != m.asked {
+			return m, m.startAsk() // a new question
+		}
 		if !m.inList { // from the query line to the results
 			if !m.ed.normal {
 				m.ed.toNormal()
@@ -322,8 +402,7 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+o":
 		return m, m.open(true)
 	case "ctrl+s":
-		m.newest = !m.newest
-		return m, m.queryChanged()
+		return m, m.toggleAI()
 	case "pgdown", "ctrl+f":
 		if m.ed.normal || key == "pgdown" {
 			m.pvScroll += max(1, m.previewHeight()-2)
@@ -388,6 +467,31 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.queryChanged()
 	}
 	return m, cmd
+}
+
+// toggleAI switches between live keyword search and AI mode. Entering AI
+// mode keeps the text, to be sent with enter; leaving it searches the
+// line as typed.
+func (m *model) toggleAI() tea.Cmd {
+	if m.opt.Ask == nil {
+		m.flash = "AI mode is off (no ask LLM configured)"
+		return nil
+	}
+	m.ai = !m.ai
+	m.asked, m.searches, m.err = "", nil, nil
+	m.inList = false
+	if m.ai {
+		if m.cancel != nil {
+			m.cancel()
+		}
+		m.rs, m.searching = nil, false
+		m.highlightRe = nil
+		m.ed.toInsert()
+		m.ed.cur = len(m.ed.text)
+		m.seq++
+		return nil
+	}
+	return m.queryChanged()
 }
 
 // listKey handles normal-mode keys while the cursor is on the results.
@@ -471,17 +575,25 @@ func (m *model) View() string {
 	default:
 		line.WriteString(sCursor.Render(" "))
 	}
-	b.WriteString(ansi.Truncate(mode+" "+sPrompt.Render("search›")+" "+line.String(), w, "…") + "\n")
+	prompt := sPrompt.Render("search›")
+	if m.ai {
+		prompt = sAIPrompt.Render("ask AI›")
+	}
+	b.WriteString(ansi.Truncate(mode+" "+prompt+" "+line.String(), w, "…") + "\n")
 
 	// status line
-	sortName := "newest first"
-	if !m.newest {
-		sortName = "best match"
-	}
 	var status string
 	switch {
 	case m.err != nil:
 		status = sErr.Render(m.err.Error())
+	case m.ai && m.searching:
+		status = "asking AI…"
+	case m.ai && m.asked == "":
+		status = sDim.Render("type a question in any language · enter: ask")
+	case m.ai && len(m.rs) == 0:
+		status = "nothing found · " + sDim.Render(strings.Join(m.searches, " | "))
+	case m.ai:
+		status = fmt.Sprintf("%d/%d · %s · ", m.sel+1, len(m.rs), m.took.Round(100*time.Millisecond)) + sDim.Render(strings.Join(m.searches, " | "))
 	case strings.TrimSpace(m.ed.String()) == "":
 		status = sDim.Render("type to search · from: to: subject: account: folder: is:unread after:YYYY-MM-DD -word \"phrase\"")
 	default:
@@ -493,12 +605,17 @@ func (m *model) View() string {
 	if m.searching {
 		status = spinner[m.frame%len(spinner)] + " " + status
 	}
-	hint := sortName + " · enter/↓: results · ctrl-s sort"
+	hint := "enter/↓: results · ctrl-s AI"
 	switch {
 	case m.ed.normal && m.inList:
-		hint = sortName + " · j/k move · enter open · ctrl-o keep · i or / edit · ctrl-s sort · q quit"
+		hint = "j/k move · enter open · ctrl-o keep · i or / edit · ctrl-s AI · q quit"
 	case m.ed.normal:
-		hint = sortName + " · j/enter: results · i edit · q quit"
+		hint = "j/enter: results · i edit · ctrl-s AI · q quit"
+	case m.ai:
+		hint = "enter: ask · ctrl-s: back to search"
+	}
+	if m.ai {
+		hint = strings.Replace(hint, "ctrl-s AI", "ctrl-s search", 1)
 	}
 	right := sDim.Render(hint)
 	if m.flash != "" {

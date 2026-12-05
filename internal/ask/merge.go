@@ -1,6 +1,7 @@
 package ask
 
 import (
+	"context"
 	"sort"
 
 	"github.com/drselump14/mailsync/internal/index"
@@ -63,4 +64,59 @@ func Merge(lists [][]index.Result, k int, newest bool) []index.Result {
 		sort.SliceStable(out, func(i, j int) bool { return out[i].Date.After(out[j].Date) })
 	}
 	return out
+}
+
+// Search runs one query on the index (index.Index.SearchSorted).
+type Search func(ctx context.Context, query string, limit int, newest bool) ([]index.Result, error)
+
+// PerSearch is how many results each of a plan's searches contributes
+// before merging.
+const PerSearch = 30
+
+// Found is the outcome of Find.
+type Found struct {
+	Plan     Plan
+	Raw      string         // the model's reply
+	Hits     []int          // results per search (-1: the search failed)
+	Results  []index.Result // merged, at most n
+	Fallback bool           // the plan found nothing (or the reply was unusable): the question was searched as typed
+}
+
+// Find asks llm for searches, runs them and merges the results. An LLM
+// that can't be reached is an error; an unusable reply falls back to
+// searching the question as typed.
+func Find(ctx context.Context, llm LLM, search Search, question string, accounts []string, n int) (Found, error) {
+	var f Found
+	plan, raw, err := Rewrite(ctx, llm, question, accounts)
+	f.Raw = raw
+	if err != nil {
+		if raw == "" || ctx.Err() != nil {
+			return f, err
+		}
+		plan = Plan{Queries: []string{question}, Sort: "relevance"}
+		f.Fallback = true
+	}
+	f.Plan = plan
+	var lists [][]index.Result
+	for _, q := range plan.Queries {
+		rs, err := search(ctx, q, PerSearch, plan.Newest())
+		if err != nil {
+			if ctx.Err() != nil {
+				return f, ctx.Err()
+			}
+			f.Hits = append(f.Hits, -1)
+			continue
+		}
+		f.Hits = append(f.Hits, len(rs))
+		lists = append(lists, rs)
+	}
+	f.Results = Merge(lists, n, plan.Newest())
+	if len(f.Results) == 0 && !f.Fallback {
+		// The searches missed: the question itself still gets
+		// meaning-based matches.
+		if rs, err := search(ctx, question, n, false); err == nil {
+			f.Results, f.Fallback = rs, true
+		}
+	}
+	return f, nil
 }

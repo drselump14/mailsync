@@ -15,10 +15,6 @@ import (
 	"github.com/drselump14/mailsync/internal/index"
 )
 
-// perSearch is how many results each of the plan's searches contributes
-// before merging.
-const perSearch = 30
-
 // askCmd: mailsync ask [flags] question...
 func askCmd(ctx context.Context, cfgPath string, args []string) error {
 	fs := flag.NewFlagSet("ask", flag.ContinueOnError)
@@ -49,21 +45,9 @@ func askCmd(ctx context.Context, cfgPath string, args []string) error {
 	if err != nil {
 		return err
 	}
-	c := &ask.Client{Endpoint: cfg.Ask.Endpoint, Model: cfg.Ask.Model}
-	if *endpoint != "" {
-		c.Endpoint = *endpoint
-	}
-	if *model != "" {
-		c.Model = *model
-	}
-	if c.APIKey, err = keyFrom(ctx, cfg.Ask.APIKeyCmd); err != nil {
-		return fmt.Errorf("ask.api_key_cmd: %w", err)
-	}
-	var llm ask.LLM = c
-	label := func() string { return c.Model }
-	if cfg.Ask.Command != "" && *endpoint == "" && *model == "" {
-		llm = &ask.Command{Cmd: cfg.Ask.Command}
-		label = func() string { return cfg.Ask.Command }
+	llm, label, err := askLLM(ctx, cfg, *endpoint, *model)
+	if err != nil {
+		return err
 	}
 	logf := func(format string, a ...any) {
 		if *verbose {
@@ -83,43 +67,24 @@ func askCmd(ctx context.Context, cfgPath string, args []string) error {
 		x.Embedder = m
 	}
 
-	// 1. Question -> searches.
 	t0 := time.Now()
-	plan, raw, err := ask.Rewrite(ctx, llm, question, accountNames(cfg))
-	if raw != "" {
-		logf("model reply: %s", strings.Join(strings.Fields(raw), " "))
+	f, err := ask.Find(ctx, llm, x.SearchSorted, question, accountNames(cfg), *n)
+	if f.Raw != "" {
+		logf("model reply: %s", strings.Join(strings.Fields(f.Raw), " "))
 	}
 	if err != nil {
-		if ctx.Err() != nil || strings.Contains(err.Error(), "LLM endpoint") || strings.Contains(err.Error(), "LLM command") {
-			return err
-		}
-		logf("unusable reply (%v); searching the question as typed", err)
-		plan = ask.Plan{Queries: []string{question}, Sort: "relevance"}
+		return err
 	}
-	logf("searches by %s (%s, %s):", label(), plan.Sort, time.Since(t0).Round(time.Millisecond))
-
-	// 2. Searches -> messages.
-	t1 := time.Now()
-	var lists [][]index.Result
-	for _, q := range plan.Queries {
-		rs, err := x.SearchSorted(ctx, q, perSearch, plan.Newest())
-		if err != nil {
-			logf("  %-44s  error: %v", q, err)
-			continue
-		}
-		logf("  %-44s  %d", q, len(rs))
-		lists = append(lists, rs)
-	}
-	found := ask.Merge(lists, *n, plan.Newest())
-	if len(found) == 0 && plan.Queries[0] != question {
-		// The model's searches missed: the question itself still gets
-		// meaning-based matches.
-		if rs, err := x.SearchSorted(ctx, question, *n, false); err == nil {
-			logf("  %-44s  %d (fallback: the question as typed)", question, len(rs))
-			found = rs
+	logf("searches by %s (%s, %s):", label, f.Plan.Sort, time.Since(t0).Round(time.Millisecond))
+	for i, q := range f.Plan.Queries {
+		if i < len(f.Hits) {
+			logf("  %-44s  %d", q, f.Hits[i])
 		}
 	}
-	took := time.Since(t1)
+	if f.Fallback {
+		logf("  (nothing usable: searched the question as typed)")
+	}
+	found := f.Results
 	if *mdir != "" {
 		return writeResults(*mdir, found, question, time.Since(t0))
 	}
@@ -128,7 +93,7 @@ func askCmd(ctx context.Context, cfgPath string, args []string) error {
 		return nil
 	}
 	if !*verbose {
-		fmt.Fprintf(os.Stderr, "searched: %s\n", strings.Join(plan.Queries, "  |  "))
+		fmt.Fprintf(os.Stderr, "searched: %s\n", strings.Join(f.Plan.Queries, "  |  "))
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	for _, r := range found {
@@ -138,8 +103,32 @@ func askCmd(ctx context.Context, cfgPath string, args []string) error {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.Date.Format("2006-01-02"), r.Account, clip(fromName(r.From), 22), clip(r.Subject, 60), clip(r.Snippet, 60))
 	}
 	tw.Flush()
-	logf("%d message(s); search %s, total %s", len(found), took.Round(time.Millisecond), time.Since(t0).Round(time.Millisecond))
+	logf("%d message(s) in %s", len(found), time.Since(t0).Round(time.Millisecond))
 	return nil
+}
+
+// askLLM is the LLM that writes the searches: ask.command, or the
+// OpenAI-compatible endpoint (always, when endpoint or model is given).
+// label names it for logs.
+func askLLM(ctx context.Context, cfg *config.Config, endpoint, model string) (llm ask.LLM, label string, err error) {
+	if cfg.Ask.Command != "" && endpoint == "" && model == "" {
+		return &ask.Command{Cmd: cfg.Ask.Command}, cfg.Ask.Command, nil
+	}
+	c := &ask.Client{Endpoint: cfg.Ask.Endpoint, Model: cfg.Ask.Model}
+	if endpoint != "" {
+		c.Endpoint = endpoint
+	}
+	if model != "" {
+		c.Model = model
+	}
+	if c.APIKey, err = keyFrom(ctx, cfg.Ask.APIKeyCmd); err != nil {
+		return nil, "", fmt.Errorf("ask.api_key_cmd: %w", err)
+	}
+	label = c.Model
+	if label == "" {
+		label = c.Endpoint
+	}
+	return c, label, nil
 }
 
 // keyFrom runs a *_key_cmd and returns its trimmed output; "" = no key.

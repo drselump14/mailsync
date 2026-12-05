@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/drselump14/mailsync/internal/ask"
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/index"
 	"github.com/drselump14/mailsync/internal/msginfo"
@@ -137,6 +138,25 @@ func isearchLoop(ctx context.Context, cfg *config.Config, muttrc string, o isear
 		defer m.Close()
 		x.Embedder = m
 	}
+	// AI mode (ctrl-s): the LLM is set up once; its key command (if any)
+	// runs when the UI starts, not on every question.
+	var asker searchui.Asker
+	if llm, _, err := askLLM(ctx, cfg, "", ""); err == nil {
+		accounts := accountNames(cfg)
+		asker = func(ctx context.Context, question string) ([]string, []index.Result, error) {
+			f, err := ask.Find(ctx, llm, x.SearchSorted, question, accounts, 100)
+			if err != nil {
+				return nil, nil, err
+			}
+			searches := f.Plan.Queries
+			if f.Fallback {
+				searches = []string{"(as typed) " + question}
+			}
+			return searches, f.Results, nil
+		}
+	} else {
+		isearchLog(cfg, "ai mode off: %v", err)
+	}
 	target, to := os.Getenv("MAILSYNC_NEOMUTT_WINDOW"), os.Getenv("MAILSYNC_KITTY_TO")
 	terminal := !o.inner && !o.fromMutt // from a shell: open neomutt ourselves
 	var chosenID string
@@ -145,10 +165,13 @@ func isearchLoop(ctx context.Context, cfg *config.Config, muttrc string, o isear
 		Search: func(ctx context.Context, q string, newest bool) ([]index.Result, error) {
 			return x.SearchSorted(ctx, q, 300, newest)
 		},
-		Open: func(q, path string, newest bool) error {
-			rs, err := x.SearchSorted(ctx, q, 500, newest)
-			if err != nil {
-				return err
+		Open: func(q, path string, newest bool, shown []index.Result) error {
+			rs := shown
+			if rs == nil {
+				var err error
+				if rs, err = x.SearchSorted(ctx, q, 500, newest); err != nil {
+					return err
+				}
 			}
 			if terminal {
 				if err := writeResults(o.maildir, rs, q, 0); err != nil {
@@ -169,6 +192,7 @@ func isearchLoop(ctx context.Context, cfg *config.Config, muttrc string, o isear
 			}
 			return nil
 		},
+		Ask:      asker,
 		KeepOpen: target != "", // beside neomutt, ctrl-o keeps searching
 	})
 	if err != nil || !terminal || chosenID == "" {

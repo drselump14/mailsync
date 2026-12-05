@@ -139,7 +139,8 @@ Query syntax: words (all must match), `"phrase"`, `-exclude`, `a OR b`, `from:` 
 ### Interactive search (kitty overlay)
 
 `mailsync search -i` opens mailsync's own search UI (bubbletea, no external tools):
-- Results update as you type, newest first. **ctrl-s** switches to best match first. `≈` marks mail matched by meaning only.
+- Results update as you type, newest first. `≈` marks mail matched by meaning only.
+- **ctrl-s** switches to AI mode (`ask AI›`): type a question in any language and press **enter**. The LLM is asked once (not as you type), the status line shows the searches it wrote, and the results work as usual (preview, open in neomutt). **ctrl-s** again returns to keyword search. See [Ask](#ask-find-mail-from-a-question) for the LLM setup.
 - A preview of the selected message shows below the list, with your search words highlighted.
 - The cursor is either on the query line or in the results (`LIST`):
   - **enter** (or `j` in normal mode) moves from the query line down to the results.
@@ -216,6 +217,8 @@ searched: "Google Cloud" invoice account:caps  |  GCP billing account:caps
 
 1. **Rewrite:** the LLM gets only the question and your account names, never mail. It returns 2–4 searches and a sort order (`newest` for "latest/next/last month"). It writes no dates: small models turn "latest" into a date filter that hides last month's mail.
 2. **Search:** each search runs on the index (hybrid, as `mailsync search`, 30 results each). The lists are merged by reciprocal rank fusion, so mail found by several searches comes first, and the top `-n` (default 15) are listed. If nothing matches, the question itself is searched.
+
+The same is in the interactive search (`mailsync search -i`, or `\` in neomutt) as AI mode: press **ctrl-s**.
 
 `mailsync ask` lists mail and doesn't answer the question: a small local model reading mail misattributes amounts and misreads dates, and a remote one would receive your mail. Read the results, or open them with `--maildir DIR` in neomutt as with `mailsync search`.
 
