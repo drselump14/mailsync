@@ -53,6 +53,7 @@ type Config struct {
 	Index     Index  `toml:"index" yaml:"index"`
 	Views     Views  `toml:"views" yaml:"views"`
 	API       API    `toml:"api" yaml:"api"`
+	Ask       Ask    `toml:"ask" yaml:"ask"`
 	// OAuth: oama-style settings (encryption + services) inline, instead of
 	// a separate ~/.config/oama/config.yaml. Token storage stays oama's.
 	OAuth    *oauth.Configuration `toml:"oauth" yaml:"oauth"`
@@ -66,6 +67,16 @@ type API struct {
 	// (`mailsync api token --generate`). Required unless listening on loopback.
 	TokenCmd string `toml:"token_cmd" yaml:"token_cmd"`
 	CORS     string `toml:"cors_origin" yaml:"cors_origin"` // Access-Control-Allow-Origin, e.g. "*"
+}
+
+// Ask is `mailsync ask`: questions answered from your mail by a local LLM
+// behind an OpenAI-compatible API (Osaurus, Ollama, LM Studio, llama.cpp).
+type Ask struct {
+	// Endpoint is the API base URL; default http://localhost:1337/v1
+	// (Osaurus). Ollama: http://localhost:11434/v1.
+	Endpoint string `toml:"endpoint" yaml:"endpoint"`
+	// Model id; default: the first model the endpoint lists.
+	Model string `toml:"model" yaml:"model"`
 }
 
 // Views are cross-account maildirs of hard links (@Inbox, @Unread,
@@ -369,6 +380,9 @@ func (c *Config) normalize() error {
 	}
 	c.Index.Model = expand(c.Index.Model)
 	c.Index.Embedd = expand(c.Index.Embedd)
+	if c.Ask.Endpoint == "" {
+		c.Ask.Endpoint = "http://localhost:1337/v1"
+	}
 	ps := &c.Postsync
 	if ps.Notifier == "" {
 		ps.Notifier = "terminal-notifier"

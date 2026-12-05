@@ -63,6 +63,7 @@ Commands:
   token <account>               check that a token can be obtained (not printed)
   search [flags] query...       full-text search (see mailsync search -h; -i = interactive)
   show [--highlight q] FILE     print a message readably
+  ask [flags] question...       answer a question from your mail with a local LLM (ask.endpoint)
   index [update|status|rebuild|model] maintain the search index
   views [sync|status]           cross-account maildir views (@Inbox @Unread @Flagged @Sent)
   address <query>               address completion (mutt/neomutt query_command)
@@ -136,6 +137,8 @@ func main() {
 		err = viewsCmd(*cfgPath, args[1:])
 	case "search":
 		err = searchCmd(ctx, *cfgPath, args[1:])
+	case "ask":
+		err = askCmd(ctx, *cfgPath, args[1:])
 	case "show":
 		err = showCmd(args[1:])
 	case "index":

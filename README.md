@@ -203,6 +203,31 @@ index:
 
 Each message gets one 256-dimension vector, computed from its subject and the first 2,000 characters of its body. Vectors are stored int8-quantized in the index (~260 bytes per message, ~65 MB for 253k). Embedding 253k messages takes a few minutes; a hybrid search takes ~0.25 s.
 
+## Ask (answers from your mail, local LLM)
+
+`mailsync ask` answers a question from your mail, in any language, citing the messages it used:
+
+```
+$ mailsync ask nomor resi yamato terakhir
+Nomor resi Yamato terakhir adalah 4434-4516-1386 [2].
+
+[2] 2026-12-04  cakmet  ヤマト運輸株式会社  お荷物お届け完了のお知らせ
+```
+
+1. **Rewrite:** the LLM turns the question into 2–4 keyword searches in the language the mail is written in (an Indonesian question about a Japanese bill becomes `電気料金 OR 電気ご使用量`), plus a sort order (`newest` for "latest/next"). It writes no dates: small models turn "latest" into a date filter that hides last month's mail.
+2. **Retrieve:** each search runs on the index (hybrid, as `mailsync search`, 30 results each). The lists are merged by reciprocal rank fusion, so mail found by several searches comes first, and the top `-n` (default 8) are kept. If the searches find nothing, the question itself is searched.
+3. **Answer:** the LLM gets those messages (date, sender, subject, the first `-body` bytes, default 2000) and answers with `[n]` citations, or says the mail doesn't contain the answer.
+
+The LLM is any OpenAI-compatible API on your machine, [Osaurus](https://osaurus.ai) by default:
+
+```yaml
+ask:
+  endpoint: http://localhost:1337/v1   # Ollama: http://localhost:11434/v1
+  model: qwen3-4b-instruct-2507-4bit   # default: the first model the endpoint lists
+```
+
+`-v` shows the searches, the messages found and timings. With a 4B model on an M1 Pro, an answer takes ~5–25 s (the first call also loads the model). It reads facts well (amounts, dates, tracking numbers); check the cited mail for anything that matters.
+
 ## Archiving from neomutt/mutt
 
 **Recommended: tag-based archiving, native in the mail client.** Set `notmuch.archive_tag: archive`, and bind `e` to a notmuch tag change:
