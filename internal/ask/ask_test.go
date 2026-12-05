@@ -118,3 +118,17 @@ func TestClientHTTPError(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestCommand(t *testing.T) {
+	// The command sees system prompt + question on stdin; here it echoes
+	// a plan built from the last line.
+	c := &Command{Cmd: `tail -n 1 | sed 's/^Q: \(.*\)$/{"queries": ["\1"], "sort": "newest"}/'`}
+	p, raw, err := Rewrite(context.Background(), c, "電気料金", []string{"caps"})
+	if err != nil || p.Queries[0] != "電気料金" || !p.Newest() {
+		t.Fatalf("Rewrite = %+v (raw %q), %v", p, raw, err)
+	}
+	_, err = (&Command{Cmd: "echo boom >&2; exit 3"}).Chat(context.Background(), nil, 0)
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("err = %v", err)
+	}
+}

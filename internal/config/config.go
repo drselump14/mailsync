@@ -80,6 +80,10 @@ type Ask struct {
 	Model string `toml:"model" yaml:"model"`
 	// APIKeyCmd prints a bearer token; "" = none (local servers).
 	APIKeyCmd string `toml:"api_key_cmd" yaml:"api_key_cmd"`
+	// Command, when set, is used instead of Endpoint: a shell command that
+	// reads the prompt on stdin and prints the reply, e.g.
+	// `aichat -S -m deepseek:deepseek-chat`.
+	Command string `toml:"command" yaml:"command"`
 }
 
 // Views are cross-account maildirs of hard links (@Inbox, @Unread,

@@ -44,7 +44,7 @@ Q: berapa tagihan AWS bulan ini?
 // Rewrite asks the model for a Plan, and returns its raw reply too (for
 // -vv). A reply that isn't usable JSON is an error; callers fall back to
 // searching the question as typed.
-func Rewrite(ctx context.Context, c *Client, question string, accounts []string) (Plan, string, error) {
+func Rewrite(ctx context.Context, c LLM, question string, accounts []string) (Plan, string, error) {
 	acc := "(unknown)"
 	if len(accounts) > 0 {
 		acc = strings.Join(accounts, ", ")

@@ -226,7 +226,10 @@ ask:
   endpoint: http://localhost:1337/v1   # Ollama: http://localhost:11434/v1, DeepSeek: https://api.deepseek.com/v1
   model: qwen3-4b-instruct-2507-4bit   # default: the first model the endpoint lists
   # api_key_cmd: op read op://Private/DeepSeek/credential   # bearer token, for remote APIs
+  # command: aichat -S -m deepseek:deepseek-chat   # instead of endpoint: any CLI that reads the prompt on stdin
 ```
+
+With `command`, the CLI owns the model and its key (e.g. aichat's DeepSeek client). `-endpoint`/`-model` on the command line bypass it, e.g. to compare with the local model.
 
 `-v` shows the model's raw reply, each search's hit count and timings. With a 4B model on an M1 Pro the rewrite takes ~1–5 s (~20 s while the model loads), the searches ~2 s.
 

@@ -25,8 +25,8 @@ func askCmd(ctx context.Context, cfgPath string, args []string) error {
 	n := fs.Int("n", 15, "messages to list")
 	mdir := fs.String("maildir", "", "write the results as a maildir of symlinks (for neomutt/mutt)")
 	verbose := fs.Bool("v", false, "show the model's raw reply, each search's hit count and timings")
-	model := fs.String("model", "", "model id (default: ask.model, else the endpoint's first model)")
-	endpoint := fs.String("endpoint", "", "OpenAI-compatible base URL (default: ask.endpoint)")
+	model := fs.String("model", "", "model id at the endpoint (default: ask.model, else the endpoint's first model); skips ask.command")
+	endpoint := fs.String("endpoint", "", "OpenAI-compatible base URL (default: ask.endpoint); skips ask.command")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: mailsync ask [flags] question...\n\n"+
 			"Finds mail from a question in any language: an LLM turns the question into\n"+
@@ -59,6 +59,12 @@ func askCmd(ctx context.Context, cfgPath string, args []string) error {
 	if c.APIKey, err = keyFrom(ctx, cfg.Ask.APIKeyCmd); err != nil {
 		return fmt.Errorf("ask.api_key_cmd: %w", err)
 	}
+	var llm ask.LLM = c
+	label := func() string { return c.Model }
+	if cfg.Ask.Command != "" && *endpoint == "" && *model == "" {
+		llm = &ask.Command{Cmd: cfg.Ask.Command}
+		label = func() string { return cfg.Ask.Command }
+	}
 	logf := func(format string, a ...any) {
 		if *verbose {
 			fmt.Fprintf(os.Stderr, format+"\n", a...)
@@ -79,18 +85,18 @@ func askCmd(ctx context.Context, cfgPath string, args []string) error {
 
 	// 1. Question -> searches.
 	t0 := time.Now()
-	plan, raw, err := ask.Rewrite(ctx, c, question, accountNames(cfg))
+	plan, raw, err := ask.Rewrite(ctx, llm, question, accountNames(cfg))
 	if raw != "" {
 		logf("model reply: %s", strings.Join(strings.Fields(raw), " "))
 	}
 	if err != nil {
-		if ctx.Err() != nil || strings.Contains(err.Error(), "LLM endpoint") {
+		if ctx.Err() != nil || strings.Contains(err.Error(), "LLM endpoint") || strings.Contains(err.Error(), "LLM command") {
 			return err
 		}
 		logf("unusable reply (%v); searching the question as typed", err)
 		plan = ask.Plan{Queries: []string{question}, Sort: "relevance"}
 	}
-	logf("searches by %s (%s, %s):", c.Model, plan.Sort, time.Since(t0).Round(time.Millisecond))
+	logf("searches by %s (%s, %s):", label(), plan.Sort, time.Since(t0).Round(time.Millisecond))
 
 	// 2. Searches -> messages.
 	t1 := time.Now()
