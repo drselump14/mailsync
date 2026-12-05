@@ -30,8 +30,8 @@ type Searcher func(ctx context.Context, query string, newest bool) ([]index.Resu
 type Opener func(query, path string, newest bool, shown []index.Result) error
 
 // Asker turns a question into searches (shown in the status line) and
-// their merged results.
-type Asker func(ctx context.Context, question string) (searches []string, rs []index.Result, err error)
+// their ranked results; rs[:best] are the best matches, the rest weaker.
+type Asker func(ctx context.Context, question string) (searches []string, rs []index.Result, best int, err error)
 
 // Options configure Run.
 type Options struct {
@@ -85,6 +85,7 @@ type (
 		question string
 		searches []string
 		rs       []index.Result
+		best     int
 		err      error
 		took     time.Duration
 	}
@@ -128,6 +129,7 @@ type model struct {
 	ai       bool
 	asked    string   // question the results on screen answer
 	searches []string // what the model searched for
+	best     int      // rs[:best] are the best matches (AI mode)
 }
 
 // Run starts the UI (alternate screen) and returns when it is closed.
@@ -212,8 +214,8 @@ func (m *model) startAsk() tea.Cmd {
 	askFn := m.opt.Ask
 	return func() tea.Msg {
 		t0 := time.Now()
-		searches, rs, err := askFn(ctx, q)
-		return askMsg{seq: seq, question: q, searches: searches, rs: rs, err: err, took: time.Since(t0)}
+		searches, rs, best, err := askFn(ctx, q)
+		return askMsg{seq: seq, question: q, searches: searches, rs: rs, best: best, err: err, took: time.Since(t0)}
 	}
 }
 
@@ -295,7 +297,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.rs, m.err, m.took, m.shownSeq = msg.rs, nil, msg.took, msg.seq
-		m.asked, m.searches = msg.question, msg.searches
+		m.asked, m.searches, m.best = msg.question, msg.searches, msg.best
 		m.highlightRe = termsRe(strings.Join(msg.searches, " "))
 		m.sel, m.top, m.pvScroll = 0, 0, 0
 		if len(m.rs) > 0 { // straight to the results
@@ -593,7 +595,7 @@ func (m *model) View() string {
 	case m.ai && len(m.rs) == 0:
 		status = "nothing found · " + sDim.Render(strings.Join(m.searches, " | "))
 	case m.ai:
-		status = fmt.Sprintf("%d/%d · %s · ", m.sel+1, len(m.rs), m.took.Round(100*time.Millisecond)) + sDim.Render(strings.Join(m.searches, " | "))
+		status = fmt.Sprintf("%d/%d · %d best · %s · ", m.sel+1, len(m.rs), m.best, m.took.Round(100*time.Millisecond)) + sDim.Render(strings.Join(m.searches, " | "))
 	case strings.TrimSpace(m.ed.String()) == "":
 		status = sDim.Render("type to search · from: to: subject: account: folder: is:unread after:YYYY-MM-DD -word \"phrase\"")
 	default:
@@ -631,7 +633,8 @@ func (m *model) View() string {
 			b.WriteString("\n")
 			continue
 		}
-		b.WriteString(m.row(m.rs[i], i == m.sel, m.inList, w) + "\n")
+		weak := m.ai && i >= m.best // below the best matches: dimmed
+		b.WriteString(m.row(m.rs[i], i == m.sel, m.inList, weak, w) + "\n")
 	}
 
 	// preview
@@ -674,11 +677,14 @@ func (m *model) previewLine(l string, n, w int) string {
 	return ansi.Truncate(l, w, "")
 }
 
-func (m *model) row(r index.Result, sel, active bool, w int) string {
+func (m *model) row(r index.Result, sel, active, weak bool, w int) string {
 	unread := !strings.Contains(r.Flags, "S")
 	text := lipgloss.NewStyle()
 	if unread {
 		text = sBold
+	}
+	if weak {
+		text = sDim
 	}
 	mark, markSt := "  ", lipgloss.NewStyle()
 	if r.Semantic {

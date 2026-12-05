@@ -262,6 +262,7 @@ func (x *Index) Update(ctx context.Context, srcs []Source, progress func(done, t
 
 // Result is one matching message (deduplicated by Message-ID).
 type Result struct {
+	ID                                      int64 // index row id
 	Path, Account, Folder, MessageID, Flags string
 	Subject, From, Snippet                  string
 	Date                                    time.Time
@@ -549,6 +550,7 @@ func (x *Index) details(ctx context.Context, ids []int64, match string, byID map
 				return err
 			}
 			r.Date = time.Unix(date, 0)
+			r.ID = id
 			byID[id] = r
 		}
 		r2.Close()

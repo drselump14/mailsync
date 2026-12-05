@@ -33,9 +33,9 @@ func TestAIMode(t *testing.T) {
 				searched = append(searched, q)
 				return nil, nil
 			},
-			Ask: func(_ context.Context, q string) ([]string, []index.Result, error) {
+			Ask: func(_ context.Context, q string) ([]string, []index.Result, int, error) {
 				asked = append(asked, q)
-				return []string{`account:caps "Google Cloud" invoice`}, []index.Result{invoice}, nil
+				return []string{`account:caps "Google Cloud" invoice`}, []index.Result{invoice}, 1, nil
 			},
 			Open: func(_, path string, _ bool, shown []index.Result) error {
 				opened = shown
@@ -97,9 +97,9 @@ func TestAIModeAsksCurrentLine(t *testing.T) {
 	m := &model{
 		opt: Options{
 			Search: func(context.Context, string, bool) ([]index.Result, error) { return nil, nil },
-			Ask: func(_ context.Context, q string) ([]string, []index.Result, error) {
+			Ask: func(_ context.Context, q string) ([]string, []index.Result, int, error) {
 				asked = append(asked, q)
-				return []string{"x"}, []index.Result{{Path: "/m/1"}}, nil
+				return []string{"x"}, []index.Result{{Path: "/m/1"}}, 1, nil
 			},
 		},
 		newest: true, preview: map[string]previewMsg{}, width: 100, height: 30,

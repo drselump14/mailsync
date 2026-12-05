@@ -215,10 +215,18 @@ searched: "Google Cloud" invoice account:caps  |  GCP billing account:caps
 2026-11-02  caps  Google Payments  Google Cloud Platform & APIs: Your invoice is available for…
 ```
 
-1. **Rewrite:** the LLM gets only the question and your account names, never mail. It returns 2–4 searches and a sort order (`newest` for "latest/next/last month"). It writes no dates: small models turn "latest" into a date filter that hides last month's mail.
-2. **Search:** each search runs on the index (hybrid, as `mailsync search`, 30 results each). The lists are merged by reciprocal rank fusion, so mail found by several searches comes first, and the top `-n` (default 15) are listed. If nothing matches, the question itself is searched.
+1. **Rewrite:** the LLM gets only the question, your account names and a calendar of periods (today, last week, last month, this year…). It returns 2–4 searches, a sort order (`newest` for "latest/next"), and a date range only when the question names a period ("bulan lalu", "in 2025"). Dates are copied from that calendar, not computed by the model. "Latest" never becomes a date filter, and a bill *for* last month also searches this month, since that's when it arrives.
+2. **Search:** every search returns all its matches (ids only; ~1–3 s for all searches together), plus up to 50 messages close in meaning.
+3. **Rank:** each search is weighted by how specific it is, `ln(all mail / its matches)`: `電気料金` (102 matches, weight 7.8) counts about twice as much as `請求` (4,785 matches, weight 4.0). A message scores the sum of the weights of the searches that found it; meaning-based matches count as one more search, as strong as the broadest one. Mail within 80% of the best score are the **best matches**, listed first (newest first when the question wants the latest); the rest follows by score under `── weaker matches ──` (dimmed in the interactive search).
 
-The same is in the interactive search (`mailsync search -i`, or `\` in neomutt) as AI mode: press **ctrl-s**.
+`-v` shows each search with its match count and weight:
+
+```
+searches by aichat -S -m deepseek:deepseek-chat (newest, 875ms):
+  電気料金 OR 電気ご使用量       102 matches  weight 7.8
+  請求 OR ご請求              4785 matches  weight 4.0
+  東京電力 OR 東京ガス          248 matches  weight 6.9
+```
 
 `mailsync ask` lists mail and doesn't answer the question: a small local model reading mail misattributes amounts and misreads dates, and a remote one would receive your mail. Read the results, or open them with `--maildir DIR` in neomutt as with `mailsync search`.
 
@@ -234,7 +242,7 @@ ask:
 
 With `command`, the CLI owns the model and its key (e.g. aichat's DeepSeek client). `-endpoint`/`-model` on the command line bypass it, e.g. to compare with the local model.
 
-`-v` shows the model's raw reply, each search's hit count and timings. With a 4B model on an M1 Pro the rewrite takes ~1–5 s (~20 s while the model loads), the searches ~2 s.
+With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local model on an M1 Pro ~1–5 s (~20 s while the model loads).
 
 ## Archiving from neomutt/mutt
 

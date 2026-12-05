@@ -68,21 +68,24 @@ func askCmd(ctx context.Context, cfgPath string, args []string) error {
 	}
 
 	t0 := time.Now()
-	f, err := ask.Find(ctx, llm, x.SearchSorted, question, accountNames(cfg), *n)
+	f, err := ask.Find(ctx, llm, x, question, accountNames(cfg), *n, time.Now())
 	if f.Raw != "" {
 		logf("model reply: %s", strings.Join(strings.Fields(f.Raw), " "))
 	}
 	if err != nil {
 		return err
 	}
-	logf("searches by %s (%s, %s):", label, f.Plan.Sort, time.Since(t0).Round(time.Millisecond))
-	for i, q := range f.Plan.Queries {
-		if i < len(f.Hits) {
-			logf("  %-44s  %d", q, f.Hits[i])
+	logf("searches by %s (%s, %s):", label, f.Plan.Sort, f.LLMTook.Round(time.Millisecond))
+	for i, q := range f.Searches {
+		if f.Hits[i] < 0 {
+			logf("  %-56s  error", q)
+		} else {
+			logf("  %-56s  %6d matches  weight %.1f", q, f.Hits[i], f.Weights[i])
 		}
 	}
+	logf("  %-56s  %6d", "(similar in meaning)", f.Similar)
 	if f.Fallback {
-		logf("  (nothing usable: searched the question as typed)")
+		logf("  (unusable reply: searched the question as typed)")
 	}
 	found := f.Results
 	if *mdir != "" {
@@ -93,17 +96,21 @@ func askCmd(ctx context.Context, cfgPath string, args []string) error {
 		return nil
 	}
 	if !*verbose {
-		fmt.Fprintf(os.Stderr, "searched: %s\n", strings.Join(f.Plan.Queries, "  |  "))
+		fmt.Fprintf(os.Stderr, "searched: %s\n", strings.Join(f.Searches, "  |  "))
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	for _, r := range found {
+	for i, r := range found {
+		if i == f.Core && i > 0 {
+			tw.Flush()
+			fmt.Println("── weaker matches ──")
+		}
 		if r.Semantic {
 			r.Snippet = "≈ " + r.Snippet
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.Date.Format("2006-01-02"), r.Account, clip(fromName(r.From), 22), clip(r.Subject, 60), clip(r.Snippet, 60))
 	}
 	tw.Flush()
-	logf("%d message(s) in %s", len(found), time.Since(t0).Round(time.Millisecond))
+	logf("%d message(s), %d best; total %s", len(found), f.Core, time.Since(t0).Round(time.Millisecond))
 	return nil
 }
 

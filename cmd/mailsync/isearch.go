@@ -143,16 +143,16 @@ func isearchLoop(ctx context.Context, cfg *config.Config, muttrc string, o isear
 	var asker searchui.Asker
 	if llm, _, err := askLLM(ctx, cfg, "", ""); err == nil {
 		accounts := accountNames(cfg)
-		asker = func(ctx context.Context, question string) ([]string, []index.Result, error) {
-			f, err := ask.Find(ctx, llm, x.SearchSorted, question, accounts, 100)
+		asker = func(ctx context.Context, question string) ([]string, []index.Result, int, error) {
+			f, err := ask.Find(ctx, llm, x, question, accounts, 100, time.Now())
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, 0, err
 			}
-			searches := f.Plan.Queries
+			searches := f.Searches
 			if f.Fallback {
 				searches = []string{"(as typed) " + question}
 			}
-			return searches, f.Results, nil
+			return searches, f.Results, f.Core, nil
 		}
 	} else {
 		isearchLog(cfg, "ai mode off: %v", err)
