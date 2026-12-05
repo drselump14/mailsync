@@ -217,7 +217,7 @@ searched: "Google Cloud" invoice account:caps  |  GCP billing account:caps
 
 1. **Rewrite:** the LLM gets only the question, your account names and a calendar of periods (today, last week, last month, this year…). It returns 2–4 searches, a sort order (`newest` for "latest/next"), and a date range only when the question names a period ("bulan lalu", "in 2025"). Dates are copied from that calendar, not computed by the model. "Latest" never becomes a date filter, and a bill *for* last month also searches this month, since that's when it arrives.
 2. **Search:** every search returns all its matches (ids only; ~1–3 s for all searches together), plus up to 50 messages close in meaning.
-3. **Rank:** each search is weighted by how specific it is, `ln(all mail / its matches)`: `電気料金` (102 matches, weight 7.8) counts about twice as much as `請求` (4,785 matches, weight 4.0). A message scores the sum of the weights of the searches that found it; meaning-based matches count as one more search, as strong as the broadest one. Mail within 80% of the best score are the **best matches**, listed first (newest first when the question wants the latest); the rest follows by score under `── weaker matches ──` (dimmed in the interactive search).
+3. **Rank:** each search is weighted by how specific it is, `ln(all mail / its matches)`: `電気料金` (102 matches, weight 7.8) counts about twice as much as `請求` (4,785 matches, weight 4.0). A message scores the sum of the weights of the searches that found it. Similarity in meaning only breaks ties, and mail found only by meaning comes after every keyword match (otherwise 50 similar-sounding Amazon orders can bury the 6 mails from the shop you asked about). Mail within 80% of the best score are the **best matches**, listed first (newest first when the question wants the latest); the rest follows by score under `── weaker matches ──` (dimmed in the interactive search).
 
 `-v` shows each search with its match count and weight:
 
@@ -240,7 +240,7 @@ ask:
   # command: aichat -S -m deepseek:deepseek-chat   # instead of endpoint: any CLI that reads the prompt on stdin
 ```
 
-With `command`, the CLI owns the model and its key (e.g. aichat's DeepSeek client). `-endpoint`/`-model` on the command line bypass it, e.g. to compare with the local model.
+With `command`, the CLI owns the model and its key (e.g. aichat's DeepSeek client). Pin the temperature to 0, or the searches change from run to run: with aichat, a role file `~/.config/aichat/roles/mailsync-ask.md` with `model: deepseek:deepseek-chat` and `temperature: 0` in its front matter, and `command: aichat -S -r mailsync-ask`. Dates a model writes into a search (`after:…`) are lifted out and applied to every search. `-endpoint`/`-model` on the command line bypass it, e.g. to compare with the local model.
 
 With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local model on an M1 Pro ~1–5 s (~20 s while the model loads).
 

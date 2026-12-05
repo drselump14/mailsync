@@ -111,7 +111,25 @@ func ParsePlan(reply string) (Plan, error) {
 	seen := map[string]bool{}
 	var qs []string
 	for _, q := range p.Queries {
-		q = strings.Join(strings.Fields(q), " ")
+		// Models sometimes write the date range into a search: lift it
+		// into the plan, so it applies to every search.
+		var words []string
+		for _, w := range strings.Fields(q) {
+			if d, ok := strings.CutPrefix(w, "after:"); ok {
+				if p.After == "" {
+					p.After = d
+				}
+				continue
+			}
+			if d, ok := strings.CutPrefix(w, "before:"); ok {
+				if p.Before == "" {
+					p.Before = d
+				}
+				continue
+			}
+			words = append(words, w)
+		}
+		q = strings.Join(words, " ")
 		if q == "" || seen[q] {
 			continue
 		}

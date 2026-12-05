@@ -29,6 +29,8 @@ func TestParsePlan(t *testing.T) {
 		{"no queries", `{"queries": [], "sort": "newest"}`, Plan{}, true},
 		{"dates kept", `{"queries": ["a"], "after": "2026-11-01", "before": "2026-12-01"}`,
 			Plan{Queries: []string{"a"}, Sort: "relevance", After: "2026-11-01", Before: "2026-12-01"}, false},
+		{"dates in a search lifted into the plan", `{"queries": ["account:caps invoice after:2026-11-01 before:2026-12-01", "GCP billing"]}`,
+			Plan{Queries: []string{"account:caps invoice", "GCP billing"}, Sort: "relevance", After: "2026-11-01", Before: "2026-12-01"}, false},
 		{"bad dates dropped", `{"queries": ["a"], "after": "last month", "before": "2026-13-01"}`,
 			Plan{Queries: []string{"a"}, Sort: "relevance"}, false},
 	} {
@@ -160,27 +162,44 @@ func TestRank(t *testing.T) {
 	weights := []float64{7.8, 4.0, 6.5}
 	sim := []index.Hit{hit("yamato", 29), hit("bill-oct", 1)}
 
-	got, core := Rank(lists, weights, sim, 4.0, true)
-	// Best matches newest first (bill-oct also matched by meaning: still
-	// a best match, ordered by date), then the rest by score.
-	// paidy (broad search) and yamato (meaning) tie at 4.0: newer first.
-	if k := keys(got); k != "bill-nov,bill-oct,gas-ad,nojima,yamato,paidy" || core != 2 {
+	got, core := Rank(lists, weights, sim, true)
+	// Best matches newest first, then the rest by score; yamato (meaning
+	// only) last even though it's recent.
+	if k := keys(got); k != "bill-nov,bill-oct,gas-ad,nojima,paidy,yamato" || core != 2 {
 		t.Errorf("newest: %s (best %d)", k, core)
 	}
-	if got[4].Keyword || !got[5].Keyword {
-		t.Errorf("only yamato was found by meaning alone: %+v", got[4:])
+	if last := got[len(got)-1]; last.Keyword() || !last.Similar {
+		t.Errorf("yamato: %+v", last)
 	}
 
-	got, core = Rank(lists, weights, sim, 4.0, false)
-	if k := keys(got); k != "bill-oct,bill-nov,gas-ad,nojima,yamato,paidy" || core != 2 {
+	// By relevance: the bills tie on score; bill-oct is also similar in
+	// meaning, which breaks the tie.
+	got, core = Rank(lists, weights, sim, false)
+	if k := keys(got); k != "bill-oct,bill-nov,gas-ad,nojima,paidy,yamato" || core != 2 {
 		t.Errorf("relevance: %s (best %d)", k, core)
 	}
 
 	// One search: every match scores the same, so all are best matches,
 	// newest first.
-	got, core = Rank([][]index.Hit{{hit("a", 1), hit("b", 9)}}, []float64{3}, nil, 3, true)
+	got, core = Rank([][]index.Hit{{hit("a", 1), hit("b", 9)}}, []float64{3}, nil, true)
 	if k := keys(got); k != "b,a" || core != 2 {
 		t.Errorf("single search: %s (best %d)", k, core)
+	}
+}
+
+func TestRankMeaningNeverOutranksKeywords(t *testing.T) {
+	// The Sariraya case: one search finds the shop's mail; newer Amazon
+	// orders are only similar in meaning.
+	lists := [][]index.Hit{{hit("sariraya-paid", 3), hit("sariraya-check", 2)}, nil}
+	sim := []index.Hit{hit("amazon-1", 29), hit("amazon-2", 28)}
+	got, core := Rank(lists, []float64{10.7, 0}, sim, true)
+	if k := keys(got); k != "sariraya-paid,sariraya-check,amazon-1,amazon-2" || core != 2 {
+		t.Errorf("%s (best %d)", k, core)
+	}
+	// Nothing found by keywords: meaning-based matches, none "best".
+	got, core = Rank([][]index.Hit{nil}, []float64{0}, sim, true)
+	if k := keys(got); k != "amazon-1,amazon-2" || core != 0 {
+		t.Errorf("meaning only: %s (best %d)", k, core)
 	}
 }
 

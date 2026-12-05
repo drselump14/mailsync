@@ -19,8 +19,8 @@ type Index interface {
 }
 
 const (
-	// similarK is how many meaning-based matches join the scoring, as
-	// one more search.
+	// similarK is how many meaning-based matches join the ranking (as
+	// tie-breakers, and after all keyword matches).
 	similarK = 50
 	// coreFrac: mail scoring at least this share of the best score is a
 	// best match; the rest is listed after it as weaker matches.
@@ -47,11 +47,11 @@ type Found struct {
 //  2. A search's weight is ln(all mail / its matches): a specific search
 //     (電気料金, 102 matches) counts more than a broad one (請求, 4,785).
 //     A message scores the sum of the weights of the searches that found
-//     it. Meaning-based matches count as one more search, as strong as
-//     the broadest one.
+//     it.
 //  3. Mail within coreFrac of the best score is the best matches: newest
 //     first when the plan asks for the latest, else by score. The rest
-//     follows by score.
+//     follows by score; similarity in meaning only breaks ties, and mail
+//     found only by meaning comes last.
 //
 // An LLM that can't be reached is an error; an unusable reply falls back
 // to searching the question as typed.
@@ -73,7 +73,6 @@ func Find(ctx context.Context, llm LLM, x Index, question string, accounts []str
 		total = 1
 	}
 	var lists [][]index.Hit
-	minW := math.Inf(1)
 	for _, q := range plan.Queries {
 		q = plan.Filter(q)
 		f.Searches = append(f.Searches, q)
@@ -89,12 +88,6 @@ func Find(ctx context.Context, llm LLM, x Index, question string, accounts []str
 		w := weight(total, len(hits))
 		f.Hits, f.Weights = append(f.Hits, len(hits)), append(f.Weights, w)
 		lists = append(lists, hits)
-		if len(hits) > 0 {
-			minW = min(minW, w)
-		}
-	}
-	if math.IsInf(minW, 1) {
-		minW = 1
 	}
 	semQuery := plan.Filter(strings.Join(plan.Queries, " "))
 	sim, err := x.Similar(ctx, semQuery, similarK)
@@ -103,7 +96,7 @@ func Find(ctx context.Context, llm LLM, x Index, question string, accounts []str
 	}
 	f.Similar = len(sim)
 
-	ranked, core := Rank(lists, f.Weights, sim, minW, plan.Newest())
+	ranked, core := Rank(lists, f.Weights, sim, plan.Newest())
 	if len(ranked) > n {
 		ranked = ranked[:n]
 	}
@@ -118,7 +111,7 @@ func Find(ctx context.Context, llm LLM, x Index, question string, accounts []str
 	}
 	kw := map[int64]bool{}
 	for _, r := range ranked {
-		kw[r.ID] = r.Keyword
+		kw[r.ID] = r.Keyword()
 	}
 	for i := range rs {
 		rs[i].Semantic = !kw[rs[i].ID]
@@ -140,41 +133,45 @@ type Ranked struct {
 	ID      int64
 	Key     string
 	Date    time.Time
-	Score   float64
-	Keyword bool // found by a keyword search (not only by meaning)
+	Score   float64 // sum of the weights of the keyword searches that found it
+	Similar bool    // also (or only) found by meaning
 }
 
-// Rank scores the messages of lists (one per search, with weights) plus
-// meaning-based matches (simWeight), and orders them: the best matches
-// (within coreFrac of the top score) first, newest first when asked,
-// then the rest by score. It returns the order and how many are best
-// matches.
-func Rank(lists [][]index.Hit, weights []float64, sim []index.Hit, simWeight float64, newest bool) ([]Ranked, int) {
+// Keyword reports whether a keyword search found it.
+func (r Ranked) Keyword() bool { return r.Score > 0 }
+
+// Rank scores the messages of lists (one per keyword search, with
+// weights) and orders them: the best matches (within coreFrac of the top
+// score) first, newest first when asked, then the rest by score. Mail
+// similar in meaning only breaks ties, and mail found only by meaning
+// comes last: it must never outrank a keyword match (50 meaning-based
+// Amazon orders once buried the 6 Sariraya mails a search found). It
+// returns the order and how many are best matches.
+func Rank(lists [][]index.Hit, weights []float64, sim []index.Hit, newest bool) ([]Ranked, int) {
 	byKey := map[string]*Ranked{}
 	var order []*Ranked
-	add := func(h index.Hit, w float64, keyword bool) {
+	get := func(h index.Hit) *Ranked {
 		r, ok := byKey[h.Key]
 		if !ok {
 			r = &Ranked{ID: h.ID, Key: h.Key, Date: h.Date}
 			byKey[h.Key] = r
 			order = append(order, r)
 		}
-		r.Score += w
-		r.Keyword = r.Keyword || keyword
+		return r
 	}
 	for i, hits := range lists {
 		for _, h := range hits {
-			add(h, weights[i], true)
+			get(h).Score += weights[i]
 		}
 	}
 	for _, h := range sim {
-		add(h, simWeight, false)
+		get(h).Similar = true
 	}
 	best := 0.0
 	for _, r := range order {
 		best = max(best, r.Score)
 	}
-	isCore := func(r *Ranked) bool { return r.Score >= coreFrac*best-1e-9 }
+	isCore := func(r *Ranked) bool { return best > 0 && r.Score >= coreFrac*best-1e-9 }
 	sort.SliceStable(order, func(i, j int) bool {
 		a, b := order[i], order[j]
 		if ca, cb := isCore(a), isCore(b); ca != cb {
@@ -185,6 +182,9 @@ func Rank(lists [][]index.Hit, weights []float64, sim []index.Hit, simWeight flo
 		}
 		if a.Score != b.Score {
 			return a.Score > b.Score
+		}
+		if a.Similar != b.Similar {
+			return a.Similar
 		}
 		return a.Date.After(b.Date)
 	})
