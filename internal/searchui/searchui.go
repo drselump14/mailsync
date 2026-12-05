@@ -470,8 +470,8 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 // toggleAI switches between live keyword search and AI mode. Entering AI
-// mode keeps the text, to be sent with enter; leaving it searches the
-// line as typed.
+// mode asks the line right away (if any); later edits are asked with
+// enter. Leaving it searches the line as typed.
 func (m *model) toggleAI() tea.Cmd {
 	if m.opt.Ask == nil {
 		m.flash = "AI mode is off (no ask LLM configured)"
@@ -489,7 +489,7 @@ func (m *model) toggleAI() tea.Cmd {
 		m.ed.toInsert()
 		m.ed.cur = len(m.ed.text)
 		m.seq++
-		return nil
+		return m.startAsk() // nil when the line is empty
 	}
 	return m.queryChanged()
 }

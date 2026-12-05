@@ -63,7 +63,7 @@ func TestMerge(t *testing.T) {
 	if got := ids(Merge(lists, 2, false)); got != "bill,ad" {
 		t.Errorf("relevance: %s", got)
 	}
-	if got := ids(Merge(lists, 3, true)); got != "other,ad,bill" {
+	if got := ids(Merge(lists, 3, true)); got != "bill,other,ad" { // found by all searches first
 		t.Errorf("newest: %s", got)
 	}
 	// No Message-ID: path is the key.

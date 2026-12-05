@@ -91,3 +91,26 @@ func TestAIModeUnavailable(t *testing.T) {
 		t.Fatalf("ai=%v flash=%q", m.ai, m.flash)
 	}
 }
+
+func TestAIModeAsksCurrentLine(t *testing.T) {
+	var asked []string
+	m := &model{
+		opt: Options{
+			Search: func(context.Context, string, bool) ([]index.Result, error) { return nil, nil },
+			Ask: func(_ context.Context, q string) ([]string, []index.Result, error) {
+				asked = append(asked, q)
+				return []string{"x"}, []index.Result{{Path: "/m/1"}}, nil
+			},
+		},
+		newest: true, preview: map[string]previewMsg{}, width: 100, height: 30,
+	}
+	m.ed.set("tagihan gcp caps")
+	cmd := press(m, "ctrl+s")
+	if cmd == nil {
+		t.Fatal("ctrl-s with text on the line did not ask")
+	}
+	m.Update(cmd())
+	if len(asked) != 1 || asked[0] != "tagihan gcp caps" || len(m.rs) != 1 || !m.inList {
+		t.Fatalf("asked %q, rs=%d inList=%v", asked, len(m.rs), m.inList)
+	}
+}

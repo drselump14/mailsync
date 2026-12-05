@@ -12,13 +12,14 @@ import (
 const rrfK = 60
 
 // Merge fuses the result lists of a Plan's searches into at most k
-// messages: ranked by reciprocal rank fusion (copies of one message, by
-// Message-ID or else path, count once per list), then newest first when
-// asked.
+// messages, ranked by reciprocal rank fusion (copies of one message, by
+// Message-ID or else path, count once per list). With newest, those k are
+// ordered by how many searches found them, then newest first.
 func Merge(lists [][]index.Result, k int, newest bool) []index.Result {
 	type hit struct {
 		r     index.Result
 		score float64
+		lists int // searches that found it
 		first int // order of first sighting, for stable ties
 	}
 	hits := map[string]*hit{}
@@ -41,6 +42,7 @@ func Merge(lists [][]index.Result, k int, newest bool) []index.Result {
 				hits[key] = h
 			}
 			h.score += 1 / float64(rrfK+rank+1)
+			h.lists++
 		}
 	}
 	all := make([]*hit, 0, len(hits))
@@ -56,12 +58,20 @@ func Merge(lists [][]index.Result, k int, newest bool) []index.Result {
 	if len(all) > k {
 		all = all[:k]
 	}
+	if newest {
+		// Newest first among mail found by the most searches, then the
+		// next group: a recent ad that matched one broad search must not
+		// sit above the bill all searches found.
+		sort.SliceStable(all, func(i, j int) bool {
+			if all[i].lists != all[j].lists {
+				return all[i].lists > all[j].lists
+			}
+			return all[i].r.Date.After(all[j].r.Date)
+		})
+	}
 	out := make([]index.Result, len(all))
 	for i, h := range all {
 		out[i] = h.r
-	}
-	if newest {
-		sort.SliceStable(out, func(i, j int) bool { return out[i].Date.After(out[j].Date) })
 	}
 	return out
 }
@@ -71,7 +81,7 @@ type Search func(ctx context.Context, query string, limit int, newest bool) ([]i
 
 // PerSearch is how many results each of a plan's searches contributes
 // before merging.
-const PerSearch = 30
+const PerSearch = 100
 
 // Found is the outcome of Find.
 type Found struct {
