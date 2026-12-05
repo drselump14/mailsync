@@ -43,6 +43,9 @@ func stateFile(cfg *config.Config, name string) string {
 	return filepath.Join(filepath.Dir(cfg.Index.Path), name)
 }
 
+// overlayEnv is passed from our environment to the kitty overlay.
+var overlayEnv = []string{"PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"}
+
 type isearchOpts struct {
 	maildir, pane, query string
 	inner                bool
@@ -95,11 +98,19 @@ func isearch(ctx context.Context, cfg *config.Config, cfgPath string, o isearchO
 			to, win := focusedKitty(ctx, kitty)
 			isearchLog(cfg, "launch: focused=%s@%s env KITTY_WINDOW_ID=%q", win, to, os.Getenv("KITTY_WINDOW_ID"))
 			if win != "" {
-				// New kitty windows get kitty's environment, not ours
-				// (e.g. PATH for mailsync's own tools): pass PATH along.
+				// New kitty windows get kitty's environment, not ours: pass
+				// along what the tools we run need. PATH finds them; the
+				// XDG dirs locate their config (aichat without
+				// XDG_CONFIG_HOME reads ~/Library/Application Support,
+				// where the ask role doesn't exist).
 				args := []string{"@", "--to", to, "launch", "--title", "mail search", "--cwd", "current",
 					"--next-to", "id:" + win, "--env", "MAILSYNC_NEOMUTT_WINDOW=" + win,
-					"--env", "MAILSYNC_KITTY_TO=" + to, "--env", "PATH=" + os.Getenv("PATH")}
+					"--env", "MAILSYNC_KITTY_TO=" + to}
+				for _, k := range overlayEnv {
+					if v, ok := os.LookupEnv(k); ok {
+						args = append(args, "--env", k+"="+v)
+					}
+				}
 				if o.pane == "overlay" {
 					args = append(args, "--type", "overlay")
 				} else {
