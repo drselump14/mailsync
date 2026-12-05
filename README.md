@@ -272,9 +272,9 @@ mailsync triage senders               # your overrides (state dir: senders.json)
 named-mailboxes "Important" "+@Important" "Bulk" "+@Bulk"
 # Esc r: mark every message in the folder read (use in @Bulk)
 macro index \er "<tag-pattern>~U<enter><tag-prefix><clear-flag>N<untag-pattern>~A<enter><sync-mailbox>" "mark all read"
-# move this message's sender: I = always important, B = always bulk
-macro index,pager I "<enter-command>unset pipe_decode<enter><pipe-message>mailsync triage important -<enter><enter-command>set pipe_decode<enter>" "sender: always important"
-macro index,pager B "<enter-command>unset pipe_decode<enter><pipe-message>mailsync triage bulk -<enter><enter-command>set pipe_decode<enter>" "sender: always bulk"
+# Esc i = this sender always important, Esc b = always bulk (B is often sidebar-toggle-visible)
+macro index,pager \ei "<enter-command>unset pipe_decode<enter><pipe-message>mailsync triage important -<enter><enter-command>set pipe_decode<enter>" "sender: always important"
+macro index,pager \eb "<enter-command>unset pipe_decode<enter><pipe-message>mailsync triage bulk -<enter><enter-command>set pipe_decode<enter>" "sender: always bulk"
 ```
 
 The daemon reclassifies within a second of an override.
