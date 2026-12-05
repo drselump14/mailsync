@@ -193,11 +193,6 @@ func Muttrc(s Senders, known map[string]Category) string {
 			}
 		}
 	}
-	// Grey out bulk mail (unless flagged, tagged or deleted). Colour
-	// patterns can't use ~h either: known mail, senders, robot senders.
-	if p := colorPattern(bulk, imp); p != "" {
-		fmt.Fprintf(&b, "color index color250 default \"%s ~U\"\ncolor index color243 default \"%s !~U\"\n", p, p)
-	}
 	rules := "(" + strings.Join(bulkRules, "|") + ")"
 	if len(imp) > 0 {
 		rules = "(" + rules + " !(" + strings.Join(imp, "|") + "))"
@@ -255,13 +250,4 @@ func literal(s string) (string, bool) {
 		}
 	}
 	return b.String(), s != ""
-}
-
-func colorPattern(bulk, imp []string) string {
-	robot := "(~f '" + RobotPattern + "'"
-	if len(imp) > 0 {
-		robot += " !(" + strings.Join(imp, "|") + ")"
-	}
-	robot += ")"
-	return "(" + strings.Join(append(append([]string{}, bulk...), robot), "|") + ") !~F !~T !~D"
 }
