@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/mail"
 	"os"
 	"path/filepath"
@@ -160,7 +161,16 @@ func triageSet(cfgPath, what string, args []string) error {
 			fmt.Printf("%s: always %s\n", key, what)
 		}
 	}
-	return s.Save(path)
+	if err := s.Save(path); err != nil {
+		return err
+	}
+	if !cfg.Views.Triage {
+		return nil
+	}
+	// Rewrite the neomutt scores now (the daemon would within a second),
+	// so a macro can source them right away.
+	e := &views.Engine{Cfg: cfg, SendersPath: path, Log: slog.New(slog.DiscardHandler)}
+	return e.WriteTriage()
 }
 
 // triageKey: the address, or "@domain" (from an address or a domain).

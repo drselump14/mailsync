@@ -2,10 +2,12 @@ package newsletter
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/textproto"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/drselump14/mailsync/internal/msginfo"
@@ -101,7 +103,8 @@ func Classify(data []byte, s Senders) (c Category, why string) {
 			return Bulk, "mentions " + strings.ToLower(m)
 		}
 	}
-	if local, _, _ := strings.Cut(addr, "@"); robotRe.MatchString(local) {
+	if robotRe.MatchString(addr) {
+		local, _, _ := strings.Cut(addr, "@")
 		return Bulk, "sender " + local + "@"
 	}
 	return Important, "default"
@@ -110,7 +113,7 @@ func Classify(data []byte, s Senders) (c Category, why string) {
 // robotRe: sender names of automated mail (no-reply@, notifications@,
 // shipment-tracking@ …). Bills often come from such addresses too: mark
 // those senders important (mailsync triage important ADDR).
-var robotRe = regexp.MustCompile(`(?i)^(?:.*no-?reply.*|.*do-?not-?reply.*|notifications?|notify|alerts?|info|news(?:letter)?|mailer(?:-daemon)?|auto-confirm|shipment-tracking|order-update|updates?)$`)
+var robotRe = regexp.MustCompile(`(?i)` + RobotPattern)
 
 // settingsRe: automated notifications point at their settings page
 // rather than an unsubscribe link (Sentry, GitLab, SaaS alerts).
@@ -127,4 +130,113 @@ func bulkHeader(h textproto.MIMEHeader) string {
 		return "list-id"
 	}
 	return ""
+}
+
+// RobotPattern is robotRe for other tools (neomutt patterns): POSIX ERE,
+// matching the local part of an address.
+const RobotPattern = `^(.*no-?reply.*|.*do-?not-?reply.*|notifications?|notify|alerts?|info|news(letter)?|mailer(-daemon)?|auto-confirm|shipment-tracking|order-update|updates?)@`
+
+// Muttrc writes neomutt score commands that put important mail first
+// (score 10) and bulk last (0), for `set sort=reverse-score`:
+// known messages by Message-ID (exact, from Classify), then rules for
+// mail that arrives before the file is read again (sender overrides and
+// robot senders: neomutt scores can't match headers or bodies).
+func Muttrc(s Senders, known map[string]Category) string {
+	var b strings.Builder
+	b.WriteString("# written by mailsync (views.triage); neomutt: set sort=reverse-score\nunscore *\n")
+	ids := make([]string, 0, len(known))
+	for id := range known {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if lit, ok := literal(strings.Trim(id, "<> ")); ok {
+			fmt.Fprintf(&b, "score \"~i '%s'\" =%d\n", lit, score(known[id]))
+		}
+	}
+	keys := make([]string, 0, len(s))
+	for k := range s {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if pat := senderPattern(k); pat != "" {
+			fmt.Fprintf(&b, "score \"~f '%s'\" =%d\n", pat, score(s[k]))
+		}
+	}
+	// Never negative: neomutt deletes mail scored at or below
+	// $score_threshold_delete (default -1).
+	// score can't use ~h (header) patterns: new mail from robot senders only.
+	fmt.Fprintf(&b, "score \"~f '%s'\" =0\nscore ~A =10\n", RobotPattern)
+	// Esc r: mark unread bulk mail read. Neomutt can't match a score, so
+	// the pattern repeats the rules: known bulk mail and bulk senders,
+	// or the header rules unless known important or an important sender.
+	var imp, bulk []string
+	for _, id := range ids {
+		if lit, ok := literal(strings.Trim(id, "<> ")); ok {
+			if known[id] == Bulk {
+				bulk = append(bulk, "~i '"+lit+"'")
+			} else {
+				imp = append(imp, "~i '"+lit+"'")
+			}
+		}
+	}
+	for _, k := range keys {
+		if p := senderPattern(k); p != "" {
+			if s[k] == Bulk {
+				bulk = append(bulk, "~f '"+p+"'")
+			} else {
+				imp = append(imp, "~f '"+p+"'")
+			}
+		}
+	}
+	rules := "(" + strings.Join(bulkRules, "|") + ")"
+	if len(imp) > 0 {
+		rules = "(" + rules + " !(" + strings.Join(imp, "|") + "))"
+	}
+	pat := "~U (" + strings.Join(append(bulk, rules), "|") + ")"
+	fmt.Fprintf(&b, "macro index \\er \"<tag-pattern>%s<enter><tag-prefix><clear-flag>N<untag-pattern>~A<enter><sync-mailbox>\" \"mark unread bulk mail read (mailsync)\"\n", pat)
+	return b.String()
+}
+
+var bulkRules = []string{"~h '^list-unsubscribe:'", "~h '^list-id:'", "~h '^precedence: *(bulk|list|junk)'",
+	"~h '^auto-submitted: *auto'", "~f '" + RobotPattern + "'"}
+
+// senderPattern: a neomutt ~f regex for an override key ("" if it can't).
+func senderPattern(k string) string {
+	if dom, ok := strings.CutPrefix(k, "@"); ok {
+		if lit, ok := literal(dom); ok {
+			return "@(.*[.])?" + lit + "$"
+		}
+		return ""
+	}
+	if lit, ok := literal(k); ok {
+		return "^" + lit + "$"
+	}
+	return ""
+}
+
+func score(c Category) int {
+	if c == Bulk {
+		return 0
+	}
+	return 10
+}
+
+// literal makes s a regex that matches itself without backslashes
+// (special characters go in brackets); false if s has characters a
+// bracket can't hold or that would break the muttrc quoting.
+func literal(s string) (string, bool) {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case r == '\'' || r == '"' || r == '\\' || r == '^' || r == ']' || r == '[' || r < ' ' || r == ' ':
+			return "", false
+		case strings.ContainsRune(".+*?$(){}|", r):
+			b.WriteString("[" + string(r) + "]")
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String(), s != ""
 }

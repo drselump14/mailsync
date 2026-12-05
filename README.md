@@ -40,7 +40,6 @@ With `views: {enabled: true}`, the daemon maintains plain maildirs next to your 
 | `@Unread` | unread INBOX messages |
 | `@Flagged` | flagged mail (Gmail: the Starred folder) |
 | `@Sent` | every account's sent folder |
-| `@Important` / `@Bulk` | INBOX split in two (opt-in: `views: {triage: true}`): mail to read one by one, and newsletters, notifications and automated mail to mark read in a batch. See [Triage](#triage-important-vs-bulk) |
 | `@All` | every account's recent mail, Gmail "All Mail" style (opt-in: `views: {all_mail: true}`; Gmail: All Mail, others: INBOX + archive + sent). Mail sent (Date header) within `all_mail_max_age` (default `365d`, `0` = all): mail clients load a whole folder, so 200k messages take ~20s to open in neomutt |
 
 How they work:
@@ -247,7 +246,7 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 
 ## Triage (important vs bulk)
 
-With `views: {triage: true}` the daemon splits INBOX into `~/.mail/@Important` (read one by one) and `~/.mail/@Bulk` (mark read in a batch). Like `@Inbox`, read/flag changes go to the real message and deleting archives it.
+With `views: {triage: true}` your one inbox sorts important mail (read one by one) above bulk mail (newsletters, notifications, automated mail: mark read in a batch). The daemon classifies every INBOX message and writes `triage.muttrc` in the state directory: neomutt scores (important 10, bulk 0; never negative, since neomutt deletes mail scored at or below `$score_threshold_delete`, default -1) and an `Esc r` macro that marks the unread bulk mail read.
 
 Mail is **bulk** when, in order:
 1. you said so for its sender (`mailsync triage bulk ADDR`; your `important` overrides win over everything below);
@@ -255,7 +254,7 @@ Mail is **bulk** when, in order:
 3. the body has unsubscribe wording (English, Japanese, Indonesian) or points to notification settings ("notification settings", "通知設定");
 4. the sender is a robot address: `no-reply@`, `noreply@`, `notifications@`, `info@`, `alerts@`, `shipment-tracking@`, …
 
-Everything else is **important**. On recent mail that keeps about 1 in 10 messages important: people, banks, bills, deliveries. Bills from a `no-reply@` address land in bulk: mark those senders important.
+Everything else is **important**. On recent mail that keeps about 1 in 10 messages important: people, banks, bills, deliveries. Bills from a `no-reply@` address count as bulk: mark those senders important.
 
 ```sh
 mailsync triage                       # unread INBOX, important first, with the rule that decided
@@ -269,15 +268,14 @@ mailsync triage senders               # your overrides (state dir: senders.json)
 `ADDR` `-` reads a message on stdin and uses its From. neomutt:
 
 ```muttrc
-named-mailboxes "Important" "+@Important" "Bulk" "+@Bulk"
-# Esc r: mark every message in the folder read (use in @Bulk)
-macro index \er "<tag-pattern>~U<enter><tag-prefix><clear-flag>N<untag-pattern>~A<enter><sync-mailbox>" "mark all read"
-# Esc i = this sender always important, Esc b = always bulk (B is often sidebar-toggle-visible)
-macro index,pager \ei "<enter-command>unset pipe_decode<enter><pipe-message>mailsync triage important -<enter><enter-command>set pipe_decode<enter>" "sender: always important"
-macro index,pager \eb "<enter-command>unset pipe_decode<enter><pipe-message>mailsync triage bulk -<enter><enter-command>set pipe_decode<enter>" "sender: always bulk"
+folder-hook . 'unscore *; set sort=threads; set sort_aux=reverse-last-date-received'
+folder-hook '[@]Inbox$' 'source ~/.local/state/mailsync/triage.muttrc; set sort=reverse-score; set sort_aux=reverse-last-date-received'
+# Esc i / Esc b: this sender is always important / always bulk, re-sorted at once
+macro index,pager \ei "<enter-command>unset pipe_decode<enter><pipe-message>mailsync triage important -<enter><enter-command>set pipe_decode<enter><enter-command>source ~/.local/state/mailsync/triage.muttrc<enter>" "sender: always important"
+macro index,pager \eb "<enter-command>unset pipe_decode<enter><pipe-message>mailsync triage bulk -<enter><enter-command>set pipe_decode<enter><enter-command>source ~/.local/state/mailsync/triage.muttrc<enter>" "sender: always bulk"
 ```
 
-The daemon reclassifies within a second of an override.
+(`[@]`: a hook regex starting with `@` would be read as an alias shortcut.) neomutt reads the scores when you open the inbox; mail that arrives while it's open is placed by sender (overrides, robot addresses) until you reopen it, because neomutt scores can't match headers.
 
 ## Newsletters (find and unsubscribe)
 

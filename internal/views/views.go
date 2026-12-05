@@ -7,9 +7,9 @@
 //	@Sent     every account's sent folder
 //	@All      every account's recent mail (opt-in: views.all_mail;
 //	          views.all_mail_max_age, default a year)
-//	@Important / @Bulk  INBOX split in two (opt-in: views.triage): mail to
-//	          read one by one, and newsletters/notifications to mark read
-//	          in a batch (see newsletter.Classify)
+//
+// With views.triage it also writes triage.muttrc: neomutt scores that
+// sort important INBOX mail above bulk mail (see newsletter.Classify).
 //
 // A view entry is a hard link to the account's message file (same inode),
 // so the two are matched by inode even after either is renamed. Flag
@@ -35,19 +35,18 @@ import (
 
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/maildir"
+	"github.com/drselump14/mailsync/internal/msginfo"
 	"github.com/drselump14/mailsync/internal/newsletter"
 )
 
 type Kind string
 
 const (
-	Inbox      Kind = "Inbox"
-	Unread     Kind = "Unread"
-	Flagged    Kind = "Flagged"
-	Sent       Kind = "Sent"
-	AllMail    Kind = "All"
-	ImportantK Kind = "Important"
-	BulkK      Kind = "Bulk"
+	Inbox   Kind = "Inbox"
+	Unread  Kind = "Unread"
+	Flagged Kind = "Flagged"
+	Sent    Kind = "Sent"
+	AllMail Kind = "All"
 )
 
 // All lists the views that are always on.
@@ -58,9 +57,6 @@ func Kinds(cfg *config.Config) []Kind {
 	ks := append([]Kind{}, All...)
 	if cfg.Views.AllMail {
 		ks = append(ks, AllMail)
-	}
-	if cfg.Views.Triage {
-		ks = append(ks, ImportantK, BulkK)
 	}
 	return ks
 }
@@ -104,7 +100,7 @@ type Engine struct {
 	SendersPath string
 
 	state      map[Kind]map[uint64]*entry
-	cats       map[uint64]newsletter.Category // triage category by inode
+	cats       map[uint64]triaged // triage category by inode
 	senders    newsletter.Senders
 	sendersMod time.Time
 	dirty      bool                 // state differs from disk
@@ -217,8 +213,6 @@ func (e *Engine) members(k Kind) map[uint64]source {
 			add(a, inbox, all)
 		case Unread:
 			add(a, inbox, func(f string) bool { return !strings.ContainsRune(f, 'S') })
-		case ImportantK, BulkK:
-			e.addTriage(k, a, inbox, out)
 		case Flagged:
 			flagged := func(f string) bool { return strings.ContainsRune(f, 'F') }
 			if a.Gmail() {
@@ -322,6 +316,12 @@ func (e *Engine) Reconcile() (Stats, error) {
 		changed[a.Name][folder] = true
 	}
 	var errs []string
+	// Triage first: a pass over @All takes a while, new mail shouldn't wait.
+	if e.Cfg.Views.Triage && e.SendersPath != "" {
+		if err := e.WriteTriage(); err != nil {
+			errs = append(errs, "triage: "+err.Error())
+		}
+	}
 	// A change made in one view (e.g. read in @Unread) alters the source,
 	// which other views processed earlier in the pass must reflect: repeat
 	// while sources change.
@@ -409,7 +409,7 @@ func (e *Engine) reconcile(k Kind, st *Stats, mark func(*config.Account, string)
 			return // source already gone/left the view
 		}
 		switch k {
-		case Inbox, Unread, ImportantK, BulkK:
+		case Inbox, Unread:
 			if e.Archive == nil {
 				return
 			}
@@ -549,39 +549,73 @@ func mergeFlags(base, a, b string) string {
 	return string(out)
 }
 
-// addTriage adds the INBOX messages of category k.
-func (e *Engine) addTriage(k Kind, a *config.Account, inbox string, out map[uint64]source) {
+type triaged struct {
+	cat newsletter.Category
+	id  string // Message-ID
+}
+
+// TriageMuttrc is where triage scores go (next to the overrides file).
+func (e *Engine) TriageMuttrc() string {
+	return filepath.Join(filepath.Dir(e.SendersPath), "triage.muttrc")
+}
+
+// WriteTriage classifies every INBOX message and writes the neomutt
+// scores when they changed.
+func (e *Engine) WriteTriage() error {
 	e.loadSenders()
-	want := newsletter.Important
-	if k == BulkK {
-		want = newsletter.Bulk
-	}
-	for _, f := range scanMaildir(inbox) {
-		if strings.ContainsRune(f.flags, 'T') {
-			continue
+	known := map[string]newsletter.Category{}
+	seen := map[uint64]bool{}
+	for _, dir := range InboxDirs(e.Cfg) {
+		for _, f := range scanMaildir(dir) {
+			if strings.ContainsRune(f.flags, 'T') {
+				continue
+			}
+			t := e.category(f)
+			seen[f.ino] = true
+			if t.id != "" {
+				known[t.id] = t.cat
+			}
 		}
-		if _, dup := out[f.ino]; dup || e.category(f) != want {
-			continue
-		}
-		out[f.ino] = source{acct: a, path: f.path, ino: f.ino, flags: f.flags}
 	}
+	for ino := range e.cats { // forget mail that left INBOX
+		if !seen[ino] {
+			delete(e.cats, ino)
+		}
+	}
+	m := newsletter.Muttrc(e.senders, known)
+	path := e.TriageMuttrc()
+	if old, err := os.ReadFile(path); err == nil && string(old) == m {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(m), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return nil
 }
 
 // category classifies a message once per inode (and again when the
 // sender overrides change).
-func (e *Engine) category(f vfile) newsletter.Category {
-	if c, ok := e.cats[f.ino]; ok {
-		return c
+func (e *Engine) category(f vfile) triaged {
+	if t, ok := e.cats[f.ino]; ok {
+		return t
 	}
-	c := newsletter.Important
+	t := triaged{cat: newsletter.Important}
 	if data, err := os.ReadFile(f.path); err == nil {
-		c, _ = newsletter.Classify(data, e.senders)
+		t.cat, _ = newsletter.Classify(data, e.senders)
+		t.id = msginfo.ParseAll(data).MessageID
 	}
 	if e.cats == nil {
-		e.cats = map[uint64]newsletter.Category{}
+		e.cats = map[uint64]triaged{}
 	}
-	e.cats[f.ino] = c
-	return c
+	e.cats[f.ino] = t
+	return t
 }
 
 // loadSenders rereads the overrides when the file changed, which

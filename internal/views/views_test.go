@@ -277,42 +277,26 @@ func TestTriage(t *testing.T) {
 	f.cfg.Views.Triage = true
 	write := func(name, head string) {
 		p := f.put("o", "INBOX", name+",U=1:2,")
-		os.WriteFile(p, []byte(head+"Subject: "+name+"\r\n\r\nhi\r\n"), 0o600)
+		os.WriteFile(p, []byte(head+"Message-ID: <"+name+"@x.jp>\r\nSubject: "+name+"\r\n\r\nhi\r\n"), 0o600)
 	}
 	write("person", "From: Aya <aya@corp.jp>\r\n")
 	write("news", "From: News <news@shop.jp>\r\nList-Unsubscribe: <https://shop.jp/u>\r\n")
 	e := f.engine()
 	e.SendersPath = filepath.Join(f.root, "state", "senders.json")
 	f.run(e)
-	if got := f.view(ImportantK); got != "person:" {
-		t.Fatalf("@Important = %q", got)
+	read := func() string { b, _ := os.ReadFile(e.TriageMuttrc()); return string(b) }
+	m := read()
+	for _, want := range []string{`score "~i 'news@x[.]jp'" =0`, `score "~i 'person@x[.]jp'" =10`, `macro index \er "<tag-pattern>~U (~i 'news@x[.]jp'|`} {
+		if !strings.Contains(m, want) {
+			t.Errorf("triage.muttrc lacks %s:\n%s", want, m)
+		}
 	}
-	if got := f.view(BulkK); got != "news:" {
-		t.Fatalf("@Bulk = %q", got)
-	}
-	// Reading in @Bulk reaches the source and stays in the view.
-	v := f.viewFile(BulkK, "news")
-	os.Rename(v, strings.TrimSuffix(v, ":2,")+":2,S")
-	f.run(e)
-	if src := f.find("o", "INBOX", "news"); !strings.HasSuffix(src, ":2,S") {
-		t.Fatalf("source not read: %s", src)
-	}
-	// An override moves the sender (the file's mtime must change).
 	time.Sleep(10 * time.Millisecond)
 	if err := (newsletter.Senders{"news@shop.jp": newsletter.Important}).Save(e.SendersPath); err != nil {
 		t.Fatal(err)
 	}
 	f.run(e)
-	if got := f.view(ImportantK); got != "news:S person:" {
-		t.Fatalf("after override @Important = %q", got)
-	}
-	if got := f.view(BulkK); got != "" {
-		t.Fatalf("after override @Bulk = %q", got)
-	}
-	// Deleting in @Important archives.
-	os.Remove(f.viewFile(ImportantK, "person"))
-	f.run(e)
-	if len(f.archived) != 1 || f.archived[0] != "o:person,U=1:2," {
-		t.Fatalf("archived %v", f.archived)
+	if m := read(); !strings.Contains(m, `score "~i 'news@x[.]jp'" =10`) || !strings.Contains(m, `score "~f '^news@shop[.]jp$'" =10`) {
+		t.Errorf("override not applied:\n%s", m)
 	}
 }
