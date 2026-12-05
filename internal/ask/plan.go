@@ -40,6 +40,7 @@ const rewriteSystem = `You turn a question about the user's own email into keywo
 The mail is mostly Japanese, with some English and Indonesian. Searches match words literally, so use words that would be written IN the email:
 - Japanese companies, schools, city office, banks, bills, deliveries in Japan: Japanese words.
 - International services (Google, GitHub, AWS, Apple, Amazon.com, airlines, SaaS): English words. Their bills say "invoice", "receipt", "payment", not 請求.
+- Keep every name from the question (shop, company, service, person, product) in EVERY search, spelled as in the question: it is the most specific word. Never replace a name with generic words.
 - Expand abbreviations to the name the sender writes: GCP = "Google Cloud", AWS = "Amazon Web Services", PR = "pull request".
 - The user's mail accounts are: %s. When the question names one, add account:NAME to every search instead of using it as a word.
 Rules: give 2-4 searches. Each search is 1-3 words. Put synonyms in one search with OR (e.g. 請求 OR 料金). The first search should be the most specific one. Use only common, correctly written words. Never put dates or words like "last", "next", "terakhir", "bulan lalu" in a search.
@@ -51,6 +52,8 @@ Reply with ONLY JSON: {"queries": [...], "sort": "newest" or "relevance", "after
 Examples (their DATES were: last month = after 2026-11-01 before 2026-12-01; next month = after 2027-01-01; this year = after 2026-01-01):
 Q: tagihan listrik terakhir berapa?
 {"queries": ["電気料金 OR 電気ご使用量", "請求 OR ご請求", "東京電力 OR 東京ガス"], "sort": "newest", "after": "", "before": ""}
+Q: order tokobaru kapan datang
+{"queries": ["tokobaru order OR 注文", "tokobaru 発送 OR shipped", "tokobaru delivery OR 配達"], "sort": "newest", "after": "", "before": ""}
 Q: when does my amazon package arrive?
 {"queries": ["Amazon 発送 OR 配達", "Amazon shipped OR delivery"], "sort": "newest", "after": "", "before": ""}
 Q: info sekolah anak bulan lalu

@@ -47,8 +47,10 @@ ask:                                 # mailsync ask: an LLM turns a question int
   #                                    # DeepSeek: https://api.deepseek.com/v1
   # model: qwen3-4b-instruct-2507-4bit # default: the first model the endpoint lists (DeepSeek: deepseek-chat)
   # api_key_cmd: op read op://Private/DeepSeek/credential   # bearer token; not needed for local servers
-  # command: aichat -S -r mailsync-ask                     # instead of endpoint: prompt on stdin, reply on stdout
-  #                                    # (an aichat role with model: deepseek:deepseek-chat, temperature: 0)
+  # command: AICHAT_CONFIG_DIR=$HOME/.config/aichat aichat -S -r mailsync-ask
+  #                                    # instead of endpoint: prompt on stdin, reply on stdout (an aichat role
+  #                                    # with model: deepseek:deepseek-chat, temperature: 0; config dir named,
+  #                                    # since neomutt may lack XDG_CONFIG_HOME)
 
 api:                                 # HTTP API (Home Assistant, clocks); token: `mailsync api token --generate`
   # listen: 127.0.0.1:8767

@@ -240,7 +240,7 @@ ask:
   # command: aichat -S -m deepseek:deepseek-chat   # instead of endpoint: any CLI that reads the prompt on stdin
 ```
 
-With `command`, the CLI owns the model and its key (e.g. aichat's DeepSeek client). Pin the temperature to 0, or the searches change from run to run: with aichat, a role file `~/.config/aichat/roles/mailsync-ask.md` with `model: deepseek:deepseek-chat` and `temperature: 0` in its front matter, and `command: aichat -S -r mailsync-ask`. Dates a model writes into a search (`after:…`) are lifted out and applied to every search. `-endpoint`/`-model` on the command line bypass it, e.g. to compare with the local model.
+With `command`, the CLI owns the model and its key (e.g. aichat's DeepSeek client). Pin the temperature to 0, or the searches change from run to run: with aichat, a role file `~/.config/aichat/roles/mailsync-ask.md` with `model: deepseek:deepseek-chat` and `temperature: 0` in its front matter, and `command: AICHAT_CONFIG_DIR=$HOME/.config/aichat aichat -S -r mailsync-ask`. Name the config dir: a neomutt started without your shell's environment (e.g. under dtach) has no `XDG_CONFIG_HOME`, and aichat then reads `~/Library/Application Support/aichat`, where the role doesn't exist. Dates a model writes into a search (`after:…`) are lifted out and applied to every search. `-endpoint`/`-model` on the command line bypass it, e.g. to compare with the local model.
 
 With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local model on an M1 Pro ~1–5 s (~20 s while the model loads).
 
