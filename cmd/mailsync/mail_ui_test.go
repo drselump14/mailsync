@@ -218,3 +218,120 @@ func TestMarkAllRead(t *testing.T) {
 		}
 	}
 }
+
+func TestMailUICompose(t *testing.T) {
+	t.Setenv("MAILSYNC_NO_IMAGES", "1")
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Mail: config.Mail{Name: "Me Myself"},
+		Accounts: []config.Account{
+			{Name: "w", User: "me@work.jp", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."},
+			{Name: "p", User: "me@home.jp", SendCmd: "fake-p", Maildir: filepath.Join(root, "p"), OfflineimapAccount: "p", Sep: "."},
+		}}
+	// sent to the home address, found in the work account (a forward)
+	writeRaw(t, filepath.Join(root, "w", "INBOX"), "cur", "1,U=1:2,S", "Message-ID: <q@x>\nFrom: Tanaka <tanaka@corp.jp>\nTo: me@home.jp, sato@corp.jp\nSubject: Plan\nDate: Tue, 01 Dec 2026 10:00:00 +0900\n\nPlease review.\n")
+
+	m := newMailModel(cfg)
+	m.width, m.height = 140, 20
+	var synced []string
+	m.syncFn = func(a, f string) { synced = append(synced, a+"/"+f) }
+	var editLine int
+	edit := func(f func(string) string) { // the user's editing
+		m.editFn = func(path string, line int) tea.Cmd {
+			editLine = line
+			b, _ := os.ReadFile(path)
+			os.WriteFile(path, []byte(f(string(b))), 0o600)
+			return func() tea.Msg { return mailEdited{} }
+		}
+	}
+	same := func(s string) string { return s }
+	var sentCmd string
+	var sentTo []string
+	var sentMsg []byte
+	m.sendFn = func(cmd string, rcpt []string, msg []byte) error {
+		sentCmd, sentTo, sentMsg = cmd, rcpt, msg
+		return nil
+	}
+	m.reload()
+	run := func(cmd tea.Cmd) {
+		for cmd != nil {
+			_, cmd = m.Update(cmd())
+		}
+	}
+
+	// c or R, quit without writing: nothing happens.
+	for _, k := range []string{"c", "R"} {
+		edit(same)
+		_, cmd := m.key(k)
+		run(cmd)
+		if m.comp != nil || !strings.Contains(m.flash, "nothing written") {
+			t.Fatalf("%s unchanged: %v %q", k, m.comp, m.flash)
+		}
+	}
+
+	// R: reply to all from the address it was sent to.
+	edit(func(s string) string { return "Thanks!\n" + s }) // text above the headers
+	_, cmd := m.key("R")
+	if m.comp == nil {
+		t.Fatal(m.flash)
+	}
+	d := m.comp.base
+	if d.From != "Me Myself <me@home.jp>" || d.To != `"Tanaka" <tanaka@corp.jp>` || d.Cc != "<sato@corp.jp>" || d.Subject != "Re: Plan" || editLine != d.BodyLine() {
+		t.Fatalf("reply draft: %+v line %d", d, editLine)
+	}
+	run(cmd)
+	if m.comp == nil || m.comp.err == "" {
+		t.Fatalf("bad draft accepted: %+v", m.comp)
+	}
+	edit(func(s string) string {
+		s = strings.TrimPrefix(s, "Thanks!\n")
+		return strings.Replace(s, "\n\n", "\n\nLooks good.\n", 1)
+	})
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
+	run(cmd)
+	if m.comp.err != "" || !strings.Contains(m.View(), "Looks good.") || !strings.Contains(m.View(), "y:Send") {
+		t.Fatalf("review: %q\n%s", m.comp.err, m.View())
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	run(cmd)
+	if m.comp != nil || sentCmd != "fake-p" || strings.Join(sentTo, ",") != "tanaka@corp.jp,sato@corp.jp" {
+		t.Fatalf("send: %v %q %v %q", m.comp, sentCmd, sentTo, m.flash)
+	}
+	if !strings.Contains(string(sentMsg), "In-Reply-To: <q@x>") || !strings.Contains(string(sentMsg), "Looks good.") {
+		t.Fatalf("message:\n%s", sentMsg)
+	}
+	if !strings.HasSuffix(m.all[0].Path, ":2,RS") || len(synced) != 1 || synced[0] != "w/" {
+		t.Fatalf("replied flag: %s, synced %v", m.all[0].Path, synced)
+	}
+	if fs, _ := os.ReadDir(stateFile(cfg, "drafts")); len(fs) != 0 {
+		t.Fatalf("draft left: %v", fs)
+	}
+
+	// A failed send keeps the draft; d discards it.
+	m.sendFn = func(string, []string, []byte) error { return os.ErrPermission }
+	edit(func(string) string { return "From: me@work.jp\nTo: a@b.jp\nSubject: x\n\nhi\n" })
+	_, cmd = m.key("c")
+	run(cmd)
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	run(cmd)
+	if m.comp == nil || !strings.Contains(m.comp.err, "not sent") {
+		t.Fatalf("failed send: %+v", m.comp)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	if fs, _ := os.ReadDir(stateFile(cfg, "drafts")); m.comp != nil || len(fs) != 0 {
+		t.Fatalf("discard: %v %v", m.comp, fs)
+	}
+}
+
+func TestSendmail(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	if err := sendmail("f() { printf '%s\\n' \"$@\" > "+out+"; cat >> "+out+"; }; f", []string{"a@b.jp", "-x@c.jp"}, []byte("MSG")); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(out); string(b) != "--\na@b.jp\n-x@c.jp\nMSG" {
+		t.Fatalf("%q", b)
+	}
+	if err := sendmail("echo boom >&2; false", nil, nil); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatal(err)
+	}
+}

@@ -51,7 +51,13 @@ Inbox reader: every account's INBOX in one list, important mail on top
   /           search all mail (from: subject: is:unread after:...); esc: back
   C           change folder: a picker (j/k, enter; i or / filters), unread first
   tab         folders (sidebar): j/k, enter opens; B shows/hides the sidebar
-  u           unread only      r    reload       q  quit
+  c           write a mail     r/R  reply / reply to all
+  f           forward          ctrl+r reload
+  u           unread only      q    quit
+
+Writing mail: the editor ($EDITOR, nvim) opens a draft with From/To/Cc/
+Bcc/Subject lines (Attach: PATH lines attach files), a blank line, then
+the text. After you save and quit: y sends, e edits again, d discards.
 
 In the attachment list: enter open (default app), s save to ~/Downloads,
 v/q back. HTML-only mail is shown as text with w3m when it is installed.
@@ -206,7 +212,10 @@ type mailModel struct {
 	attMode    bool
 	atts       []msginfo.Attachment
 	attCur     int
-	// tests: no daemon, no browser
+	comp       *composeState // a mail being written (c, r, R, f)
+	// tests: no daemon, no browser, no editor, no sending
+	editFn  func(path string, line int) tea.Cmd
+	sendFn  func(cmd string, rcpt []string, msg []byte) error
 	syncFn  func(acct, folder string)
 	openFn  func(path string) error
 	saveDir string
@@ -226,6 +235,7 @@ func newMailModel(cfg *config.Config) *mailModel {
 		m.cellW, m.cellH = kittyimg.CellSize()
 		m.rich = m.renderer != "" && m.cellW > 0
 	}
+	m.editFn, m.sendFn = m.edit, sendmail
 	m.nextID = 0x4d5300 // "MS": ids are 24-bit (the placeholder colour)
 	m.syncFn = func(acct, folder string) {
 		target := acct // "" folder: the whole account
@@ -606,6 +616,10 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.sig = m.signature()
 		return m, m.push(map[string]bool{s.Account: true}, "INBOX")
+	case mailEdited:
+		return m.edited(msg)
+	case mailSent:
+		return m.sent(msg)
 	case mailUnsub:
 		if msg.err != nil {
 			m.setFlash("unsubscribe "+msg.who+": "+msg.err.Error(), true)
@@ -613,6 +627,9 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setFlash("unsubscribed from "+msg.who+" ("+msg.how+") · e archives this mail", false)
 		}
 	case tea.KeyMsg:
+		if m.comp != nil {
+			return m.composeKey(msg.String())
+		}
 		if m.confirmRead != nil {
 			b := m.confirmRead
 			m.confirmRead = nil
@@ -707,9 +724,11 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 	case "u":
 		m.unreadOnly = !m.unreadOnly
 		m.filter()
-	case "r":
+	case "ctrl+r":
 		m.cls = map[string]classified{}
 		m.reload()
+	case "c", "r", "R", "f":
+		return m, m.startCompose(k)
 	case "m":
 		s := m.selected()
 		if s == nil {
@@ -963,7 +982,9 @@ func (m *mailModel) View() string {
 	b.WriteString(title + muBar.Render(strings.Repeat("─", max(0, m.width-ansi.StringWidth(title)))) + "\n")
 
 	var right []string
-	if m.attMode {
+	if m.comp != nil {
+		right = m.compLines(pw)
+	} else if m.attMode {
 		right = m.attLines(pw)
 	} else if s := m.selected(); s != nil {
 		right = m.previewLines(s, pw)
@@ -987,7 +1008,7 @@ func (m *mailModel) View() string {
 		}
 		b.WriteString(left + muBase.Render(" ") + sep + muBase.Render(" ") + fill(line, m.mainWidth()-lw-3, muBase) + "\n")
 	}
-	foot, fst := "q:Quit  j/k:Move  N/P:Page  enter:neomutt  e:Archive  m:Read  A:Bulk read  i/b:Sender  v:Attachm.  h:Rendered/text  I:Images  o:Browser  U:Unsubscribe  /:Search  C:Change folder  tab:Folders  B:Sidebar  u:Unread", muBar
+	foot, fst := "q:Quit  j/k:Move  N/P:Page  enter:neomutt  e:Archive  m:Read  A:Bulk read  i/b:Sender  v:Attachm.  h:Rendered/text  I:Images  o:Browser  U:Unsubscribe  c:Compose  r/R:Reply/all  f:Forward  /:Search  C:Change folder  tab:Folders  B:Sidebar  u:Unread", muBar
 	if m.attMode {
 		foot = "v/q:Back  j/k:Move  enter:Open  s:Save to ~/Downloads"
 	}
@@ -1003,6 +1024,9 @@ func (m *mailModel) View() string {
 	if m.confirm != nil {
 		how := map[string]string{"one-click": "one-click (no page opens)", "link": "opens the unsubscribe page in your browser", "mailto": "opens an unsubscribe mail for you to send"}[m.confirm.Info.Method()]
 		m.flash, m.flashErr = fmt.Sprintf("Unsubscribe from %s <%s>? %s · y/n", m.confirm.Name, m.confirm.Addr, how), false
+	}
+	if m.comp != nil {
+		m.flash, m.flashErr = m.composeFoot()
 	}
 	if m.flash != "" {
 		foot, fst = m.flash, muMsg

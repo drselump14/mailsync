@@ -276,6 +276,32 @@ type Account struct {
 	// ArchiveFolder for `mailsync archive` (server name). Default: Gmail
 	// "[Gmail]/All Mail" (archive = drop the INBOX label), else "Archive".
 	ArchiveFolder string `toml:"archive_folder" yaml:"archive_folder"`
+
+	// Sending (mailsync tui: c, r, R, f). From: the address mail is sent
+	// as (default: user, when it is an address). SendCmd: a sendmail-like
+	// command given the recipients as arguments and the message on stdin
+	// (default: msmtp -a <name>).
+	From    string `toml:"from" yaml:"from"`
+	SendCmd string `toml:"send_cmd" yaml:"send_cmd"`
+}
+
+// FromAddr is the address mail from this account is sent as ("" if unknown).
+func (a *Account) FromAddr() string {
+	if a.From != "" {
+		return a.From
+	}
+	if strings.Contains(a.User, "@") {
+		return a.User
+	}
+	return ""
+}
+
+// Sender is the command that sends this account's mail.
+func (a *Account) Sender() string {
+	if a.SendCmd != "" {
+		return a.SendCmd
+	}
+	return "msmtp -a " + a.Name
 }
 
 // ReadOnly reports whether folders can be opened with EXAMINE.
@@ -568,4 +594,8 @@ type Mail struct {
 	// (senders can see when you open their mail). Off by default; the I key
 	// switches it per mail.
 	RemoteImages bool `toml:"remote_images" yaml:"remote_images"`
+	// Name: your name in the From of mail you write.
+	Name string `toml:"name" yaml:"name"`
+	// Editor for writing mail (default: $VISUAL, $EDITOR, nvim, vi).
+	Editor string `toml:"editor" yaml:"editor"`
 }

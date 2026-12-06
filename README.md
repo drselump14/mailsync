@@ -265,7 +265,11 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 | `/` | search all mail (every folder and account, same index and query syntax as `mailsync search`: `from:` `subject:` `is:unread` `after:2026-01-01` ...; semantic matches too when set up). Results replace the list, labelled with their folder; `esc` goes back to the Inbox |
 | `C` | change folder: a centred picker like wtui's chat search, unread folders first; `j`/`k`, `enter`/`l` opens, `i`/`a`/`/` filters by name (`esc` back to the list), `q`/`esc` closes |
 | `tab` | folders: the sidebar (Inbox, Unread, Starred, Sent, All Mail, then every account's folders, with unread and total counts from the index); `j`/`k`, `enter` opens one (newest first, 500 at a time, more load as you scroll), `tab`/`esc` back. `B` shows/hides the sidebar |
+| `c` | write a mail (from the selected mail's account) |
+| `r` / `R` | reply / reply to all (from the address the mail was sent to; the original is flagged replied once sent) |
+| `f` | forward (inline, with its attachments) |
 | `u` | unread only |
+| `ctrl+r` | reload |
 | `q` | quit |
 
 Same from the shell: `mailsync read QUERY` marks every unread match read
@@ -273,6 +277,40 @@ Same from the shell: `mailsync read QUERY` marks every unread match read
 `mailsync read folder:archive before:2026-01-01`.
 
 `-u` starts with unread mail only.
+
+**Writing mail.** `c`, `r`, `R` and `f` open a draft in your editor
+(`mail.editor`, else `$VISUAL`, `$EDITOR`, nvim), as in mutt:
+
+```
+From: Your Name <you@gmail.com>
+To: someone@example.com, Other <other@example.com>
+Cc:
+Bcc:
+Subject: Hello
+Attach: ~/Documents/report.pdf
+Attach: ~/Downloads/photo.jpg
+
+The text.
+```
+
+Save and quit, and the mail is shown for review: `y` sends, `e` edits again,
+`d` discards. Quitting the editor without writing anything sends nothing. Mail
+goes out through each account's `send_cmd` (default `msmtp -a <name>`; given
+the recipients as arguments, the message on stdin), chosen by the From
+address: an account's `from`, or its `user` when that is an address. Gmail
+keeps a copy in Sent Mail itself. Drafts wait in `<state dir>/drafts/` until
+sent or discarded.
+
+```yaml
+mail:
+  name: Your Name            # in From
+account:
+  - name: cakmet
+    send_cmd: msmtp -a personal         # another msmtp account (Gmail "send as")
+  - name: icloud
+    user: yourname
+    from: yourname@icloud.com           # user is not an address
+```
 
 **HTML rendered inline (kitty).** In kitty (not inside tmux), HTML mail is drawn as it would look in a browser, inside the preview pane, by `mailsync-html`: a small renderer built on [Blitz](https://github.com/DioxusLabs/blitz) (Rust: Stylo CSS, Taffy layout, Vello CPU painting). It loads nothing from the network unless you press `I` or set `mail: {remote_images: true}` in the config, so tracking pixels stay blank; images attached to the mail (`cid:`) are shown. Build it once:
 
@@ -420,7 +458,7 @@ account:
     auth: password   # password from the keychain
 ```
 
-## TUI
+## Sync progress (`mailsync progress`)
 
     mailsync progress
 
