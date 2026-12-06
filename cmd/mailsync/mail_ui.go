@@ -39,6 +39,8 @@ Inbox reader: every account's INBOX in one list, important mail on top
   m           read/unread      A    mark all unread bulk mail read
   i / b       sender always important / always bulk (again: automatic)
   v           attachments      o    open the HTML version in the browser
+  U           unsubscribe from the sender (asks first)
+  h           show the HTML version instead of the plain text (and back)
   u           unread only      r    reload       q  quit
 
 In the attachment list: enter open (default app), s save to ~/Downloads,
@@ -134,6 +136,8 @@ type mailModel struct {
 	flashErr    bool
 	width       int
 	height      int
+	confirm     *newsletter.Sender // waiting for y/n to unsubscribe
+	htmlView    bool // preview the HTML part even when there is a plain one
 	attMode     bool
 	atts        []msginfo.Attachment
 	attCur      int
@@ -161,6 +165,10 @@ type (
 	mailTick    struct{}
 	mailReadMsg struct{ path string }
 	mailBackMsg struct{ err error }
+	mailUnsub   struct {
+		who, how string
+		err      error
+	}
 )
 
 func (m *mailModel) Init() tea.Cmd { return tea.Batch(mailTicker(), m.readLater()) }
@@ -366,7 +374,27 @@ func (m *mailModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.sig = m.signature()
 		return m, m.push(map[string]bool{s.Account: true}, "INBOX")
+	case mailUnsub:
+		if msg.err != nil {
+			m.setFlash("unsubscribe "+msg.who+": "+msg.err.Error(), true)
+		} else {
+			m.setFlash("unsubscribed from "+msg.who+" ("+msg.how+") · e archives this mail", false)
+		}
 	case tea.KeyMsg:
+		if m.confirm != nil {
+			s := *m.confirm
+			m.confirm = nil
+			if msg.String() != "y" && msg.String() != "Y" {
+				m.setFlash("cancelled", false)
+				return m, nil
+			}
+			m.setFlash("unsubscribing from "+s.Addr+"…", false)
+			cfg := m.cfg
+			return m, func() tea.Msg {
+				how, err := unsubscribe(context.Background(), cfg, s)
+				return mailUnsub{who: s.Addr, how: how, err: err}
+			}
+		}
 		if m.attMode {
 			return m.attKey(msg.String())
 		}
@@ -440,6 +468,30 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		return m, m.push(accts, "INBOX")
 	case "e":
 		return m, m.archive()
+	case "h":
+		m.htmlView = !m.htmlView
+		m.preview = map[string][]string{}
+		if m.htmlView {
+			m.setFlash("showing the HTML version of mail (h: plain text)", false)
+		} else {
+			m.setFlash("showing the plain text version when there is one", false)
+		}
+	case "U":
+		s := m.selected()
+		if s == nil {
+			break
+		}
+		data, err := os.ReadFile(s.Path)
+		if err != nil {
+			m.setFlash(err.Error(), true)
+			break
+		}
+		info := newsletter.Detect(data)
+		if info.Method() == "" {
+			m.setFlash("no unsubscribe link in this mail", true)
+			break
+		}
+		m.confirm = &newsletter.Sender{Addr: s.addr, Name: fromName(s.From), Info: info}
 	case "v":
 		s := m.selected()
 		if s == nil {
@@ -612,9 +664,13 @@ func (m *mailModel) View() string {
 		}
 		b.WriteString(left + muBase.Render(" ") + sep + muBase.Render(" ") + fill(line, m.width-lw-3, muBase) + "\n")
 	}
-	foot, fst := "q:Quit  j/k:Move  N/P:Page  enter:neomutt  e:Archive  m:Read  A:Bulk read  i/b:Sender  v:Attachm.  o:HTML  u:Unread", muBar
+	foot, fst := "q:Quit  j/k:Move  N/P:Page  enter:neomutt  e:Archive  m:Read  A:Bulk read  i/b:Sender  v:Attachm.  h:HTML/text  o:Browser  U:Unsubscribe  u:Unread", muBar
 	if m.attMode {
 		foot = "v/q:Back  j/k:Move  enter:Open  s:Save to ~/Downloads"
+	}
+	if m.confirm != nil {
+		how := map[string]string{"one-click": "one-click (no page opens)", "link": "opens the unsubscribe page in your browser", "mailto": "opens an unsubscribe mail for you to send"}[m.confirm.Info.Method()]
+		m.flash, m.flashErr = fmt.Sprintf("Unsubscribe from %s <%s>? %s · y/n", m.confirm.Name, m.confirm.Addr, how), false
 	}
 	if m.flash != "" {
 		foot, fst = m.flash, muMsg
@@ -721,7 +777,7 @@ func (m *mailModel) previewLines(it *mailItem, w int) []string {
 	}
 	out = append(out, "")
 	body := strings.ReplaceAll(d.Body, "\r", "")
-	if h, main := msginfo.HTML(data); main && m.w3m != "" {
+	if h, main := msginfo.HTML(data); (main || m.htmlView) && h != "" && m.w3m != "" {
 		if t, err := w3mDump(m.w3m, h, w); err == nil && strings.TrimSpace(t) != "" {
 			body = t
 		}

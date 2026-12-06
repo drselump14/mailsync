@@ -259,6 +259,8 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 | `i` / `b` | sender always important / always bulk (press again: automatic) |
 | `v` | attachments: `enter` opens one in its app (Preview, Numbers, ...), `s` saves it to ~/Downloads, `v`/`q` back |
 | `o` | open the HTML version in the browser (remote images load there) |
+| `h` | preview the HTML version (as text) instead of the plain text part, and back |
+| `U` | unsubscribe from the sender (asks first; one-click when the mail supports it, else opens the page or the unsubscribe mail) |
 | `u` | unread only |
 | `q` | quit |
 
