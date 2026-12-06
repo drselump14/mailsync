@@ -195,6 +195,8 @@ type mailModel struct {
 	sideOpen   int    // entry shown in the list (0 = Inbox, -1 = a search)
 	queryTitle string // the open folder's name ("" = a typed search)
 	ticks      int
+	total      int  // the open folder's size (-1: unknown)
+	loading    bool // a further page is on its way
 	// Folder picker (C), like wtui's chat search: a centred list, unread
 	// first, that opens in normal mode (j/k) and filters after i, a or /.
 	pick       bool
@@ -256,6 +258,8 @@ type (
 	mailFound struct {
 		query   string
 		results []mailItem
+		offset  int // >0: a further page of a folder
+		total   int // the folder's size (-1: unknown)
 		err     error
 	}
 	mailRender struct {
@@ -476,6 +480,9 @@ func (m *mailModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if rc := m.renderCmd(); rc != nil {
 		cmd = tea.Batch(cmd, rc)
 	}
+	if mc := m.moreCmd(); mc != nil {
+		cmd = tea.Batch(cmd, mc)
+	}
 	return model, cmd
 }
 
@@ -524,12 +531,30 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.query != m.query {
 			return m, nil // an older search
 		}
+		if msg.offset > 0 { // the next page of a folder
+			m.loading = false
+			if msg.err != nil {
+				m.setFlash("loading more: "+msg.err.Error(), true)
+			} else if msg.offset == len(m.results) {
+				m.results = append(m.results, msg.results...)
+				if len(msg.results) == 0 {
+					m.total = len(m.results) // the index had fewer than counted
+				}
+				m.filter()
+			}
+			return m, nil
+		}
+		m.total, m.loading = msg.total, false
 		if msg.err != nil {
 			m.setFlash("search: "+msg.err.Error(), true)
 			m.query = ""
 		} else {
 			m.results = msg.results
-			m.setFlash(fmt.Sprintf("%d found · esc: back to the Inbox", len(msg.results)), false)
+			if m.queryTitle != "" {
+				m.setFlash("esc: back to the Inbox", false)
+			} else {
+				m.setFlash(fmt.Sprintf("%d found · esc: back to the Inbox", len(msg.results)), false)
+			}
 		}
 		m.cur, m.top = 0, 0
 		m.filter()
@@ -919,9 +944,13 @@ func (m *mailModel) View() string {
 	if m.query != "" {
 		info = fmt.Sprintf(" Search: %s · %d found", m.query, len(m.results))
 		if m.queryTitle != "" {
-			info = fmt.Sprintf(" %s: %d messages", m.queryTitle, len(m.results))
-			if len(m.results) >= 500 {
-				info += " (newest 500)"
+			n := m.total
+			if n < len(m.results) {
+				n = len(m.results)
+			}
+			info = fmt.Sprintf(" %s: %d messages", m.queryTitle, n)
+			if len(m.results) < n {
+				info += fmt.Sprintf(" (%d loaded, more as you scroll)", len(m.results))
 			}
 		}
 	}
@@ -1472,25 +1501,63 @@ func (m *mailModel) search(q string, newest bool) tea.Cmd {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		limit := 300
-		if newest {
-			limit = 500
+		total := -1
+		var rs []index.Result
+		if newest { // a folder: first page, newest first
+			rs, err = x.Page(ctx, q, 0, pageSize)
+			if n, _, cerr := x.CountQuery(ctx, q); cerr == nil {
+				total = n
+			}
+		} else {
+			rs, err = x.SearchSorted(ctx, q, 300, false)
 		}
-		rs, err := x.SearchSorted(ctx, q, limit, newest)
 		if err != nil {
 			return mailFound{query: q, err: err}
 		}
-		out := make([]mailItem, 0, len(rs))
-		for _, r := range rs {
-			if _, err := os.Stat(r.Path); err != nil {
-				continue // moved since it was indexed
-			}
-			out = append(out, mailItem{Message: inbox.Message{ID: strings.Trim(r.MessageID, "<>"), Subject: r.Subject,
-				From: r.From, Date: r.Date, Account: r.Account, Unread: !strings.ContainsRune(r.Flags, 'S'), Path: r.Path},
-				folder: shortFolder(r.Folder)})
-		}
-		return mailFound{query: q, results: out}
+		return mailFound{query: q, results: toItems(rs), total: total}
 	}
+}
+
+// pageSize is how many messages of a folder are loaded at a time.
+const pageSize = 500
+
+// moreCmd loads the next page of the open folder when the cursor gets
+// near the end of what is loaded.
+func (m *mailModel) moreCmd() tea.Cmd {
+	if m.query == "" || m.queryTitle == "" || m.loading || m.total <= len(m.results) ||
+		m.cur < len(m.items)-100 {
+		return nil
+	}
+	m.loading = true
+	q, off := m.query, len(m.results)
+	return func() tea.Msg {
+		x, err := m.openIndex()
+		if err != nil {
+			return mailFound{query: q, offset: off, err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		rs, err := x.Page(ctx, q, off, pageSize)
+		if err != nil {
+			return mailFound{query: q, offset: off, err: err}
+		}
+		return mailFound{query: q, offset: off, results: toItems(rs)}
+	}
+}
+
+// toItems turns index results into list items, skipping files that moved
+// since they were indexed.
+func toItems(rs []index.Result) []mailItem {
+	out := make([]mailItem, 0, len(rs))
+	for _, r := range rs {
+		if _, err := os.Stat(r.Path); err != nil {
+			continue
+		}
+		out = append(out, mailItem{Message: inbox.Message{ID: strings.Trim(r.MessageID, "<>"), Subject: r.Subject,
+			From: r.From, Date: r.Date, Account: r.Account, Unread: !strings.ContainsRune(r.Flags, 'S'), Path: r.Path},
+			folder: shortFolder(r.Folder)})
+	}
+	return out
 }
 
 // shortFolder names a folder for the 5-cell label: inbox, sent, all, ...

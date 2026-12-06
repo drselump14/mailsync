@@ -255,7 +255,7 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 | `enter` | open in neomutt (to reply, save attachments, ...); back here when you quit it |
 | `e` | archive |
 | `m` | read / unread |
-| `A` | Inbox: mark all unread bulk mail read. In a folder or search: mark **all** its unread mail read (every match, not just the 500 shown; asks first, pushed to the server) |
+| `A` | Inbox: mark all unread bulk mail read. In a folder or search: mark **all** its unread mail read (every match, not just the ones loaded; asks first, pushed to the server) |
 | `i` / `b` | sender always important / always bulk (press again: automatic) |
 | `v` | attachments: `enter` opens one in its app (Preview, Numbers, ...), `s` saves it to ~/Downloads, `v`/`q` back |
 | `o` | open the HTML version in the browser (remote images load there) |
@@ -264,7 +264,7 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 | `U` | unsubscribe from the sender (asks first; one-click when the mail supports it, else opens the page or the unsubscribe mail) |
 | `/` | search all mail (every folder and account, same index and query syntax as `mailsync search`: `from:` `subject:` `is:unread` `after:2026-01-01` ...; semantic matches too when set up). Results replace the list, labelled with their folder; `esc` goes back to the Inbox |
 | `C` | change folder: a centred picker like wtui's chat search, unread folders first; `j`/`k`, `enter`/`l` opens, `i`/`a`/`/` filters by name (`esc` back to the list), `q`/`esc` closes |
-| `tab` | folders: the sidebar (Inbox, Unread, Starred, Sent, All Mail, then every account's folders, with unread and total counts from the index); `j`/`k`, `enter` opens one (newest 500), `tab`/`esc` back. `B` shows/hides the sidebar |
+| `tab` | folders: the sidebar (Inbox, Unread, Starred, Sent, All Mail, then every account's folders, with unread and total counts from the index); `j`/`k`, `enter` opens one (newest first, 500 at a time, more load as you scroll), `tab`/`esc` back. `B` shows/hides the sidebar |
 | `u` | unread only |
 | `q` | quit |
 

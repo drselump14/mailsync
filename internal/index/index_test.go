@@ -97,6 +97,12 @@ func TestIndexAndSearch(t *testing.T) {
 	if n, u, err := x.CountQuery(context.Background(), "account:work"); err != nil || n != 2 || u != 1 {
 		t.Errorf("count account:work = %d, %d, %v (want 2 distinct, 1 unread)", n, u, err)
 	}
+	if p1, err := x.Page(context.Background(), "after:2000-01-01", 0, 2); err != nil || len(p1) != 2 || p1[0].Subject != "来週の会議について" {
+		t.Errorf("page 1: %v %+v", err, p1)
+	}
+	if p2, _ := x.Page(context.Background(), "after:2000-01-01", 2, 2); len(p2) != 1 || p2[0].Subject != "Trip photos" {
+		t.Errorf("page 2: %+v", p2) // 3 distinct messages (the invoice is in two folders)
+	}
 	if _, _, err := x.CountQuery(context.Background(), "invoice"); err == nil {
 		t.Error("count with text terms should fail")
 	}

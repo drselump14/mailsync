@@ -51,3 +51,47 @@ func (x *Index) CountQuery(ctx context.Context, query string) (total, unread int
 		FROM docs d WHERE `+where, args...).Scan(&total, &unread)
 	return total, unread, err
 }
+
+// Page lists matches offset..offset+limit of a query, newest first, each
+// Message-ID once, without snippets or semantic matches: for browsing a
+// folder page by page.
+func (x *Index) Page(ctx context.Context, query string, offset, limit int) ([]Result, error) {
+	q, err := Parse(query)
+	if err != nil {
+		return nil, err
+	}
+	where, args, match := q.sql()
+	var sqlq string
+	switch {
+	case match != "":
+		sqlq = `SELECT d.id, coalesce(d.msgid,'') FROM fts JOIN docs d ON d.id = fts.rowid WHERE fts MATCH ?`
+		args = append([]any{match}, args...)
+		if where != "" {
+			sqlq += " AND " + where
+		}
+	case where != "":
+		sqlq = `SELECT d.id, coalesce(d.msgid,'') FROM docs d WHERE ` + where
+	default:
+		return nil, errors.New("empty query")
+	}
+	sqlq += " ORDER BY d.date DESC"
+	r, err := x.rankedIDs(ctx, sqlq, args, offset+limit)
+	if err != nil {
+		return nil, err
+	}
+	if offset >= len(r.ids) {
+		return nil, nil
+	}
+	ids := r.ids[offset:]
+	byID := map[int64]Result{}
+	if err := x.details(ctx, ids, "", byID); err != nil {
+		return nil, err
+	}
+	out := make([]Result, 0, len(ids))
+	for _, id := range ids {
+		if res, ok := byID[id]; ok {
+			out = append(out, res)
+		}
+	}
+	return out, nil
+}
