@@ -246,7 +246,7 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 
 ## Mail reader (`mailsync mail`)
 
-`mailsync mail` is a terminal inbox: every account's INBOX in one list, important mail on top (same classification as [triage](#triage-important-vs-bulk), sender overrides included), the selected message shown on the right. A message shown for 2 seconds is marked read; changes are pushed to the server through the daemon at once.
+`mailsync mail` is a terminal inbox: every account's INBOX in one list, important mail on top (same classification as [triage](#triage-important-vs-bulk), sender overrides included), the selected message shown on the right (HTML-only mail rendered as text with `w3m` when installed). A message shown for 2 seconds is marked read; changes are pushed to the server through the daemon at once.
 
 | key | |
 |---|---|
@@ -257,6 +257,8 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 | `m` | read / unread |
 | `A` | mark all unread bulk mail read |
 | `i` / `b` | sender always important / always bulk (press again: automatic) |
+| `v` | attachments: `enter` opens one in its app (Preview, Numbers, ...), `s` saves it to ~/Downloads, `v`/`q` back |
+| `o` | open the HTML version in the browser (remote images load there) |
 | `u` | unread only |
 | `q` | quit |
 

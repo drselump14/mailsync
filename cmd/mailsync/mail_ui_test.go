@@ -98,3 +98,52 @@ func TestMailUI(t *testing.T) {
 		t.Fatalf("selected %s", m.selected().ID)
 	}
 }
+
+func TestMailUIAttachments(t *testing.T) {
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
+	in := filepath.Join(root, "w", "INBOX")
+	writeRaw(t, in, "cur", "1,U=1:2,S", "Message-ID: <q@x>\nFrom: Sales <sales@corp.jp>\nSubject: Quote\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=B\n\n"+
+		"--B\nContent-Type: text/html; charset=utf-8\n\n<html><body><h1>Quote</h1><p>Please find the quote attached.</p></body></html>\n"+
+		"--B\nContent-Type: application/pdf\nContent-Disposition: attachment; filename=\"../../quote.pdf\"\nContent-Transfer-Encoding: base64\n\nJVBERi0x\n--B--\n")
+	m := newMailModel(cfg)
+	m.syncFn = func(string, string) {}
+	var opened []string
+	m.openFn = func(p string) error { opened = append(opened, p); return nil }
+	m.saveDir = t.TempDir()
+	m.width, m.height = 120, 20
+	m.reload()
+	if v := m.View(); !strings.Contains(v, "Please find the quote attached.") || !strings.Contains(v, "quote.pdf") {
+		t.Fatalf("preview:\n%s", v)
+	}
+	m.key("v")
+	if !m.attMode || len(m.atts) != 1 {
+		t.Fatalf("attachments: %v %+v", m.attMode, m.atts)
+	}
+	if v := m.View(); !strings.Contains(v, "1 attachment") || !strings.Contains(v, "application/pdf") {
+		t.Fatalf("attachment list:\n%s", v)
+	}
+	m.attKey("enter")
+	if len(opened) != 1 || filepath.Base(opened[0]) != "quote.pdf" {
+		t.Fatalf("opened %v (%s)", opened, m.flash)
+	}
+	if b, _ := os.ReadFile(opened[0]); string(b) != "%PDF-1" {
+		t.Fatalf("content %q", b)
+	}
+	m.attKey("s")
+	m.attKey("s")
+	for _, n := range []string{"quote.pdf", "quote-2.pdf"} {
+		if _, err := os.Stat(filepath.Join(m.saveDir, n)); err != nil {
+			t.Fatalf("save: %v (%s)", err, m.flash)
+		}
+	}
+	m.attKey("q")
+	if m.attMode {
+		t.Fatal("q should leave the attachment list")
+	}
+	m.key("o")
+	if len(opened) != 2 || !strings.HasSuffix(opened[1], ".html") {
+		t.Fatalf("html open %v (%s)", opened, m.flash)
+	}
+}

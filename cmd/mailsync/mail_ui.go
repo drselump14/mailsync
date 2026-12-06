@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
+	"mime"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,7 +38,11 @@ Inbox reader: every account's INBOX in one list, important mail on top
   enter       open in neomutt  e    archive
   m           read/unread      A    mark all unread bulk mail read
   i / b       sender always important / always bulk (again: automatic)
+  v           attachments      o    open the HTML version in the browser
   u           unread only      r    reload       q  quit
+
+In the attachment list: enter open (default app), s save to ~/Downloads,
+v/q back. HTML-only mail is shown as text with w3m when it is installed.
 
 A message shown for 2 seconds is marked read.
 `
@@ -106,13 +112,23 @@ type mailModel struct {
 	flashErr    bool
 	width       int
 	height      int
-	// tests: no daemon, no neomutt
-	syncFn func(acct, folder string)
+	attMode     bool
+	atts        []msginfo.Attachment
+	attCur      int
+	// tests: no daemon, no browser
+	syncFn  func(acct, folder string)
+	openFn  func(path string) error
+	saveDir string
+	w3m     string
 }
 
 func newMailModel(cfg *config.Config) *mailModel {
 	m := &mailModel{cfg: cfg, sendersPath: sendersFile(cfg), cls: map[string]classified{},
-		preview: map[string][]string{}, width: 120, height: 30}
+		preview: map[string][]string{}, width: 120, height: 30, openFn: openURL}
+	if home, err := os.UserHomeDir(); err == nil {
+		m.saveDir = filepath.Join(home, "Downloads")
+	}
+	m.w3m, _ = exec.LookPath("w3m")
 	m.syncFn = func(acct, folder string) {
 		ctl.Call(cfg.General.Socket, ctl.Request{Cmd: "sync", Target: acct + "/" + folder}, 3*time.Second)
 	}
@@ -329,6 +345,9 @@ func (m *mailModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sig = m.signature()
 		return m, m.push(map[string]bool{s.Account: true}, "INBOX")
 	case tea.KeyMsg:
+		if m.attMode {
+			return m.attKey(msg.String())
+		}
 		return m.key(msg.String())
 	}
 	return m, nil
@@ -399,6 +418,46 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		return m, m.push(accts, "INBOX")
 	case "e":
 		return m, m.archive()
+	case "v":
+		s := m.selected()
+		if s == nil {
+			break
+		}
+		data, err := os.ReadFile(s.Path)
+		if err != nil {
+			m.setFlash(err.Error(), true)
+			break
+		}
+		if m.atts = msginfo.Attachments(data); len(m.atts) == 0 {
+			m.setFlash("no attachments", false)
+			break
+		}
+		m.attMode, m.attCur = true, 0
+	case "o":
+		s := m.selected()
+		if s == nil {
+			break
+		}
+		data, err := os.ReadFile(s.Path)
+		if err != nil {
+			m.setFlash(err.Error(), true)
+			break
+		}
+		h, _ := msginfo.HTML(data)
+		if h == "" {
+			m.setFlash("no HTML version", false)
+			break
+		}
+		if !strings.Contains(strings.ToLower(h[:min(len(h), 1024)]), "charset") {
+			h = `<meta charset="utf-8">` + h // decoded to UTF-8 already
+		}
+		p, err := m.writeTemp("message.html", []byte(h))
+		if err == nil {
+			err = m.openFn(p)
+		}
+		if err != nil {
+			m.setFlash("open: "+err.Error(), true)
+		}
 	case "i", "b":
 		return m, m.override(map[string]newsletter.Category{"i": newsletter.Important, "b": newsletter.Bulk}[k])
 	case "enter":
@@ -510,7 +569,9 @@ func (m *mailModel) View() string {
 	b.WriteString(ansi.Truncate(title, m.width, "…") + "\n")
 
 	var right []string
-	if s := m.selected(); s != nil {
+	if m.attMode {
+		right = m.attLines(pw)
+	} else if s := m.selected(); s != nil {
 		right = m.previewLines(s, pw)
 		m.scroll = min(m.scroll, max(0, len(right)-lh))
 		right = right[m.scroll:]
@@ -529,7 +590,10 @@ func (m *mailModel) View() string {
 		}
 		b.WriteString(left + " " + sep + " " + line + "\n")
 	}
-	foot := muDim.Render("j/k move · N/P page · enter neomutt · e archive · m read · A bulk read · i/b sender · u unread · q quit")
+	foot := muDim.Render("j/k move · N/P page · enter neomutt · e archive · m read · A bulk read · i/b sender · v attachments · o html · u unread · q quit")
+	if m.attMode {
+		foot = muDim.Render("attachments: j/k move · enter open · s save to ~/Downloads · v/q back")
+	}
 	if m.flash != "" {
 		st := muFlash
 		if m.flashErr {
@@ -639,6 +703,11 @@ func (m *mailModel) previewLines(it *mailItem, w int) []string {
 	}
 	out = append(out, muDim.Render(strings.Repeat("─", w)))
 	body := strings.ReplaceAll(d.Body, "\r", "")
+	if h, main := msginfo.HTML(data); main && m.w3m != "" {
+		if t, err := w3mDump(m.w3m, h, w); err == nil && strings.TrimSpace(t) != "" {
+			body = t
+		}
+	}
 	blank := 0
 	for _, l := range strings.Split(body, "\n") {
 		l = strings.TrimRight(clean(strings.ReplaceAll(l, "\t", "    ")), " ")
@@ -664,4 +733,138 @@ func clean(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// --- attachments ---
+
+func (m *mailModel) attKey(k string) (tea.Model, tea.Cmd) {
+	m.flash, m.flashErr = "", false
+	switch k {
+	case "ctrl+c":
+		return m, tea.Quit
+	case "q", "v", "esc", "h", "left":
+		m.attMode, m.atts = false, nil
+	case "j", "down":
+		m.attCur = min(m.attCur+1, len(m.atts)-1)
+	case "k", "up":
+		m.attCur = max(m.attCur-1, 0)
+	case "enter", "l", "right":
+		a := m.atts[m.attCur]
+		p, err := m.writeTemp(attName(a, m.attCur), a.Data)
+		if err == nil {
+			err = m.openFn(p)
+		}
+		if err != nil {
+			m.setFlash("open: "+err.Error(), true)
+		} else {
+			m.setFlash("opened "+filepath.Base(p), false)
+		}
+	case "s":
+		a := m.atts[m.attCur]
+		p, err := saveUnique(m.saveDir, attName(a, m.attCur), a.Data)
+		if err != nil {
+			m.setFlash("save: "+err.Error(), true)
+		} else {
+			m.setFlash("saved "+p, false)
+		}
+	}
+	return m, nil
+}
+
+func (m *mailModel) attLines(w int) []string {
+	head := fmt.Sprintf("%d attachments", len(m.atts))
+	if len(m.atts) == 1 {
+		head = "1 attachment"
+	}
+	out := []string{muHead.Render(head), ""}
+	for i, a := range m.atts {
+		kind := a.Type
+		if a.Inline {
+			kind += " · inline"
+		}
+		line := pad(attName(a, i), max(10, w-34)) + " " + pad(humanSize(len(a.Data)), 8) + " " + kind
+		line = ansi.Truncate(clean(line), w, "…")
+		if i == m.attCur {
+			line = muSel.Render(line + strings.Repeat(" ", max(0, w-ansi.StringWidth(line))))
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+// attName is a safe file name for attachment i.
+func attName(a msginfo.Attachment, i int) string {
+	n := clean(strings.ReplaceAll(a.Name, "\\", "/"))
+	n = strings.TrimLeft(filepath.Base(n), ".")
+	if n == "" || n == "/" {
+		n = fmt.Sprintf("attachment-%d", i+1)
+		if a.Type == "message/rfc822" {
+			n += ".eml"
+		} else if exts, _ := mime.ExtensionsByType(a.Type); len(exts) > 0 {
+			n += exts[0]
+		}
+	}
+	return n
+}
+
+// writeTemp writes data to a fresh private temp directory.
+func (m *mailModel) writeTemp(name string, data []byte) (string, error) {
+	base := filepath.Join(os.TempDir(), "mailsync-open")
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(base, "")
+	if err != nil {
+		return "", err
+	}
+	p := filepath.Join(dir, name)
+	return p, os.WriteFile(p, data, 0o600)
+}
+
+// saveUnique writes data as dir/name, or name-2, name-3... if taken.
+func saveUnique(dir, name string, data []byte) (string, error) {
+	if dir == "" {
+		return "", errors.New("no save directory")
+	}
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	for i := 1; i < 1000; i++ {
+		p := filepath.Join(dir, name)
+		if i > 1 {
+			p = filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, i, ext))
+		}
+		f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		_, err = f.Write(data)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		return p, err
+	}
+	return "", errors.New("too many files named " + name)
+}
+
+func humanSize(n int) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%d KB", n>>10)
+	}
+	return fmt.Sprintf("%d B", n)
+}
+
+// w3mDump renders HTML as text w cells wide.
+func w3mDump(w3m, html string, w int) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, w3m, "-dump", "-T", "text/html", "-I", "UTF-8", "-O", "UTF-8", "-cols", fmt.Sprint(w))
+	cmd.Stdin = strings.NewReader(html)
+	out, err := cmd.Output()
+	return string(out), err
 }
