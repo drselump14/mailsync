@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -24,6 +25,7 @@ import (
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/ctl"
 	"github.com/drselump14/mailsync/internal/inbox"
+	"github.com/drselump14/mailsync/internal/index"
 	"github.com/drselump14/mailsync/internal/kittyimg"
 	"github.com/drselump14/mailsync/internal/maildir"
 	"github.com/drselump14/mailsync/internal/msginfo"
@@ -45,6 +47,7 @@ Inbox reader: every account's INBOX in one list, important mail on top
   U           unsubscribe from the sender (asks first)
   h           HTML mail rendered (kitty) or as text
   I           remote images on/off for this mail (default: mail.remote_images)
+  /           search all mail (from: subject: is:unread after:...); esc: back
   u           unread only      r    reload       q  quit
 
 In the attachment list: enter open (default app), s save to ~/Downloads,
@@ -108,6 +111,12 @@ func mailCmd(cfgPath string, args []string) error {
 	m.unreadOnly = *unread
 	m.reload()
 	_, err = tea.NewProgram(m, tea.WithAltScreen()).Run()
+	if m.idx != nil {
+		if c, ok := m.idx.Embedder.(interface{ Close() error }); ok {
+			c.Close()
+		}
+		m.idx.Close()
+	}
 	for _, r := range m.renders { // free the terminal's copies
 		if r.id != 0 {
 			fmt.Print(kittyimg.Delete(r.id))
@@ -118,10 +127,11 @@ func mailCmd(cfgPath string, args []string) error {
 
 type mailItem struct {
 	inbox.Message
-	acct *config.Account
-	cat  newsletter.Category
-	why  string
-	addr string
+	folder string // search results: the folder it was found in
+	acct   *config.Account
+	cat    newsletter.Category
+	why    string
+	addr   string
 }
 
 type classified struct {
@@ -155,9 +165,17 @@ type mailModel struct {
 	remote       map[string]bool      // paths allowed to load remote content
 	nextID       uint32
 	pendingTx    string // kitty escapes to send with the next frame
-	attMode      bool
-	atts         []msginfo.Attachment
-	attCur       int
+	// Search (/): results from the full-text index replace the list.
+	typing  bool   // the search prompt is open
+	input   []rune // what is typed
+	query   string // the search shown ("" = the inbox)
+	results []mailItem
+	idx     *index.Index
+	idxErr  error
+	idxOnce sync.Once
+	attMode bool
+	atts    []msginfo.Attachment
+	attCur  int
 	// tests: no daemon, no browser
 	syncFn  func(acct, folder string)
 	openFn  func(path string) error
@@ -190,7 +208,12 @@ type (
 	mailReadMsg struct{ path string }
 	mailBackMsg struct{ err error }
 	mailTxDone  struct{}
-	mailRender  struct {
+	mailFound   struct {
+		query   string
+		results []mailItem
+		err     error
+	}
+	mailRender struct {
 		key, file string
 		rows      int
 		err       error
@@ -281,7 +304,11 @@ func (m *mailModel) filter() {
 		keep = s.ID + "\x00" + s.Account
 	}
 	m.items = m.items[:0]
-	for _, it := range m.all {
+	src := m.all
+	if m.query != "" {
+		src = m.results
+	}
+	for _, it := range src {
 		if !m.unreadOnly || it.Unread || it.ID+"\x00"+it.Account == keep {
 			m.items = append(m.items, it)
 		}
@@ -340,6 +367,7 @@ func (m *mailModel) setRead(it *mailItem, read bool) error {
 	} else {
 		flags = strings.ReplaceAll(flags, "S", "")
 	}
+	old := it.Path
 	np, err := maildir.RenameFlags(it.Path, maildir.NormFlags(flags))
 	if err != nil {
 		return err
@@ -356,6 +384,11 @@ func (m *mailModel) setRead(it *mailItem, read bool) error {
 	for i := range m.all {
 		if m.all[i].ID == it.ID && m.all[i].Account == it.Account {
 			m.all[i].Path, m.all[i].Unread = np, !read
+		}
+	}
+	for i := range m.results {
+		if m.results[i].Path == old {
+			m.results[i].Path, m.results[i].Unread = np, !read
 		}
 	}
 	return nil
@@ -399,6 +432,20 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Tick(300*time.Millisecond, func(time.Time) tea.Msg { return mailTxDone{} })
 		}
 		return m, nil
+	case mailFound:
+		if msg.query != m.query {
+			return m, nil // an older search
+		}
+		if msg.err != nil {
+			m.setFlash("search: "+msg.err.Error(), true)
+			m.query = ""
+		} else {
+			m.results = msg.results
+			m.setFlash(fmt.Sprintf("%d found · esc: back to the Inbox", len(msg.results)), false)
+		}
+		m.cur, m.top = 0, 0
+		m.filter()
+		return m, m.readLater()
 	case mailTxDone:
 		m.pendingTx = ""
 		return m, nil
@@ -456,6 +503,9 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return mailUnsub{who: s.Addr, how: how, err: err}
 			}
 		}
+		if m.typing {
+			return m.typeKey(msg)
+		}
 		if m.attMode {
 			return m.attKey(msg.String())
 		}
@@ -470,6 +520,14 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 	switch k {
 	case "q", "ctrl+c":
 		return m, tea.Quit
+	case "/":
+		m.typing, m.input = true, []rune(m.query)
+		return m, nil
+	case "esc":
+		if m.query != "" {
+			m.query, m.results = "", nil
+			m.filter()
+		}
 	case "j", "down", "ctrl+n":
 		m.move(1)
 	case "k", "up", "ctrl+p":
@@ -649,9 +707,13 @@ func (m *mailModel) archive() tea.Cmd {
 		r, err = archive.ArchiveFile(m.cfg, s.acct, s.Path)
 		res = append(res, r)
 	}
-	if err != nil && !errors.Is(err, archive.ErrNotFound) {
+	switch {
+	case errors.Is(err, archive.ErrNotFound):
+		m.setFlash("not in the Inbox", false)
+		return nil
+	case err != nil:
 		m.setFlash("archive: "+err.Error(), true)
-	} else {
+	default:
 		m.setFlash("archived: "+s.Subject, false)
 	}
 	m.reload()
@@ -716,6 +778,9 @@ func (m *mailModel) View() string {
 		}
 	}
 	info := fmt.Sprintf(" Inbox: %d messages (%d unread, %d important)", len(m.all), nUnread, nImp)
+	if m.query != "" {
+		info = fmt.Sprintf(" Search: %s · %d found", m.query, len(m.results))
+	}
 	if m.unreadOnly {
 		info += " · unread only"
 	}
@@ -746,9 +811,12 @@ func (m *mailModel) View() string {
 		}
 		b.WriteString(left + muBase.Render(" ") + sep + muBase.Render(" ") + fill(line, m.width-lw-3, muBase) + "\n")
 	}
-	foot, fst := "q:Quit  j/k:Move  N/P:Page  enter:neomutt  e:Archive  m:Read  A:Bulk read  i/b:Sender  v:Attachm.  h:Rendered/text  I:Images  o:Browser  U:Unsubscribe  u:Unread", muBar
+	foot, fst := "q:Quit  j/k:Move  N/P:Page  enter:neomutt  e:Archive  m:Read  A:Bulk read  i/b:Sender  v:Attachm.  h:Rendered/text  I:Images  o:Browser  U:Unsubscribe  /:Search  u:Unread", muBar
 	if m.attMode {
 		foot = "v/q:Back  j/k:Move  enter:Open  s:Save to ~/Downloads"
+	}
+	if m.typing {
+		m.flash, m.flashErr = "/"+string(m.input)+"█   enter: search all mail · esc: cancel · from: subject: is:unread after:2026-01-01", false
 	}
 	if m.confirm != nil {
 		how := map[string]string{"one-click": "one-click (no page opens)", "link": "opens the unsubscribe page in your browser", "mailto": "opens an unsubscribe mail for you to send"}[m.confirm.Info.Method()]
@@ -779,7 +847,10 @@ func (m *mailModel) row(i, w int) string {
 		dot = "● "
 	}
 	label := "bulk "
-	if it.cat == newsletter.Important {
+	switch {
+	case it.folder != "":
+		label = pad(it.folder, 5)
+	case it.cat == newsletter.Important:
 		label = "imp  "
 	}
 	when := it.Date.Format("01-02")
@@ -1189,4 +1260,94 @@ func (m *mailModel) remoteOn(path string) bool {
 		return on
 	}
 	return m.cfg.Mail.RemoteImages
+}
+
+// --- search ---
+
+func (m *mailModel) typeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	m.flash = ""
+	switch msg.Type {
+	case tea.KeyEsc, tea.KeyCtrlC:
+		m.typing = false
+	case tea.KeyEnter:
+		m.typing = false
+		q := strings.TrimSpace(string(m.input))
+		if q == "" {
+			m.query, m.results = "", nil
+			m.filter()
+			return m, nil
+		}
+		m.query = q
+		m.setFlash("searching…", false)
+		return m, m.search(q)
+	case tea.KeyBackspace:
+		if len(m.input) > 0 {
+			m.input = m.input[:len(m.input)-1]
+		}
+	case tea.KeyCtrlU:
+		m.input = nil
+	case tea.KeyCtrlW:
+		t := strings.TrimRight(string(m.input), " ")
+		if i := strings.LastIndex(t, " "); i >= 0 {
+			m.input = []rune(t[:i+1])
+		} else {
+			m.input = nil
+		}
+	case tea.KeySpace:
+		m.input = append(m.input, ' ')
+	case tea.KeyRunes:
+		m.input = append(m.input, msg.Runes...)
+	}
+	return m, nil
+}
+
+// search queries the full-text index (with semantic search when it is set
+// up, as mailsync search does).
+func (m *mailModel) search(q string) tea.Cmd {
+	return func() tea.Msg {
+		// Opened on first use, off the UI goroutine (loading the
+		// semantic model can take a moment).
+		m.idxOnce.Do(func() {
+			m.idx, m.idxErr = index.Open(m.cfg.Index.Path)
+			if m.idxErr == nil {
+				if e, err := loadEmbedder(m.cfg); err == nil && e != nil {
+					m.idx.Embedder = e
+				}
+			}
+		})
+		x, err := m.idx, m.idxErr
+		if err != nil {
+			return mailFound{query: q, err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		rs, err := x.SearchSorted(ctx, q, 300, false)
+		if err != nil {
+			return mailFound{query: q, err: err}
+		}
+		out := make([]mailItem, 0, len(rs))
+		for _, r := range rs {
+			if _, err := os.Stat(r.Path); err != nil {
+				continue // moved since it was indexed
+			}
+			out = append(out, mailItem{Message: inbox.Message{ID: strings.Trim(r.MessageID, "<>"), Subject: r.Subject,
+				From: r.From, Date: r.Date, Account: r.Account, Unread: !strings.ContainsRune(r.Flags, 'S'), Path: r.Path},
+				folder: shortFolder(r.Folder)})
+		}
+		return mailFound{query: q, results: out}
+	}
+}
+
+// shortFolder names a folder for the 5-cell label: inbox, sent, all, ...
+func shortFolder(f string) string {
+	f = strings.TrimPrefix(strings.TrimPrefix(f, "[Gmail]/"), "[Gmail].")
+	switch strings.ToLower(f) {
+	case "inbox":
+		return "inbox"
+	case "all mail":
+		return "all"
+	case "sent mail", "sent", "sent items":
+		return "sent"
+	}
+	return f
 }
