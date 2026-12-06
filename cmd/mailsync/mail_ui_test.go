@@ -41,7 +41,17 @@ func TestMailUI(t *testing.T) {
 	if len(m.items) != 2 || m.items[0].ID != "boss@x" || m.items[0].cat != newsletter.Important || m.items[1].cat != newsletter.Bulk {
 		t.Fatalf("order/categories: %+v", m.items)
 	}
+	if v := m.View(); strings.Contains(v, "Please review the plan.") || !strings.Contains(v, "会議の件") {
+		t.Fatalf("the list shows no message until enter:\n%s", v)
+	}
+	if _, cmd := m.key("enter"); !m.reading || cmd == nil {
+		t.Fatal("enter opens the mail (and marks it read)")
+	}
 	v := m.View()
+	m.key("q")
+	if m.reading {
+		t.Fatal("q goes back to the list")
+	}
 	for _, want := range []string{"1 important", "Please review the plan.", "From:", "Tanaka <tanaka@corp.jp>"} {
 		if !strings.Contains(v, want) {
 			t.Fatalf("view lacks %q:\n%s", want, v)
@@ -120,6 +130,7 @@ func TestMailUIAttachments(t *testing.T) {
 	m.saveDir = t.TempDir()
 	m.width, m.height = 120, 20
 	m.reload()
+	m.key("enter")
 	if v := m.View(); !strings.Contains(v, "Please find the quote attached.") || !strings.Contains(v, "quote.pdf") {
 		t.Fatalf("preview:\n%s", v)
 	}
@@ -400,5 +411,35 @@ func TestComposeAddressCompletion(t *testing.T) {
 	m.gotAddrs(mailAddrs{token: "old", matches: []index.Address{{Email: "z@z.jp"}}})
 	if strings.Contains(string(m.comp.in), "z@z.jp") {
 		t.Fatal("stale lookup applied")
+	}
+}
+
+func TestOpenMarksRead(t *testing.T) {
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
+	in := filepath.Join(root, "w", "INBOX")
+	writeRaw(t, in, "new", "1,U=1", "Message-ID: <a@x>\nFrom: a@x.jp\nSubject: A\nDate: Wed, 02 Dec 2026 10:00:00 +0900\n\nA\n")
+	writeRaw(t, in, "new", "2,U=2", "Message-ID: <b@x>\nFrom: b@x.jp\nSubject: B\nDate: Tue, 01 Dec 2026 10:00:00 +0900\n\nB\n")
+	m := newMailModel(cfg)
+	m.syncFn = func(string, string) {}
+	m.reload()
+	run := func(_ tea.Model, cmd tea.Cmd) {
+		for cmd != nil {
+			_, cmd = m.Update(cmd())
+		}
+	}
+	run(m.key("j"))
+	run(m.key("k"))
+	if !m.all[0].Unread || !m.all[1].Unread {
+		t.Fatal("moving through the list marked mail read")
+	}
+	run(m.key("enter"))
+	if m.items[0].Unread || !m.items[1].Unread {
+		t.Fatal("opening did not mark it read")
+	}
+	run(m.key("j")) // next mail, still open
+	if !m.reading || m.items[1].Unread {
+		t.Fatal("j in an open mail opens the next one")
 	}
 }

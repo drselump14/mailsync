@@ -246,13 +246,13 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 
 ## Mail reader (`mailsync tui`)
 
-`mailsync tui` is a terminal inbox: every account's INBOX in one list, important mail on top (same classification as [triage](#triage-important-vs-bulk), sender overrides included), the selected message shown on the right (HTML-only mail rendered as text with `w3m` when installed). A message shown for 2 seconds is marked read; changes are pushed to the server through the daemon at once.
+`mailsync tui` is a terminal inbox: every account's INBOX in one list, important mail on top (same classification as [triage](#triage-important-vs-bulk), sender overrides included), full width like neomutt's index; `enter` opens a mail full screen (HTML-only mail rendered as text with `w3m` when installed) and marks it read; changes are pushed to the server through the daemon at once.
 
 | key | |
 |---|---|
 | `j`/`k`, `g`/`G` | move, first/last |
-| `N`/`P`, `J`/`K` | page / scroll the message |
-| `enter` | open in neomutt (to reply, save attachments, ...); back here when you quit it |
+| `enter` | open the mail, full screen like neomutt's pager (marks it read): `j`/`k` next/previous mail, `N`/`P` page, `↓`/`↑` a line, `g`/`G` top/bottom, `q`/`esc` back to the list |
+| `M` | open in neomutt; back here when you quit it |
 | `e` | archive |
 | `m` | read / unread |
 | `A` | Inbox: mark all unread bulk mail read. In a folder or search: mark **all** its unread mail read (every match, not just the ones loaded; asks first, pushed to the server) |

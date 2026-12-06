@@ -36,17 +36,19 @@ import (
 const mailHelp = `usage: mailsync tui [-u]
 
 Inbox reader: every account's INBOX in one list, important mail on top
-(see mailsync triage), with the selected message shown on the right.
+(see mailsync triage), like neomutt: enter opens a mail full screen.
 
-  j/k ↓/↑     move             N/P  page the message down/up
-  g/G         first/last       J/K  scroll the message by a line
-  enter       open in neomutt  e    archive
+  j/k ↓/↑     move             enter open the mail (full screen; q back)
+  g/G         first/last       M    open in neomutt
+  e           archive
   m           read/unread      A    Inbox: mark all unread bulk mail read;
                                     a folder/search: mark all its unread mail read (asks)
   i / b       sender always important / always bulk (again: automatic)
   v           attachments      o    open the HTML version in the browser
   U           unsubscribe from the sender (asks first)
   h           HTML mail rendered (kitty) or as text
+In an open mail: j/k next/previous mail, N/P page, ↓/↑ (enter) a line,
+g/G top/bottom; it is marked read when opened.
   I           remote images on/off for this mail (default: mail.remote_images)
   /           search all mail (from: subject: is:unread after:...); esc: back
   C           change folder: a picker (j/k, enter; i or / filters), unread first
@@ -64,11 +66,7 @@ and quit: y sends, e edits again, d discards.
 In the attachment list: enter open (default app), s save to ~/Downloads,
 v/q back. HTML-only mail is shown as text with w3m when it is installed.
 
-A message shown for 2 seconds is marked read.
 `
-
-// readAfter is how long a message stays selected before it is marked read.
-var readAfter = 2 * time.Second
 
 // Colours are what neomutt draws with the darnir theme: everything on a
 // dark (233) background, light grey text, bold yellow unread mail, grey
@@ -176,6 +174,7 @@ type mailModel struct {
 	confirm     *newsletter.Sender // waiting for y/n to unsubscribe
 	confirmRead *bulkRead          // waiting for y/n to mark a folder read
 	htmlView    bool               // preview the HTML part even when there is a plain one
+	reading     bool               // a mail is open, full screen (enter; q back)
 	// Inline HTML rendering (kitty + mailsync-html).
 	rich         bool   // show HTML mail rendered, as an image
 	renderer     string // mailsync-html
@@ -386,7 +385,7 @@ func (m *mailModel) filter() {
 
 func (m *mailModel) listHeight() int { return max(3, m.height-2) }
 func (m *mailModel) sideWidth() int {
-	if !m.sideOn || m.width < 80 {
+	if !m.sideOn || m.width < 80 || m.comp != nil {
 		return 0
 	}
 	return min(28, max(18, m.width/6))
@@ -400,13 +399,10 @@ func (m *mailModel) mainWidth() int {
 	return m.width
 }
 
-func (m *mailModel) listWidth() int {
-	w := m.mainWidth()
-	return max(10, min(max(40, w*2/5), w-20))
-}
-func (m *mailModel) previewWidth() int {
-	return max(10, m.mainWidth()-m.listWidth()-3)
-}
+// The list and the open message each take the whole width (as neomutt's
+// index and pager); so does a mail being written.
+func (m *mailModel) listWidth() int    { return max(10, m.mainWidth()) }
+func (m *mailModel) previewWidth() int { return max(10, m.mainWidth()) }
 
 func (m *mailModel) move(d int) {
 	old := m.cur
@@ -423,15 +419,15 @@ func (m *mailModel) move(d int) {
 	m.top = max(0, min(m.top, len(m.items)-m.listHeight()))
 }
 
-// readLater marks the selected message read if it is still selected
-// after readAfter.
+// readLater marks the message read once it is open (as neomutt does);
+// moving through the list leaves mail unread.
 func (m *mailModel) readLater() tea.Cmd {
 	s := m.selected()
-	if s == nil || !s.Unread {
+	if !m.reading || s == nil || !s.Unread {
 		return nil
 	}
 	p := s.Path
-	return tea.Tick(readAfter, func(time.Time) tea.Msg { return mailReadMsg{p} })
+	return func() tea.Msg { return mailReadMsg{p} }
 }
 
 // setRead sets or clears the seen flag of item i and pushes it.
@@ -678,6 +674,34 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 	m.flash, m.flashErr = "", false
 	prev := m.cur
+	if m.reading { // the message, full screen (neomutt's pager)
+		switch k {
+		case "q", "esc", "left":
+			m.reading = false
+			m.preview = map[string][]string{}
+			return m, nil
+		case "down", "enter":
+			m.scroll++
+			return m, nil
+		case "up":
+			m.scroll = max(0, m.scroll-1)
+			return m, nil
+		case "g", "home":
+			m.scroll = 0
+			return m, nil
+		case "G", "end":
+			m.scroll = 1 << 30
+			return m, nil
+		case "ctrl+d", "pgdown":
+			m.scroll += m.listHeight() / 2
+			return m, nil
+		case "ctrl+u", "pgup":
+			m.scroll = max(0, m.scroll-m.listHeight()/2)
+			return m, nil
+		case "/", "C", "tab", "u", "A":
+			m.reading = false // list keys: back to the list first
+		}
+	}
 	switch k {
 	case "q", "ctrl+c":
 		return m, tea.Quit
@@ -857,6 +881,12 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 	case "i", "b":
 		return m, m.override(map[string]newsletter.Category{"i": newsletter.Important, "b": newsletter.Bulk}[k])
 	case "enter":
+		if m.selected() == nil {
+			break
+		}
+		m.reading, m.scroll = true, 0
+		return m, m.readLater()
+	case "M":
 		s := m.selected()
 		if s == nil {
 			break
@@ -990,29 +1020,36 @@ func (m *mailModel) View() string {
 		right = m.compLines(pw)
 	} else if m.attMode {
 		right = m.attLines(pw)
-	} else if s := m.selected(); s != nil {
+	} else if s := m.selected(); s != nil && m.reading {
 		right = m.previewLines(s, pw)
 		m.scroll = min(m.scroll, max(0, len(right)-lh))
 		right = right[m.scroll:]
 	}
-	sep := muSep.Render("│")
+	showList := m.comp == nil && !m.attMode && !m.reading
 	for r := 0; r < lh; r++ {
-		left := muBase.Render(strings.Repeat(" ", lw))
-		if i := m.top + r; i < len(m.items) {
-			left = m.row(i, lw)
-		} else if len(m.items) == 0 && r == 0 {
-			left = muBase.Render(pad("  Inbox zero", lw))
+		if sw := m.sideWidth(); sw > 0 {
+			b.WriteString(m.sideRow(r, sw) + muSideDiv.Render("│"))
+		}
+		if showList {
+			line := muBase.Render(strings.Repeat(" ", lw))
+			if i := m.top + r; i < len(m.items) {
+				line = m.row(i, lw)
+			} else if len(m.items) == 0 && r == 0 {
+				line = muBase.Render(pad("  Inbox zero", lw))
+			}
+			b.WriteString(line + "\n")
+			continue
 		}
 		line := ""
 		if r < len(right) {
 			line = right[r]
 		}
-		if sw := m.sideWidth(); sw > 0 {
-			b.WriteString(m.sideRow(r, sw) + muSideDiv.Render("│"))
-		}
-		b.WriteString(left + muBase.Render(" ") + sep + muBase.Render(" ") + fill(line, m.mainWidth()-lw-3, muBase) + "\n")
+		b.WriteString(fill(line, pw, muBase) + "\n")
 	}
-	foot, fst := "q:Quit  j/k:Move  N/P:Page  enter:neomutt  e:Archive  m:Read  A:Bulk read  i/b:Sender  v:Attachm.  h:Rendered/text  I:Images  o:Browser  U:Unsubscribe  n:New mail  r/R:Reply/all  f:Forward  /:Search  C:Change folder  tab:Folders  B:Sidebar  u:Unread", muBar
+	foot, fst := "q:Quit  j/k:Move  enter:Open  n:New mail  r/R:Reply/all  f:Forward  e:Archive  m:Read  A:Bulk read  i/b:Sender  U:Unsubscribe  /:Search  C:Change folder  tab:Folders  B:Sidebar  u:Unread  M:neomutt", muBar
+	if m.reading {
+		foot = "q:Back to the list  j/k:Next/prev mail  N/P:Page  ↓/↑:Line  r/R:Reply/all  f:Forward  e:Archive  m:Unread  v:Attachm.  h:Rendered/text  I:Images  o:Browser  U:Unsubscribe"
+	}
 	if m.attMode {
 		foot = "v/q:Back  j/k:Move  enter:Open  s:Save to ~/Downloads"
 	}
@@ -1377,7 +1414,7 @@ func (m *mailModel) dropRenders() {
 // renderCmd starts rendering the selected message's HTML if needed.
 func (m *mailModel) renderCmd() tea.Cmd {
 	s := m.selected()
-	if !m.rich || m.attMode || s == nil {
+	if !m.rich || m.attMode || !m.reading || m.comp != nil || s == nil {
 		return nil
 	}
 	w := m.previewWidth()
