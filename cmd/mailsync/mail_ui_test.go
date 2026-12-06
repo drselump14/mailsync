@@ -24,7 +24,7 @@ func writeRaw(t *testing.T, dir, sub, name, raw string) {
 func TestMailUI(t *testing.T) {
 	t.Setenv("MAILSYNC_NO_IMAGES", "1")
 	root := t.TempDir()
-	cfg := &config.Config{General: config.General{StateDir: root},
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
 		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
 	in := filepath.Join(root, "w", "INBOX")
 	writeRaw(t, in, "new", "1,U=1", "Message-ID: <news@x>\nFrom: Shop <news@shop.jp>\nSubject: Sale\nDate: Wed, 02 Dec 2026 10:00:00 +0900\nList-Unsubscribe: <https://shop.jp/u>\n\nbig sale\n")
@@ -104,7 +104,7 @@ func TestMailUI(t *testing.T) {
 func TestMailUIAttachments(t *testing.T) {
 	t.Setenv("MAILSYNC_NO_IMAGES", "1")
 	root := t.TempDir()
-	cfg := &config.Config{General: config.General{StateDir: root},
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
 		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
 	in := filepath.Join(root, "w", "INBOX")
 	writeRaw(t, in, "cur", "1,U=1:2,S", "Message-ID: <q@x>\nFrom: Sales <sales@corp.jp>\nSubject: Quote\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=B\n\n"+
