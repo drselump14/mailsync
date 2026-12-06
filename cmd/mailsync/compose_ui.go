@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/drselump14/mailsync/internal/compose"
 	"github.com/drselump14/mailsync/internal/config"
+	"github.com/drselump14/mailsync/internal/index"
 	"github.com/drselump14/mailsync/internal/maildir"
 )
 
@@ -30,6 +32,28 @@ type composeState struct {
 	edited  bool          // edited at least once
 	err     string
 	sending bool
+	// Before the editor, as neomutt (askcc): To, Cc, Bcc and Subject are
+	// asked one by one in the bottom line; tab completes addresses.
+	ask       int // field asked (askTo..askSubject); askDone: past the prompts
+	in        []rune
+	matches   []index.Address
+	matchI    int
+	matchFrom string // the input before the completed address
+	line      int    // where the editor puts the cursor
+}
+
+const (
+	askTo = iota
+	askCc
+	askBcc
+	askSubject
+	askDone
+)
+
+var askNames = []string{"To", "Cc", "Bcc", "Subject"}
+
+func (c *composeState) field(i int) *string {
+	return []*string{&c.draft.To, &c.draft.Cc, &c.draft.Bcc, &c.draft.Subject}[i]
 }
 
 type (
@@ -37,6 +61,10 @@ type (
 	mailSent   struct {
 		to  []string
 		err error
+	}
+	mailAddrs struct {
+		token   string
+		matches []index.Address
 	}
 )
 
@@ -74,8 +102,8 @@ func (m *mailModel) fromHeader(a *config.Account) string {
 	return addr
 }
 
-// startCompose opens the editor on a new mail (kind c), a reply (r), a
-// reply to all (R) or a forward (f) of the selected message.
+// startCompose starts a new mail (kind n), a reply (r), a reply to all
+// (R) or a forward (f) of the selected message: the prompts, then the editor.
 func (m *mailModel) startCompose(kind string) tea.Cmd {
 	s := m.selected()
 	var acct *config.Account
@@ -105,8 +133,8 @@ func (m *mailModel) startCompose(kind string) tea.Cmd {
 	stamp := time.Now().Format("20060102-150405")
 	c := &composeState{path: filepath.Join(dir, stamp+".eml")}
 	d := compose.Draft{From: m.fromHeader(acct)}
-	line := 2 // the To: line
-	if kind != "c" {
+	line := 0 // the body
+	if kind != "n" {
 		if s == nil {
 			m.setFlash("no message selected", true)
 			return nil
@@ -136,13 +164,146 @@ func (m *mailModel) startCompose(kind string) tea.Cmd {
 			return nil
 		}
 	}
-	c.base, c.draft = d, d
-	if err := os.WriteFile(c.path, []byte(d.Text()), 0o600); err != nil {
+	c.base, c.draft, c.line = d, d, line
+	c.ask, c.in = askTo, []rune(d.To)
+	m.comp = c
+	return nil
+}
+
+// promptKey edits the asked field: enter goes on to the next one (the
+// editor after Subject), tab completes an address, esc gives up.
+func (m *mailModel) promptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	c := m.comp
+	k := msg.String()
+	if k != "tab" {
+		c.matches = nil
+	}
+	switch k {
+	case "ctrl+c":
+		return m, tea.Quit
+	case "esc", "ctrl+g":
+		m.discard()
+		m.setFlash("cancelled", false)
+	case "enter":
+		v := strings.TrimSpace(string(c.in))
+		if c.ask < askSubject {
+			v = strings.TrimRight(v, ", ")
+		}
+		*c.field(c.ask) = v
+		if c.ask == askTo && v == "" {
+			m.discard()
+			m.setFlash("No recipients specified.", false)
+			return m, nil
+		}
+		if c.ask++; c.ask < askDone {
+			c.in = []rune(*c.field(c.ask))
+			return m, nil
+		}
+		return m, m.openEditor()
+	case "tab":
+		if c.ask == askSubject {
+			break
+		}
+		if len(c.matches) > 0 { // again: the next match
+			c.matchI = (c.matchI + 1) % len(c.matches)
+			c.in = []rune(c.matchFrom + addrText(c.matches[c.matchI]))
+			break
+		}
+		head, token := lastAddr(string(c.in))
+		if len(token) < 2 {
+			break
+		}
+		c.matchFrom = head
+		return m, m.lookup(token)
+	case "backspace", "ctrl+h":
+		if len(c.in) > 0 {
+			c.in = c.in[:len(c.in)-1]
+		}
+	case "ctrl+u":
+		c.in = nil
+	case "ctrl+w":
+		s := strings.TrimRight(string(c.in), " ")
+		if i := strings.LastIndexAny(s, " ,"); i >= 0 {
+			c.in = []rune(s[:i+1])
+		} else {
+			c.in = nil
+		}
+	default:
+		if msg.Type == tea.KeySpace {
+			c.in = append(c.in, ' ')
+		} else if msg.Type == tea.KeyRunes {
+			c.in = append(c.in, msg.Runes...)
+		}
+	}
+	return m, nil
+}
+
+// lastAddr splits "a@x, Bo" into "a@x, " and "Bo".
+func lastAddr(s string) (head, token string) {
+	i := strings.LastIndex(s, ",")
+	head = s[:i+1]
+	if i >= 0 {
+		head += " "
+	}
+	return head, strings.TrimSpace(s[i+1:])
+}
+
+func addrText(a index.Address) string {
+	if a.Name == "" || strings.EqualFold(a.Name, a.Email) {
+		return a.Email
+	}
+	n := a.Name
+	if strings.ContainsAny(n, `,;:<>@"()[]\.`) {
+		n = `"` + strings.ReplaceAll(n, `"`, `\"`) + `"`
+	}
+	return n + " <" + a.Email + ">"
+}
+
+// lookup finds addresses for token in the index (in the background: it
+// takes a moment on a big index).
+func (m *mailModel) lookup(token string) tea.Cmd {
+	m.comp.err = "looking up " + token + "…"
+	open := m.openIndex
+	return func() tea.Msg {
+		x, err := open()
+		if err != nil {
+			return mailAddrs{token: token}
+		}
+		as, _ := x.Addresses(context.Background(), token, 10)
+		return mailAddrs{token: token, matches: as}
+	}
+}
+
+func (m *mailModel) gotAddrs(msg mailAddrs) {
+	c := m.comp
+	if c == nil || c.ask >= askDone {
+		return
+	}
+	c.err = ""
+	if _, token := lastAddr(string(c.in)); token != msg.token {
+		return // typed on meanwhile
+	}
+	if len(msg.matches) == 0 {
+		c.err = "no address matches " + msg.token
+		return
+	}
+	c.matches, c.matchI = msg.matches, 0
+	c.in = []rune(c.matchFrom + addrText(msg.matches[0]))
+}
+
+// openEditor writes the draft and opens it, the cursor in the text.
+func (m *mailModel) openEditor() tea.Cmd {
+	c := m.comp
+	c.base = c.draft
+	if c.line == 0 {
+		c.line = c.draft.BodyLine()
+	}
+	if err := os.WriteFile(c.path, []byte(c.draft.Text()), 0o600); err != nil {
+		m.discard()
 		m.setFlash(err.Error(), true)
 		return nil
 	}
-	m.comp = c
-	return m.editFn(c.path, line)
+	return m.editFn(c.path, c.line)
 }
 
 // accountFor is the account whose address is among addrs.
@@ -203,7 +364,7 @@ func (m *mailModel) edited(msg mailEdited) (tea.Model, tea.Cmd) {
 	}
 	if first && (d.Empty() || string(text) == c.base.Text()) { // quit without writing
 		m.discard()
-		m.setFlash("not sent: nothing written", false)
+		m.setFlash("Aborted unmodified message.", false)
 		return m, nil
 	}
 	c.draft = d
@@ -249,12 +410,15 @@ func (m *mailModel) discard() {
 	m.comp = nil
 }
 
-func (m *mailModel) composeKey(k string) (tea.Model, tea.Cmd) {
+func (m *mailModel) composeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	c := m.comp
-	if c.sending {
+	if c.ask < askDone {
+		return m.promptKey(msg)
+	}
+	if c.sending || !c.edited {
 		return m, nil
 	}
-	switch k {
+	switch msg.String() {
 	case "y":
 		if c.err = m.check(c.draft); c.err != "" {
 			return m, nil
@@ -353,6 +517,19 @@ func (m *mailModel) compLines(w int) []string {
 	field("Cc", d.Cc, muFrom)
 	field("Bcc", d.Bcc, muFrom)
 	field("Subject", d.Subject, muSubj)
+	if c.ask < askDone {
+		if len(c.matches) > 0 {
+			out = append(out, "", muSideHead.Render("tab: next address · enter: take it"))
+			for i, a := range c.matches {
+				st, mark := muBase, "  "
+				if i == c.matchI {
+					st, mark = muSel, "> "
+				}
+				out = append(out, st.Render(ansi.Truncate(mark+addrText(a), w, "…")))
+			}
+		}
+		return out
+	}
 	for _, p := range d.Attach {
 		size := "missing"
 		if fi, err := os.Stat(p); err == nil {
@@ -376,6 +553,13 @@ func (m *mailModel) compLines(w int) []string {
 // composeFoot is the footer while a draft is open.
 func (m *mailModel) composeFoot() (string, bool) {
 	c := m.comp
+	if c.ask < askDone {
+		p := askNames[c.ask] + ": " + string(c.in) + "█"
+		if c.err != "" {
+			p += "   " + c.err
+		}
+		return p, false
+	}
 	switch {
 	case c.sending:
 		return "sending…", false

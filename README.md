@@ -265,7 +265,7 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 | `/` | search all mail (every folder and account, same index and query syntax as `mailsync search`: `from:` `subject:` `is:unread` `after:2026-01-01` ...; semantic matches too when set up). Results replace the list, labelled with their folder; `esc` goes back to the Inbox |
 | `C` | change folder: a centred picker like wtui's chat search, unread folders first; `j`/`k`, `enter`/`l` opens, `i`/`a`/`/` filters by name (`esc` back to the list), `q`/`esc` closes |
 | `tab` | folders: the sidebar (Inbox, Unread, Starred, Sent, All Mail, then every account's folders, with unread and total counts from the index); `j`/`k`, `enter` opens one (newest first, 500 at a time, more load as you scroll), `tab`/`esc` back. `B` shows/hides the sidebar |
-| `c` | write a mail (from the selected mail's account) |
+| `n` | new mail (from the selected mail's account) |
 | `r` / `R` | reply / reply to all (from the address the mail was sent to; the original is flagged replied once sent) |
 | `f` | forward (inline, with its attachments) |
 | `u` | unread only |
@@ -278,8 +278,11 @@ Same from the shell: `mailsync read QUERY` marks every unread match read
 
 `-u` starts with unread mail only.
 
-**Writing mail.** `c`, `r`, `R` and `f` open a draft in your editor
-(`mail.editor`, else `$VISUAL`, `$EDITOR`, nvim), as in mutt:
+**Writing mail.** As in neomutt (`askcc`): `n`, `r`, `R` and `f` ask To,
+Cc, Bcc and Subject one by one in the bottom line (replies come filled in;
+`enter` takes a line, `tab` completes an address from the index, again for
+the next match, `esc` cancels, no To gives up), then open the draft in your
+editor (`mail.editor`, else `$VISUAL`, `$EDITOR`, nvim), cursor in the text:
 
 ```
 From: Your Name <you@gmail.com>
@@ -294,7 +297,7 @@ The text.
 ```
 
 Save and quit, and the mail is shown for review: `y` sends, `e` edits again,
-`d` discards. Quitting the editor without writing anything sends nothing. Mail
+`d` discards. Quitting the editor without changing anything sends nothing. Mail
 goes out through each account's `send_cmd` (default `msmtp -a <name>`; given
 the recipients as arguments, the message on stdin), chosen by the From
 address: an account's `from`, or its `user` when that is an address. Gmail

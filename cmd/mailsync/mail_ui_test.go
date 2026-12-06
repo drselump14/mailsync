@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/drselump14/mailsync/internal/config"
+	"github.com/drselump14/mailsync/internal/index"
 	"github.com/drselump14/mailsync/internal/msginfo"
 	"github.com/drselump14/mailsync/internal/newsletter"
 )
@@ -244,7 +245,6 @@ func TestMailUICompose(t *testing.T) {
 			return func() tea.Msg { return mailEdited{} }
 		}
 	}
-	same := func(s string) string { return s }
 	var sentCmd string
 	var sentTo []string
 	var sentMsg []byte
@@ -259,27 +259,70 @@ func TestMailUICompose(t *testing.T) {
 		}
 	}
 
-	// c or R, quit without writing: nothing happens.
-	for _, k := range []string{"c", "R"} {
-		edit(same)
-		_, cmd := m.key(k)
-		run(cmd)
-		if m.comp != nil || !strings.Contains(m.flash, "nothing written") {
-			t.Fatalf("%s unchanged: %v %q", k, m.comp, m.flash)
+	press := func(keys ...string) { // "enter", "esc", "tab" or text
+		for _, k := range keys {
+			var msg tea.KeyMsg
+			switch k {
+			case "enter":
+				msg = tea.KeyMsg{Type: tea.KeyEnter}
+			case "esc":
+				msg = tea.KeyMsg{Type: tea.KeyEsc}
+			case "tab":
+				msg = tea.KeyMsg{Type: tea.KeyTab}
+			case " ":
+				msg = tea.KeyMsg{Type: tea.KeySpace, Runes: []rune(" ")}
+			case "bs":
+				msg = tea.KeyMsg{Type: tea.KeyBackspace}
+			default:
+				msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
+			}
+			_, cmd := m.Update(msg)
+			run(cmd)
 		}
 	}
 
-	// R: reply to all from the address it was sent to.
+	// n asks To, Cc, Bcc, Subject in turn; no To: nothing more.
+	press("n")
+	if f, _ := m.composeFoot(); f != "To: █" {
+		t.Fatalf("prompt %q", f)
+	}
+	press("enter")
+	if m.comp != nil || m.flash != "No recipients specified." {
+		t.Fatalf("no To: %v %q", m.comp, m.flash)
+	}
+	press("n", "a@b.jp", "esc")
+	if m.comp != nil || m.flash != "cancelled" {
+		t.Fatal("esc")
+	}
+	var seen string
+	edit(func(s string) string { seen = s; return s })
+	press("n", "a@b.jp", "enter", "c@d.jp", "enter")
+	if f, _ := m.composeFoot(); f != "Bcc: █" {
+		t.Fatalf("prompt %q", f)
+	}
+	press("enter", "Hello", " ", "there", "bs", "e", "enter")
+	if !strings.Contains(seen, "To: a@b.jp\nCc: c@d.jp\nBcc: \nSubject: Hello there\n") {
+		t.Fatalf("draft:\n%s", seen)
+	}
+	if m.comp != nil || m.flash != "Aborted unmodified message." || editLine != 8 {
+		t.Fatalf("unmodified new mail: %+v %q line %d", m.comp, m.flash, editLine)
+	}
+
+	// R: reply to all from the address it was sent to; enter keeps each
+	// prefilled header.
 	edit(func(s string) string { return "Thanks!\n" + s }) // text above the headers
-	_, cmd := m.key("R")
+	press("R")
 	if m.comp == nil {
 		t.Fatal(m.flash)
 	}
+	if f, _ := m.composeFoot(); f != `To: "Tanaka" <tanaka@corp.jp>█` {
+		t.Fatalf("prompt %q", f)
+	}
 	d := m.comp.base
+	press("enter", "enter", "enter", "enter")
 	if d.From != "Me Myself <me@home.jp>" || d.To != `"Tanaka" <tanaka@corp.jp>` || d.Cc != "<sato@corp.jp>" || d.Subject != "Re: Plan" || editLine != d.BodyLine() {
 		t.Fatalf("reply draft: %+v line %d", d, editLine)
 	}
-	run(cmd)
 	if m.comp == nil || m.comp.err == "" {
 		t.Fatalf("bad draft accepted: %+v", m.comp)
 	}
@@ -287,13 +330,11 @@ func TestMailUICompose(t *testing.T) {
 		s = strings.TrimPrefix(s, "Thanks!\n")
 		return strings.Replace(s, "\n\n", "\n\nLooks good.\n", 1)
 	})
-	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
-	run(cmd)
+	press("e")
 	if m.comp.err != "" || !strings.Contains(m.View(), "Looks good.") || !strings.Contains(m.View(), "y:Send") {
 		t.Fatalf("review: %q\n%s", m.comp.err, m.View())
 	}
-	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
-	run(cmd)
+	press("y")
 	if m.comp != nil || sentCmd != "fake-p" || strings.Join(sentTo, ",") != "tanaka@corp.jp,sato@corp.jp" {
 		t.Fatalf("send: %v %q %v %q", m.comp, sentCmd, sentTo, m.flash)
 	}
@@ -310,14 +351,11 @@ func TestMailUICompose(t *testing.T) {
 	// A failed send keeps the draft; d discards it.
 	m.sendFn = func(string, []string, []byte) error { return os.ErrPermission }
 	edit(func(string) string { return "From: me@work.jp\nTo: a@b.jp\nSubject: x\n\nhi\n" })
-	_, cmd = m.key("c")
-	run(cmd)
-	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
-	run(cmd)
+	press("n", "a@b.jp", "enter", "enter", "enter", "x", "enter", "y")
 	if m.comp == nil || !strings.Contains(m.comp.err, "not sent") {
 		t.Fatalf("failed send: %+v", m.comp)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	press("d")
 	if fs, _ := os.ReadDir(stateFile(cfg, "drafts")); m.comp != nil || len(fs) != 0 {
 		t.Fatalf("discard: %v %v", m.comp, fs)
 	}
@@ -333,5 +371,34 @@ func TestSendmail(t *testing.T) {
 	}
 	if err := sendmail("echo boom >&2; false", nil, nil); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatal(err)
+	}
+}
+
+func TestComposeAddressCompletion(t *testing.T) {
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Accounts: []config.Account{{Name: "w", User: "me@work.jp", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
+	m := newMailModel(cfg)
+	m.startCompose("n")
+	m.comp.in = []rune("a@b.jp, tana")
+	_, cmd := m.promptKey(tea.KeyMsg{Type: tea.KeyTab})
+	if cmd == nil || !strings.Contains(m.comp.err, "looking up tana") {
+		t.Fatalf("no lookup: %q", m.comp.err)
+	}
+	m.gotAddrs(mailAddrs{token: "tana", matches: []index.Address{{Name: "Tanaka, Ken", Email: "ken@corp.jp"}, {Email: "tanabe@x.jp"}}})
+	if got := string(m.comp.in); got != `a@b.jp, "Tanaka, Ken" <ken@corp.jp>` {
+		t.Fatalf("completed %q", got)
+	}
+	m.promptKey(tea.KeyMsg{Type: tea.KeyTab})
+	if got := string(m.comp.in); got != "a@b.jp, tanabe@x.jp" {
+		t.Fatalf("next match %q", got)
+	}
+	m.promptKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(",")})
+	if m.comp.matches != nil || string(m.comp.in) != "a@b.jp, tanabe@x.jp," {
+		t.Fatal("typing ends the completion")
+	}
+	m.gotAddrs(mailAddrs{token: "old", matches: []index.Address{{Email: "z@z.jp"}}})
+	if strings.Contains(string(m.comp.in), "z@z.jp") {
+		t.Fatal("stale lookup applied")
 	}
 }

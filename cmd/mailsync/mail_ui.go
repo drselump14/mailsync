@@ -51,13 +51,15 @@ Inbox reader: every account's INBOX in one list, important mail on top
   /           search all mail (from: subject: is:unread after:...); esc: back
   C           change folder: a picker (j/k, enter; i or / filters), unread first
   tab         folders (sidebar): j/k, enter opens; B shows/hides the sidebar
-  c           write a mail     r/R  reply / reply to all
+  n           new mail         r/R  reply / reply to all
   f           forward          ctrl+r reload
   u           unread only      q    quit
 
-Writing mail: the editor ($EDITOR, nvim) opens a draft with From/To/Cc/
-Bcc/Subject lines (Attach: PATH lines attach files), a blank line, then
-the text. After you save and quit: y sends, e edits again, d discards.
+Writing mail, as neomutt: To, Cc, Bcc and Subject are asked one by one
+(tab completes an address, again for the next match; enter: next; esc:
+cancel), then the editor ($EDITOR, nvim) opens the draft: those headers
+(Attach: PATH lines attach files), a blank line, the text. After you save
+and quit: y sends, e edits again, d discards.
 
 In the attachment list: enter open (default app), s save to ~/Downloads,
 v/q back. HTML-only mail is shown as text with w3m when it is installed.
@@ -620,6 +622,9 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.edited(msg)
 	case mailSent:
 		return m.sent(msg)
+	case mailAddrs:
+		m.gotAddrs(msg)
+		return m, nil
 	case mailUnsub:
 		if msg.err != nil {
 			m.setFlash("unsubscribe "+msg.who+": "+msg.err.Error(), true)
@@ -628,7 +633,7 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.KeyMsg:
 		if m.comp != nil {
-			return m.composeKey(msg.String())
+			return m.composeKey(msg)
 		}
 		if m.confirmRead != nil {
 			b := m.confirmRead
@@ -727,7 +732,7 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 	case "ctrl+r":
 		m.cls = map[string]classified{}
 		m.reload()
-	case "c", "r", "R", "f":
+	case "n", "r", "R", "f":
 		return m, m.startCompose(k)
 	case "m":
 		s := m.selected()
@@ -1008,7 +1013,7 @@ func (m *mailModel) View() string {
 		}
 		b.WriteString(left + muBase.Render(" ") + sep + muBase.Render(" ") + fill(line, m.mainWidth()-lw-3, muBase) + "\n")
 	}
-	foot, fst := "q:Quit  j/k:Move  N/P:Page  enter:neomutt  e:Archive  m:Read  A:Bulk read  i/b:Sender  v:Attachm.  h:Rendered/text  I:Images  o:Browser  U:Unsubscribe  c:Compose  r/R:Reply/all  f:Forward  /:Search  C:Change folder  tab:Folders  B:Sidebar  u:Unread", muBar
+	foot, fst := "q:Quit  j/k:Move  N/P:Page  enter:neomutt  e:Archive  m:Read  A:Bulk read  i/b:Sender  v:Attachm.  h:Rendered/text  I:Images  o:Browser  U:Unsubscribe  n:New mail  r/R:Reply/all  f:Forward  /:Search  C:Change folder  tab:Folders  B:Sidebar  u:Unread", muBar
 	if m.attMode {
 		foot = "v/q:Back  j/k:Move  enter:Open  s:Save to ~/Downloads"
 	}
