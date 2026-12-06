@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/msginfo"
 	"github.com/drselump14/mailsync/internal/newsletter"
@@ -155,5 +157,47 @@ func TestInlineCIDs(t *testing.T) {
 	h := inlineCIDs(`<img src="cid:logo@x">`, []msginfo.Attachment{{CID: "logo@x", Type: "image/png", Data: []byte("PNG")}})
 	if h != `<img src="data:image/png;base64,UE5H">` {
 		t.Fatalf("got %s", h)
+	}
+}
+
+func TestMailUIFolderPicker(t *testing.T) {
+	t.Setenv("MAILSYNC_NO_IMAGES", "1")
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")}}
+	m := newMailModel(cfg)
+	m.width, m.height = 100, 30
+	m.side = []sideEntry{{label: "Inbox"}, {label: "Sent", query: "folder:sent", total: 9},
+		{label: "work", query: "account:work", header: true},
+		{label: "Projects", indent: 1, query: "account:work folder:Projects", total: 5, unread: 2}}
+	m.key("C")
+	if !m.pick {
+		t.Fatal("C should open the picker")
+	}
+	// Unread first: work/Projects, then the rest in sidebar order.
+	if got := m.pickMatches(); len(got) != 4 || m.pickName(got[0]) != "work/Projects" {
+		t.Fatalf("order %v", got)
+	}
+	if v := m.View(); !strings.Contains(v, "change folder") || !strings.Contains(v, "work/Projects [2]") {
+		t.Fatalf("view:\n%s", v)
+	}
+	// Normal mode: letters move, not type; / starts filtering.
+	m.pickKey(key("j"))
+	if m.pickSel != 1 || len(m.pickInput) != 0 {
+		t.Fatalf("j: sel %d input %q", m.pickSel, string(m.pickInput))
+	}
+	m.pickKey(key("/"))
+	for _, r := range "sen" {
+		m.pickKey(key(string(r)))
+	}
+	if got := m.pickMatches(); len(got) != 1 || m.side[got[0]].label != "Sent" {
+		t.Fatalf("filter: %v", got)
+	}
+	m.pickKey(tea.KeyMsg{Type: tea.KeyEsc}) // back to the list, filter kept
+	if m.pickTyping || string(m.pickInput) != "sen" {
+		t.Fatal("esc while typing should keep the filter")
+	}
+	m.pickKey(key("l"))
+	if m.pick || m.query != "folder:sent" || m.queryTitle != "Sent" {
+		t.Fatalf("open: pick %v query %q title %q", m.pick, m.query, m.queryTitle)
 	}
 }

@@ -48,6 +48,7 @@ Inbox reader: every account's INBOX in one list, important mail on top
   h           HTML mail rendered (kitty) or as text
   I           remote images on/off for this mail (default: mail.remote_images)
   /           search all mail (from: subject: is:unread after:...); esc: back
+  C           change folder: a picker (j/k, enter; i or / filters), unread first
   tab         folders (sidebar): j/k, enter opens; B shows/hides the sidebar
   u           unread only      r    reload       q  quit
 
@@ -192,6 +193,12 @@ type mailModel struct {
 	sideOpen   int    // entry shown in the list (0 = Inbox, -1 = a search)
 	queryTitle string // the open folder's name ("" = a typed search)
 	ticks      int
+	// Folder picker (C), like wtui's chat search: a centred list, unread
+	// first, that opens in normal mode (j/k) and filters after i, a or /.
+	pick       bool
+	pickTyping bool
+	pickInput  []rune
+	pickSel    int
 	attMode    bool
 	atts       []msginfo.Attachment
 	attCur     int
@@ -558,6 +565,9 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.typing {
 			return m.typeKey(msg)
 		}
+		if m.pick {
+			return m.pickKey(msg)
+		}
 		if m.sideFocus {
 			return m.sideKey(msg.String())
 		}
@@ -589,6 +599,12 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		if m.sideOn {
 			return m, m.loadSide()
 		}
+	case "C":
+		m.pick, m.pickTyping, m.pickInput, m.pickSel = true, false, nil, 0
+		if len(m.side) == 0 {
+			return m, m.loadSide()
+		}
+		return m, nil
 	case "tab":
 		m.sideOn, m.sideFocus = true, true
 		m.preview = map[string][]string{}
@@ -832,6 +848,9 @@ func (m *mailModel) override(cat newsletter.Category) tea.Cmd {
 // --- view ---
 
 func (m *mailModel) View() string {
+	if m.pick {
+		return m.pickTx() + m.pickView()
+	}
 	lw, pw, lh := m.listWidth(), m.previewWidth(), m.listHeight()
 	nUnread, nImp := 0, 0
 	for _, it := range m.all {
@@ -885,7 +904,7 @@ func (m *mailModel) View() string {
 		}
 		b.WriteString(left + muBase.Render(" ") + sep + muBase.Render(" ") + fill(line, m.mainWidth()-lw-3, muBase) + "\n")
 	}
-	foot, fst := "q:Quit  j/k:Move  N/P:Page  enter:neomutt  e:Archive  m:Read  A:Bulk read  i/b:Sender  v:Attachm.  h:Rendered/text  I:Images  o:Browser  U:Unsubscribe  /:Search  tab:Folders  B:Sidebar  u:Unread", muBar
+	foot, fst := "q:Quit  j/k:Move  N/P:Page  enter:neomutt  e:Archive  m:Read  A:Bulk read  i/b:Sender  v:Attachm.  h:Rendered/text  I:Images  o:Browser  U:Unsubscribe  /:Search  C:Change folder  tab:Folders  B:Sidebar  u:Unread", muBar
 	if m.attMode {
 		foot = "v/q:Back  j/k:Move  enter:Open  s:Save to ~/Downloads"
 	}
@@ -1600,4 +1619,177 @@ func (m *mailModel) sideRow(r, w int) string {
 		st = muSideHead
 	}
 	return st.Render(clean(line))
+}
+
+// --- folder picker (C) ---
+
+// pickTx: pending kitty transmissions still go out while the picker hides
+// the preview.
+func (m *mailModel) pickTx() string { return m.pendingTx }
+
+// pickMatches lists the sidebar entries matching the filter, unread first
+// (each group in sidebar order), as indexes into m.side.
+func (m *mailModel) pickMatches() []int {
+	q := strings.ToLower(strings.TrimSpace(string(m.pickInput)))
+	var unread, rest []int
+	for i, e := range m.side {
+		if q != "" && !strings.Contains(strings.ToLower(m.pickName(i)), q) {
+			continue
+		}
+		if e.unread > 0 || (e.query == "" && m.inboxUnread() > 0) {
+			unread = append(unread, i)
+		} else {
+			rest = append(rest, i)
+		}
+	}
+	return append(unread, rest...)
+}
+
+func (m *mailModel) inboxUnread() int {
+	n := 0
+	for _, it := range m.all {
+		if it.Unread {
+			n++
+		}
+	}
+	return n
+}
+
+// pickName is an entry's full name: account folders as "account/folder".
+func (m *mailModel) pickName(i int) string {
+	e := m.side[i]
+	if e.indent == 0 {
+		return e.label
+	}
+	for j := i - 1; j >= 0; j-- {
+		if m.side[j].header {
+			return m.side[j].label + "/" + e.label
+		}
+	}
+	return e.label
+}
+
+func (m *mailModel) pickKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	k := msg.String()
+	n := len(m.pickMatches())
+	if m.pickTyping {
+		switch msg.Type {
+		case tea.KeyEsc:
+			m.pickTyping = false // keep the filter, move through the list
+		case tea.KeyEnter:
+			return m.pickOpen()
+		case tea.KeyBackspace:
+			if len(m.pickInput) > 0 {
+				m.pickInput = m.pickInput[:len(m.pickInput)-1]
+			}
+			m.pickSel = 0
+		case tea.KeyCtrlU:
+			m.pickInput, m.pickSel = nil, 0
+		case tea.KeyUp, tea.KeyCtrlP:
+			m.pickSel = max(m.pickSel-1, 0)
+		case tea.KeyDown, tea.KeyCtrlN:
+			m.pickSel = max(min(m.pickSel+1, n-1), 0)
+		case tea.KeySpace:
+			m.pickInput, m.pickSel = append(m.pickInput, ' '), 0
+		case tea.KeyRunes:
+			m.pickInput, m.pickSel = append(m.pickInput, msg.Runes...), 0
+		case tea.KeyCtrlC:
+			return m, tea.Quit
+		}
+		return m, nil
+	}
+	switch k {
+	case "j", "down", "ctrl+n":
+		m.pickSel = max(min(m.pickSel+1, n-1), 0)
+	case "k", "up", "ctrl+p":
+		m.pickSel = max(m.pickSel-1, 0)
+	case "g", "home":
+		m.pickSel = 0
+	case "G", "end":
+		m.pickSel = max(n-1, 0)
+	case "i", "a", "/":
+		m.pickTyping = true
+	case "enter", "l", "right":
+		return m.pickOpen()
+	case "q", "esc", "C":
+		m.pick = false
+	case "ctrl+c":
+		return m, tea.Quit
+	}
+	return m, nil
+}
+
+func (m *mailModel) pickOpen() (tea.Model, tea.Cmd) {
+	ms := m.pickMatches()
+	m.pick, m.pickTyping = false, false
+	if m.pickSel < 0 || m.pickSel >= len(ms) {
+		return m, nil
+	}
+	i := ms[m.pickSel]
+	m.sideCur = i
+	return m, m.openSide(i)
+}
+
+func (m *mailModel) pickView() string {
+	boxW := min(60, max(30, m.width-8))
+	inner := boxW - 4 // inside the padding
+	var b strings.Builder
+	b.WriteString(muSideHead.Render("change folder") + "\n\n")
+	prompt := string(m.pickInput)
+	switch {
+	case m.pickTyping:
+		prompt = "/ " + prompt + "█"
+	case prompt == "":
+		prompt = "/ i or / to filter…"
+	default:
+		prompt = "/ " + prompt
+	}
+	b.WriteString(muSide.Render(ansi.Truncate(prompt, inner, "…")) + "\n\n")
+	ms := m.pickMatches()
+	rows := max(min(len(ms), m.height-12), 3)
+	switch {
+	case len(m.side) == 0:
+		b.WriteString(muSide.Render("loading…") + "\n")
+	case len(ms) == 0:
+		b.WriteString(muSide.Render("no matching folders") + "\n")
+	}
+	start := 0
+	if m.pickSel >= rows {
+		start = m.pickSel - rows + 1
+	}
+	for j := start; j < min(start+rows, len(ms)); j++ {
+		i := ms[j]
+		e := m.side[i]
+		unread, total := e.unread, e.total
+		if e.query == "" {
+			unread, total = m.inboxUnread(), len(m.all)
+		}
+		name := m.pickName(i)
+		if unread > 0 {
+			name += fmt.Sprintf(" [%d]", unread)
+		}
+		right := ""
+		if !e.header {
+			right = fmt.Sprint(total)
+		}
+		name = ansi.Truncate(clean(name), max(1, inner-len(right)-1), "…")
+		line := name + strings.Repeat(" ", max(1, inner-ansi.StringWidth(name)-len(right))) + right
+		st := muSide
+		switch {
+		case j == m.pickSel:
+			st = muSideCur
+		case unread > 0:
+			st = muUnread
+		}
+		b.WriteString(st.Render(line) + "\n")
+	}
+	hint := "j/k move · enter open · i or / filter · q close"
+	if m.pickTyping {
+		hint = "type to filter · enter open · esc back to the list"
+	}
+	b.WriteString("\n" + muRead.Render(hint))
+	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(c("8")).
+		BorderBackground(c("233")).Background(c("233")).Padding(1, 2).Width(boxW).Render(b.String())
+	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, box,
+		lipgloss.WithWhitespaceBackground(c("233")))
 }
