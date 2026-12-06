@@ -277,6 +277,9 @@ type Account struct {
 	// ArchiveFolder for `mailsync archive` (server name). Default: Gmail
 	// "[Gmail]/All Mail" (archive = drop the INBOX label), else "Archive".
 	ArchiveFolder string `toml:"archive_folder" yaml:"archive_folder"`
+	// SpamFolder: where mail marked spam goes (server name); default: the
+	// folder the server marks \Junk ([Gmail]/Spam, Junk).
+	SpamFolder string `toml:"spam_folder" yaml:"spam_folder"`
 
 	// Sending (mailsync tui: c, r, R, f). From: the address mail is sent
 	// as (default: user, when it is an address). SendCmd: a sendmail-like
@@ -601,7 +604,28 @@ type Summary struct {
 	Language string `toml:"language" yaml:"language"`
 	// Max: at most this many mails are summed up at once; default 40.
 	Max int `toml:"max" yaml:"max"`
+	// Auto: the daemon sums up new unread INBOX mail after each sync, so
+	// S opens with the lines ready; default true. It does nothing while
+	// the endpoint is not running.
+	Auto *bool `toml:"auto" yaml:"auto"`
+	// Pane: mailsync tui opens with the summary pane shown (S hides it);
+	// default true.
+	Pane *bool `toml:"pane" yaml:"pane"`
+	// History: keep what you do with each mail (archive, todo, reply...)
+	// and what was suggested, in actions.jsonl on this machine, for
+	// smarter suggestions; default true.
+	History *bool `toml:"history" yaml:"history"`
 }
+
+// HistoryOn reports whether what is done with mail in mailsync tui is
+// kept (actions.jsonl next to the index), to learn suggestions from.
+func (s Summary) HistoryOn() bool { return s.History == nil || *s.History }
+
+// PaneOn reports whether mailsync tui shows the summary from the start.
+func (s Summary) PaneOn() bool { return s.Pane == nil || *s.Pane }
+
+// AutoOn reports whether the daemon sums up new mail as it comes.
+func (s Summary) AutoOn() bool { return s.Auto == nil || *s.Auto }
 
 // Mail configures the mailsync tui mail reader.
 type Mail struct {

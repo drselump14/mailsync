@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/drselump14/mailsync/internal/actlog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,7 @@ type composeState struct {
 	base    compose.Draft // reply headers the file does not hold
 	draft   compose.Draft // as last edited
 	orig    string        // the message replied to (flagged replied once sent)
+	ev      *actlog.Event // reply/forward of a mail: logged once sent
 	acct    string        // its account
 	tmpDir  string        // forwarded attachments
 	edited  bool          // edited at least once
@@ -455,6 +457,9 @@ func (m *mailModel) sent(msg mailSent) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	orig, acct := c.orig, c.acct
+	if c.ev != nil {
+		m.logAction(*c.ev)
+	}
 	m.discard()
 	to := msg.to[0]
 	if len(msg.to) > 1 {

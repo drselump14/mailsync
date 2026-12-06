@@ -21,8 +21,8 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/drselump14/mailsync/internal/actlog"
 	"github.com/drselump14/mailsync/internal/archive"
-	"github.com/drselump14/mailsync/internal/ask"
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/ctl"
 	"github.com/drselump14/mailsync/internal/inbox"
@@ -49,7 +49,12 @@ Inbox reader: every account's INBOX in one list, important mail on top
   i / b       sender always important / always bulk (again: automatic)
   v           attachments      o    open the HTML version in the browser
   U           unsubscribe from the sender (asks first)
-  S           sum up the unread mail of the list with a local model (Osaurus)
+  S           show/hide the summary on the right (shown from the start,
+              summary.pane): a local model (Osaurus) sums up the unread mail,
+              the preview under it; y accepts the step suggested
+              (arch/open/todo/unsb/spam), e archive, t todo (flag + read),
+              enter open, U unsubscribe, X spam, O overview; S/q hides it
+  X           mark as spam: moved to the spam folder on the server (asks)
   h           HTML mail rendered (kitty) or as text
 A mail is marked read when it is opened (or moved to while one is open).
   I           remote images on/off for this mail (default: mail.remote_images)
@@ -128,6 +133,7 @@ func mailCmd(cfgPath string, args []string) error {
 	}
 	m := newMailModel(cfg)
 	m.unreadOnly = *unread
+	m.sumWant = cfg.Summary.PaneOn()
 	m.reload()
 	_, err = tea.NewProgram(m, tea.WithAltScreen()).Run()
 	if m.idx != nil {
@@ -208,19 +214,26 @@ type mailModel struct {
 	loading    bool // a further page is on its way
 	// Folder picker (C), like wtui's chat search: a centred list, unread
 	// first, that opens in normal mode (j/k) and filters after i, a or /.
-	pick       bool
-	pickTyping bool
-	pickInput  []rune
-	pickSel    int
-	attMode    bool
-	atts       []msginfo.Attachment
-	attCur     int
-	comp       *composeState // a mail being written (c, r, R, f)
-	sum        *sumState     // S: unread mail summed up by a local model
-	sumGen     int
-	sumMu      sync.Mutex
-	sumClient  *ask.Client
-	sumCache   *summary.Cache
+	pick         bool
+	pickTyping   bool
+	pickInput    []rune
+	pickSel      int
+	attMode      bool
+	atts         []msginfo.Attachment
+	attCur       int
+	comp         *composeState // a mail being written (c, r, R, f)
+	sum          *sumState     // S: unread mail summed up by a local model, under the list
+	sumGen       int
+	summer       *summary.Summer
+	sumWant      bool      // the pane is wanted: shown on its own, kept up with the list (S toggles)
+	sumTried     string    // the list a summary was last tried for (nothing to sum up: not again)
+	sumOverview  bool      // O: the overview in place of the preview
+	unsubArchive string    // archive this file once its sender is unsubscribed from
+	confirmSpam  *mailItem // waiting for y/n to move a mail to spam
+	spamEv       actlog.Event
+	unsubEv      *actlog.Event // the unsubscribe asked for, logged once done
+	actLog       *actlog.Log
+	accepting    bool // the action under way is a suggestion taken with y
 	// tests: no daemon, no browser, no editor, no sending
 	editFn  func(path string, line int) tea.Cmd
 	sendFn  func(cmd string, rcpt []string, msg []byte) error
@@ -411,7 +424,7 @@ func (m *mailModel) mainWidth() int {
 // mail is shown on the right. A mail being written takes the whole width.
 func (m *mailModel) listWidth() int {
 	w := m.mainWidth()
-	if !m.reading && !m.attMode && m.sum == nil {
+	if !m.reading && !m.attMode && !m.sumOn() {
 		return max(10, w)
 	}
 	return max(10, min(max(40, w*2/5), w-20))
@@ -460,11 +473,18 @@ func (m *mailModel) setRead(it *mailItem, read bool) error {
 	} else {
 		flags = strings.ReplaceAll(flags, "S", "")
 	}
-	old := it.Path
 	np, err := maildir.RenameFlags(it.Path, maildir.NormFlags(flags))
 	if err != nil {
 		return err
 	}
+	m.movedPath(it, np)
+	return nil
+}
+
+// movedPath follows a rename of it's file (flags changed) everywhere.
+func (m *mailModel) movedPath(it *mailItem, np string) {
+	old := it.Path
+	read := strings.ContainsRune(maildir.FlagsOf(filepath.Base(np)), 'S')
 	if c, ok := m.cls[it.Path]; ok {
 		delete(m.cls, it.Path)
 		m.cls[np] = c
@@ -484,7 +504,13 @@ func (m *mailModel) setRead(it *mailItem, read bool) error {
 			m.results[i].Path, m.results[i].Unread = np, !read
 		}
 	}
-	return nil
+	if m.sum != nil {
+		for i := range m.sum.rows {
+			if m.sum.rows[i].path == old {
+				m.sum.rows[i].path = np
+			}
+		}
+	}
 }
 
 func (m *mailModel) push(accts map[string]bool, folders ...string) tea.Cmd {
@@ -508,6 +534,9 @@ func (m *mailModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	if mc := m.moreCmd(); mc != nil {
 		cmd = tea.Batch(cmd, mc)
+	}
+	if sc := m.sumAuto(); sc != nil {
+		cmd = tea.Batch(cmd, sc)
 	}
 	return model, cmd
 }
@@ -647,9 +676,32 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case mailUnsub:
 		if msg.err != nil {
 			m.setFlash("unsubscribe "+msg.who+": "+msg.err.Error(), true)
-		} else {
-			m.setFlash("unsubscribed from "+msg.who+" ("+msg.how+") · e archives this mail", false)
+			m.unsubArchive, m.unsubEv = "", nil
+			break
 		}
+		m.setFlash("unsubscribed from "+msg.who+" ("+msg.how+") · e archives this mail", false)
+		if e := m.unsubEv; e != nil {
+			m.unsubEv = nil
+			m.logAction(*e)
+		}
+		if p := m.unsubArchive; p != "" { // from the summary: archived, on to the next
+			m.unsubArchive = ""
+			return m, m.sumDone(p, "unsubscribed", func(it *mailItem) tea.Cmd {
+				cmd := m.archiveItem(it)
+				m.setFlash("unsubscribed from "+msg.who+" and archived", false)
+				return cmd
+			})
+		}
+	case mailSpamDone:
+		if msg.err != nil {
+			m.setFlash("spam: "+msg.err.Error(), true)
+			break
+		}
+		m.setFlash("moved to "+msg.folder+": "+msg.subject, false)
+		m.logAction(msg.ev)
+		cmd := m.sumDone(msg.path, "spam", nil)
+		m.reload()
+		return m, tea.Batch(cmd, m.push(map[string]bool{msg.account: true}, "INBOX"))
 	case tea.KeyMsg:
 		if m.comp != nil {
 			return m.composeKey(msg)
@@ -664,10 +716,20 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setFlash(fmt.Sprintf("marking %d mails read…", len(b.paths)), false)
 			return m, markAllRead(b)
 		}
+		if c := m.confirmSpam; c != nil {
+			m.confirmSpam = nil
+			if msg.String() != "y" && msg.String() != "Y" {
+				m.setFlash("cancelled", false)
+				return m, nil
+			}
+			m.setFlash("moving to spam…", false)
+			return m, m.reportSpam(*c, m.spamEv)
+		}
 		if m.confirm != nil {
 			s := *m.confirm
 			m.confirm = nil
 			if msg.String() != "y" && msg.String() != "Y" {
+				m.unsubArchive, m.unsubEv = "", nil
 				m.setFlash("cancelled", false)
 				return m, nil
 			}
@@ -704,9 +766,10 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		m.scroll = 0
 		return m, nil
 	}
-	if m.sum != nil && (k == "q" || k == "esc" || k == "S") { // close the summary
-		m.sum, m.scroll = nil, 0
-		return m, nil
+	if m.sumOn() { // the summary pane: y accepts its suggestion, e/t/enter, S/q close
+		if cmd, ok := m.sumKey(k); ok {
+			return m, cmd
+		}
 	}
 	switch k {
 	case "q", "ctrl+c":
@@ -762,16 +825,27 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		m.cls = map[string]classified{}
 		m.reload()
 	case "n", "r", "R", "f":
-		return m, m.startCompose(k)
+		var ev *actlog.Event
+		if s := m.selected(); s != nil && k != "n" {
+			e := m.event(s, map[string]string{"r": actlog.Reply, "R": actlog.ReplyAll, "f": actlog.Forward}[k])
+			ev = &e
+		}
+		cmd := m.startCompose(k)
+		if m.comp != nil {
+			m.comp.ev = ev
+		}
+		return m, cmd
 	case "m":
 		s := m.selected()
 		if s == nil {
 			break
 		}
+		ev := m.event(s, map[bool]string{true: actlog.Read, false: actlog.Unread}[s.Unread])
 		if err := m.setRead(s, s.Unread); err != nil {
 			m.setFlash(err.Error(), true)
 			break
 		}
+		m.logAction(ev)
 		m.sig = m.signature()
 		return m, m.push(map[string]bool{s.Account: true}, "INBOX")
 	case "A":
@@ -801,7 +875,8 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 	case "e":
 		return m, m.archive()
 	case "S":
-		return m, m.startSummary()
+		m.sumWant = true
+		return m, m.startSummary(false)
 	case "h":
 		m.preview = map[string][]string{}
 		if m.renderer != "" && m.cellW > 0 {
@@ -831,21 +906,14 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 			m.setFlash("remote images off for this mail", false)
 		}
 	case "U":
-		s := m.selected()
-		if s == nil {
-			break
+		if s := m.selected(); s != nil {
+			m.askUnsubscribe(s)
 		}
-		data, err := os.ReadFile(s.Path)
-		if err != nil {
-			m.setFlash(err.Error(), true)
-			break
+	case "X":
+		if s := m.selected(); s != nil {
+			cp := *s
+			m.confirmSpam, m.spamEv = &cp, m.event(s, actlog.Spam)
 		}
-		info := newsletter.Detect(data)
-		if info.Method() == "" {
-			m.setFlash("no unsubscribe link in this mail", true)
-			break
-		}
-		m.confirm = &newsletter.Sender{Addr: s.addr, Name: fromName(s.From), Info: info}
 	case "v":
 		s := m.selected()
 		if s == nil {
@@ -892,6 +960,7 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		if m.selected() == nil {
 			break
 		}
+		m.logAction(m.event(m.selected(), actlog.Open))
 		m.reading, m.scroll = true, 0
 		return m, m.readLater()
 	case "M":
@@ -914,11 +983,13 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 }
 
 // archive archives the selected message in every account it is in.
-func (m *mailModel) archive() tea.Cmd {
-	s := m.selected()
+func (m *mailModel) archive() tea.Cmd { return m.archiveItem(m.selected()) }
+
+func (m *mailModel) archiveItem(s *mailItem) tea.Cmd {
 	if s == nil {
 		return nil
 	}
+	ev := m.event(s, actlog.Archive)
 	var res []archive.Result
 	var err error
 	if s.ID != "" {
@@ -936,6 +1007,7 @@ func (m *mailModel) archive() tea.Cmd {
 		m.setFlash("archive: "+err.Error(), true)
 	default:
 		m.setFlash("archived: "+s.Subject, false)
+		m.logAction(ev)
 	}
 	m.reload()
 	sync := m.syncFn
@@ -1032,12 +1104,10 @@ func (m *mailModel) View() string {
 		right = m.previewLines(s, pw)
 		m.scroll = min(m.scroll, max(0, len(right)-lh))
 		right = right[m.scroll:]
-	} else if m.sum != nil {
-		right = m.sumLines(pw)
-		m.scroll = min(m.scroll, max(0, len(right)-lh))
-		right = right[m.scroll:]
+	} else if m.sumOn() {
+		right = m.sumRight(pw, lh)
 	}
-	split := m.comp == nil && (m.attMode || m.reading || m.sum != nil)
+	split := m.comp == nil && (m.attMode || m.reading || m.sumOn())
 	sep := muSep.Render("│")
 	for r := 0; r < lh; r++ {
 		if sw := m.sideWidth(); sw > 0 {
@@ -1064,8 +1134,8 @@ func (m *mailModel) View() string {
 		b.WriteString(left + muBase.Render(" ") + sep + muBase.Render(" ") + fill(line, pw, muBase) + "\n")
 	}
 	foot, fst := "q:Quit  j/k:Move  enter:Open  n:New mail  r/R:Reply/all  f:Forward  e:Archive  m:Read  A:Bulk read  i/b:Sender  U:Unsubscribe  S:Summary  /:Search  C:Change folder  tab:Folders  B:Sidebar  u:Unread  M:neomutt", muBar
-	if m.sum != nil && !m.reading {
-		foot = "S/q:Close summary  enter:Open the mail  N/P:Page the summary  j/k:Move"
+	if m.sumOn() {
+		foot = "y:Accept suggestion  e:Archive  t:Todo  U:Unsubscribe  X:Spam  enter:Open  O:Overview  j/k:Move  N/P:Scroll  S/q:Hide summary"
 	}
 	if m.reading {
 		foot = "q:Close  j/k:Next/prev mail  N/P:Page  J/K:Line  r/R:Reply/all  f:Forward  e:Archive  m:Unread  v:Attachm.  h:Rendered/text  I:Images  o:Browser  U:Unsubscribe"
@@ -1081,6 +1151,9 @@ func (m *mailModel) View() string {
 	}
 	if b := m.confirmRead; b != nil {
 		m.flash, m.flashErr = fmt.Sprintf("Mark all %d unread mails in %s read? (changes Gmail/the server too) y/n", len(b.paths), b.title), false
+	}
+	if c := m.confirmSpam; c != nil {
+		m.flash, m.flashErr = fmt.Sprintf("Mark as spam and move to the spam folder on the server? %s: %s · y/n", fromName(c.From), c.Subject), false
 	}
 	if m.confirm != nil {
 		how := map[string]string{"one-click": "one-click (no page opens)", "link": "opens the unsubscribe page in your browser", "mailto": "opens an unsubscribe mail for you to send"}[m.confirm.Info.Method()]
@@ -1113,12 +1186,25 @@ func (m *mailModel) row(i, w int) string {
 	if it.Unread {
 		dot = "● "
 	}
+	if strings.ContainsRune(maildir.FlagsOf(filepath.Base(it.Path)), 'F') { // flagged (todo)
+		dot = dot[:len(dot)-1] + "!"
+		if !it.Unread {
+			dot = " !"
+		}
+	}
 	label := "bulk "
 	switch {
 	case it.folder != "":
 		label = pad(it.folder, 5)
 	case it.cat == newsletter.Important:
 		label = "imp  "
+	}
+	labelSt := muRead
+	if it.Unread {
+		labelSt = muUnread
+	}
+	if l, st, ok := m.sumLabel(&it); ok {
+		label, labelSt = l, st
 	}
 	when := it.Date.Format("01-02")
 	if y, mo, d := it.Date.Date(); time.Now().Year() == y && time.Now().Month() == mo && time.Now().Day() == d {
@@ -1133,7 +1219,7 @@ func (m *mailModel) row(i, w int) string {
 		st lipgloss.Style
 	}{
 		{dot, textSt},
-		{label, textSt},
+		{label, labelSt},
 		{when + " ", textSt},
 		{pad(fromName(it.From), 16) + " ", textSt},
 		{it.Subject, textSt},
@@ -1434,7 +1520,7 @@ func (m *mailModel) dropRenders() {
 // renderCmd starts rendering the selected message's HTML if needed.
 func (m *mailModel) renderCmd() tea.Cmd {
 	s := m.selected()
-	if !m.rich || m.attMode || !m.reading || m.comp != nil || s == nil {
+	if !m.rich || m.attMode || !(m.reading || m.sumOn()) || m.comp != nil || s == nil {
 		return nil
 	}
 	w := m.previewWidth()

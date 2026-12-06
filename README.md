@@ -268,7 +268,8 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 | `n` | new mail (from the selected mail's account) |
 | `r` / `R` | reply / reply to all (from the address the mail was sent to; the original is flagged replied once sent) |
 | `f` | forward (inline, with its attachments) |
-| `S` | summary of the unread mail in the list, by a local model (see below); `S`/`q` closes it |
+| `S` | show/hide the summary on the right (shown from the start: `summary.pane`; see below) |
+| `X` | mark as spam: moved to the account's spam folder on the server (asks first) |
 | `u` | unread only |
 | `ctrl+r` | reload |
 | `q` | quit |
@@ -279,14 +280,21 @@ Same from the shell: `mailsync read QUERY` marks every unread match read
 
 `-u` starts with unread mail only.
 
-**Summary of unread mail (`S`).** A model running on this Mac ([Osaurus](https://osaurus.ai), or Ollama: any OpenAI-compatible API) sums up the unread mail of the list shown (Inbox, a folder or a search; at most `max`, default 40): one line per mail as each is ready, then a short overview with what needs you. Lines are kept by Message-ID in `<state dir>/summaries.json`, so a mail is only summed up once. The mail's text is sent to the endpoint: keep it local.
+**Summary of unread mail (`S`).** A model running on this Mac ([Osaurus](https://osaurus.ai), or Ollama: any OpenAI-compatible API) sums up the unread mail of the list shown (Inbox, a folder or a search; at most `max`, default 40) on the right, shown from the start and kept up as mail comes in or you open another folder or search (`S` or `q` hides it until `S`; `pane: false` starts hidden): the selected mail's preview (moving through the list leaves mail unread), and under it the mail in a sentence right above the suggested next step; `O` shows the overview with what needs you instead of the preview. The list marks each mail with its suggestion (`arch`, `open`, `todo`, `unsb`, `spam`); `y` accepts the selected one's and moves to the next, or choose yourself: `e` archive, `t` todo (flagged, so it shows in Starred, and marked read), `enter` open, `U` unsubscribe (asks; the mail is archived once done), `X` spam (asks; moved to the spam folder on the server, which the sync usually skips, so Gmail learns from it; `spam_folder` per account overrides the folder the server marks `\Junk`).
+
+The daemon sums up new unread Inbox mail after each sync (`auto`, on by default; it waits quietly while the model is not running), so `S` usually opens with every line ready and only the overview to make. Lines are kept by Message-ID in `summaries.json` next to the index, so a mail is only summed up once. The mail's text is sent to the endpoint: keep it local.
 
 ```yaml
 summary:
   endpoint: http://localhost:1337/v1     # default (Osaurus: osaurus serve)
   model: qwen3-4b-instruct-2507-4bit     # default: the first model listed
   language: English                      # default
+  auto: true                             # default: the daemon sums up new mail as it comes
+  pane: true                             # default: mailsync tui opens with the summary pane
+  history: true                          # default: keep what you do with mail, for smarter suggestions
 ```
+
+**Action history.** What you do with each mail in `mailsync tui` (archive, todo, open, read/unread, reply, forward, unsubscribe, spam) is appended to `actions.jsonl` next to the index, one JSON line per action: the sender, its domain and List-Id, the triage category, the model's line and suggestion, and whether you took it with `y`. It stays on this machine (mode 0600) and is what smarter suggestions will learn from (by sender, by list, how often the model is followed); `history: false` turns it off.
 
 With qwen3-4b it takes about 2 s per mail once the model is loaded (the first call loads it, and switching models in Osaurus reloads, 20-80 s). Apple's on-device `foundation` model works too but makes up details more often.
 

@@ -17,6 +17,7 @@ import (
 
 	"github.com/drselump14/mailsync/internal/ask"
 	"github.com/drselump14/mailsync/internal/msginfo"
+	"github.com/drselump14/mailsync/internal/newsletter"
 )
 
 // Chatter is the LLM (ask.Client).
@@ -46,22 +47,76 @@ func Text(data []byte) string {
 		body = string(r[:MaxBody]) + " …"
 	}
 	s := fmt.Sprintf("From: %s\nSubject: %s\n", d.From, d.Subject)
+	if newsletter.Detect(data).Method() != "" {
+		s += "Unsubscribe: yes\n"
+	}
 	if len(names) > 0 {
 		s += "Attachments: " + strings.Join(names, ", ") + "\n"
 	}
 	return s + "\n" + body
 }
 
-// Mail sums up one message (Text) in a sentence, in lang.
-func Mail(ctx context.Context, c Chatter, lang, text string) (string, error) {
+// Actions a summed-up mail can be given (Line.Action).
+const (
+	Archive = "archive"     // nothing to do: the line says it all
+	Open    = "open"        // worth reading in full
+	Todo    = "todo"        // asks the reader to do something
+	Unsub   = "unsubscribe" // marketing the reader can unsubscribe from
+	Spam    = "spam"        // scam, phishing, junk
+)
+
+// Line is one mail summed up: a sentence and the next step suggested.
+type Line struct {
+	Action string // Archive, Open, Todo, Unsub, Spam, or "" when the model gave none
+	Text   string
+}
+
+// Mail sums up one message (Text) in a sentence, in lang, and suggests
+// what to do with it.
+func Mail(ctx context.Context, c Chatter, lang, text string) (Line, error) {
 	out, err := c.Chat(ctx, []ask.Message{
-		{Role: "system", Content: "Summarize the email in one short sentence in " + lang + " (at most 25 words). " +
-			"Use only facts written in the email; never invent dates, times or tasks. " +
+		{Role: "system", Content: "You sort a busy reader's email. Answer in exactly two lines and nothing else:\n\n" +
+			"Action: archive | open | todo | unsubscribe | spam\n" +
+			"Summary: <one short sentence in " + lang + ", at most 25 words>\n\n" +
+			"Action todo: the email asks the reader to reply, decide, pay, sign, attend or meet a deadline. " +
+			"Action open: a personal or important email worth reading in full, with nothing to do. " +
+			"Action archive: newsletters, automatic notifications, receipts, and anything the summary covers. " +
+			"Action unsubscribe: advertising and sales promotions, only when the email shows 'Unsubscribe: yes'. " +
+			"Action spam: scams, phishing (asks for a password, payment or personal data with urgency), and junk from unknown senders. " +
+			"In the summary use only facts written in the email; never invent dates, times or tasks. " +
 			"If the email asks the reader to do something, say what and by when, as written. " +
-			"No preamble, no quotes, do not repeat the sender's name."},
+			"No quotes, do not repeat the sender's name."},
 		{Role: "user", Content: text},
-	}, 120)
-	return clean(out), err
+	}, 160)
+	return parseLine(out), err
+}
+
+// parseLine reads the "Action:" and "Summary:" lines of a reply; a reply
+// without them is taken as the summary alone.
+func parseLine(out string) Line {
+	var l Line
+	var rest []string
+	for _, ln := range strings.Split(stripThink(out), "\n") {
+		t := strings.TrimSpace(strings.ReplaceAll(ln, "**", ""))
+		low := strings.ToLower(t)
+		switch {
+		case strings.HasPrefix(low, "action:"):
+			a := strings.Trim(strings.ToLower(strings.TrimSpace(t[len("action:"):])), ".*` ")
+			for _, v := range []string{Todo, Open, Archive, Unsub, Spam} {
+				if strings.HasPrefix(a, v) {
+					l.Action = v
+				}
+			}
+		case strings.HasPrefix(low, "summary:"):
+			l.Text = clean(t[len("summary:"):])
+		case t != "":
+			rest = append(rest, t)
+		}
+	}
+	if l.Text == "" {
+		l.Text = clean(strings.Join(rest, " "))
+	}
+	return l
 }
 
 // Overview sums up many one-line summaries ("[important] sender —
@@ -118,16 +173,20 @@ func clean(s string) string {
 	return strings.Trim(s, `"`)
 }
 
-// Cache keeps summaries by Message-ID and model, in a JSON file.
+// Cache keeps summaries by Message-ID and model, in a JSON file shared by
+// the daemon (which sums up new mail as it comes) and the reader: it is
+// read again when the file changes and merged into before each write.
 type Cache struct {
-	path string
-	mu   sync.Mutex
-	m    map[string]entry
+	path  string
+	mu    sync.Mutex
+	m     map[string]entry
+	mtime time.Time
 }
 
 type entry struct {
-	Text string `json:"text"`
-	At   int64  `json:"at"`
+	Text   string `json:"text"`
+	Action string `json:"action,omitempty"`
+	At     int64  `json:"at"`
 }
 
 // maxCache: older summaries are dropped beyond this many.
@@ -136,36 +195,63 @@ const maxCache = 5000
 // OpenCache loads the cache at path (missing: empty).
 func OpenCache(path string) *Cache {
 	c := &Cache{path: path, m: map[string]entry{}}
-	if b, err := os.ReadFile(path); err == nil {
-		json.Unmarshal(b, &c.m)
-	}
+	c.mu.Lock()
+	c.refresh()
+	c.mu.Unlock()
 	return c
 }
 
+// refresh merges in what another process wrote since; caller holds mu.
+func (c *Cache) refresh() {
+	fi, err := os.Stat(c.path)
+	if err != nil || fi.ModTime().Equal(c.mtime) {
+		return
+	}
+	b, err := os.ReadFile(c.path)
+	if err != nil {
+		return
+	}
+	var disk map[string]entry
+	if json.Unmarshal(b, &disk) != nil {
+		return
+	}
+	for k, e := range disk {
+		if e.At >= c.m[k].At {
+			c.m[k] = e
+		}
+	}
+	c.mtime = fi.ModTime()
+}
+
 // version changes when the prompts do, so older summaries are redone.
-const version = "3"
+const version = "5"
 
 func key(model, id string) string { return version + "\x00" + model + "\x00" + id }
 
 // Get returns the summary of message id by model.
-func (c *Cache) Get(model, id string) (string, bool) {
+func (c *Cache) Get(model, id string) (Line, bool) {
 	if id == "" {
-		return "", false
+		return Line{}, false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.m[key(model, id)]
-	return e.Text, ok
+	if !ok {
+		c.refresh()
+		e, ok = c.m[key(model, id)]
+	}
+	return Line{Action: e.Action, Text: e.Text}, ok
 }
 
 // Put stores a summary and writes the file.
-func (c *Cache) Put(model, id, text string) error {
-	if id == "" || text == "" {
+func (c *Cache) Put(model, id string, l Line) error {
+	if id == "" || l.Text == "" {
 		return nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.m[key(model, id)] = entry{Text: text, At: time.Now().Unix()}
+	c.refresh()
+	c.m[key(model, id)] = entry{Text: l.Text, Action: l.Action, At: time.Now().Unix()}
 	if len(c.m) > maxCache { // drop the oldest tenth
 		var oldest []int64
 		for _, e := range c.m {
@@ -185,11 +271,17 @@ func (c *Cache) Put(model, id, text string) error {
 	if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
 		return err
 	}
-	tmp := c.path + ".tmp"
+	tmp := fmt.Sprintf("%s.%d.tmp", c.path, os.Getpid())
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, c.path)
+	if err := os.Rename(tmp, c.path); err != nil {
+		return err
+	}
+	if fi, err := os.Stat(c.path); err == nil {
+		c.mtime = fi.ModTime()
+	}
+	return nil
 }
 
 // nth is the n-th smallest value (n from 0).

@@ -130,9 +130,17 @@ func (d *Daemon) start(parent context.Context, cfg *config.Config) {
 		go func() { defer d.wg.Done(); ix.run(ctx) }()
 	}
 
+	var sz *summarizer
+	if cfg.Summary.AutoOn() {
+		sz = newSummarizer(cfg, d)
+		d.wg.Add(1)
+		go func() { defer d.wg.Done(); sz.run(ctx) }()
+	}
+
 	for _, a := range cfg.Accounts {
 		w := &worker{
 			ix:   ix,
+			sum:  sz,
 			gen:  cfg.General,
 			acct: a,
 			log:  d.log.With("account", a.Name),
@@ -335,7 +343,8 @@ type worker struct {
 	log  *slog.Logger
 	reqs chan syncReq
 	nm   *hooks.Runner
-	ix   *indexer // nil when the search index is off
+	ix   *indexer    // nil when the search index is off
+	sum  *summarizer // nil when summary.auto is off
 
 	mu           sync.Mutex
 	st           ctl.Status
@@ -518,6 +527,9 @@ func (w *worker) sync(ctx context.Context, folders []string) error {
 		w.nm.Notify(w.nm.ChangeFrom(w.acct.Name, res))
 		if w.ix != nil {
 			w.ix.notify(w.acct.Name)
+		}
+		if w.sum != nil {
+			w.sum.notify()
 		}
 	}
 

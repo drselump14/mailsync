@@ -39,7 +39,10 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timeout waiting for %s", what)
 }
 
-func init() { indexStartDelay = 200 * time.Millisecond }
+func init() {
+	indexStartDelay = 200 * time.Millisecond
+	summarizeDelay, summarizeDebounce = time.Hour, time.Hour // no local model in tests
+}
 
 func TestDaemonIdleAndCtl(t *testing.T) {
 	srv := testimap.Start(t, "Other")
