@@ -128,7 +128,6 @@ func mailCmd(cfgPath string, args []string) error {
 	m := newMailModel(cfg)
 	m.unreadOnly = *unread
 	m.reload()
-	m.sideOn = true
 	_, err = tea.NewProgram(m, tea.WithAltScreen()).Run()
 	if m.idx != nil {
 		if c, ok := m.idx.Embedder.(interface{ Close() error }); ok {
