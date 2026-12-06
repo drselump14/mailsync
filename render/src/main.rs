@@ -1,5 +1,5 @@
 //! mailsync-html: render an email's HTML (stdin) to a PNG (stdout) with
-//! Blitz, for the mailsync mail reader.
+//! Blitz, for the mailsync tui mail reader.
 //!
 //!   mailsync-html [--width PX] [--scale S] [--max-height PX] [--remote]
 //!

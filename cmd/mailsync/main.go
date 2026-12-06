@@ -45,7 +45,7 @@ Usage:
 Commands:
   daemon                        run in foreground: periodic sync + IDLE + ctl socket
   sync [account[/folder]...]    one-shot sync without the daemon
-  tui                           live view of the daemon: sync progress, events
+  progress                      live view of the daemon: sync progress, events
   ctl status [account]          daemon status
   ctl events                    recent daemon events
   ctl sync [-w] [account[/folder]]
@@ -64,7 +64,7 @@ Commands:
   search [flags] query...       full-text search (see mailsync search -h; -i = interactive)
   show [--highlight q] FILE     print a message readably
   read [-n] [-y] query...       mark everything a query matches read (e.g. folder:archive)
-  mail [-u]                     inbox reader: list + message, important first, archive, mark read
+  tui [-u]                      mail reader: list + message, important first, archive, mark read
   triage [-a] | important|bulk|forget ADDR|-  INBOX split: important vs bulk (newsletters, notifications)
   newsletters [-i] | unsubscribe ADDR...  senders you can unsubscribe from; unsubscribe (one-click)
   ask [flags] question...       find mail from a question in any language (LLM writes the searches)
@@ -118,7 +118,7 @@ func main() {
 		err = oneShot(ctx, *cfgPath, log, args[1:])
 	case "ctl":
 		err = ctlCmd(*cfgPath, args[1:])
-	case "tui":
+	case "progress":
 		var cfg *config.Config
 		if cfg, err = config.Load(*cfgPath); err == nil {
 			err = tui.Run(cfg.General.Socket)
@@ -145,7 +145,7 @@ func main() {
 		err = askCmd(ctx, *cfgPath, args[1:])
 	case "read":
 		err = readCmd(ctx, *cfgPath, args[1:])
-	case "mail":
+	case "tui":
 		err = mailCmd(*cfgPath, args[1:])
 	case "triage":
 		err = triageCmd(ctx, *cfgPath, args[1:])

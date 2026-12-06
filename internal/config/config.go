@@ -562,7 +562,7 @@ func expand(p string) string {
 	return os.ExpandEnv(p)
 }
 
-// Mail configures the mailsync mail reader.
+// Mail configures the mailsync tui mail reader.
 type Mail struct {
 	// RemoteImages: HTML mail loads remote images and styles when rendered
 	// (senders can see when you open their mail). Off by default; the I key

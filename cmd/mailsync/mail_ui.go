@@ -33,7 +33,7 @@ import (
 	"github.com/drselump14/mailsync/internal/views"
 )
 
-const mailHelp = `usage: mailsync mail [-u]
+const mailHelp = `usage: mailsync tui [-u]
 
 Inbox reader: every account's INBOX in one list, important mail on top
 (see mailsync triage), with the selected message shown on the right.
@@ -102,9 +102,9 @@ func fill(s string, w int, st lipgloss.Style) string {
 	return s
 }
 
-// mailCmd: mailsync mail [-u]
+// mailCmd: mailsync tui [-u]
 func mailCmd(cfgPath string, args []string) error {
-	fs := flag.NewFlagSet("mail", flag.ContinueOnError)
+	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
 	unread := fs.Bool("u", false, "start with unread mail only")
 	fs.Usage = func() { fmt.Fprint(os.Stderr, mailHelp+"\nflags:\n"); fs.PrintDefaults() }
 	if err := fs.Parse(args); err != nil {

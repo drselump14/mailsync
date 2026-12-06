@@ -244,9 +244,9 @@ With `command`, the CLI owns the model and its key (e.g. aichat's DeepSeek clien
 
 With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local model on an M1 Pro ~1–5 s (~20 s while the model loads).
 
-## Mail reader (`mailsync mail`)
+## Mail reader (`mailsync tui`)
 
-`mailsync mail` is a terminal inbox: every account's INBOX in one list, important mail on top (same classification as [triage](#triage-important-vs-bulk), sender overrides included), the selected message shown on the right (HTML-only mail rendered as text with `w3m` when installed). A message shown for 2 seconds is marked read; changes are pushed to the server through the daemon at once.
+`mailsync tui` is a terminal inbox: every account's INBOX in one list, important mail on top (same classification as [triage](#triage-important-vs-bulk), sender overrides included), the selected message shown on the right (HTML-only mail rendered as text with `w3m` when installed). A message shown for 2 seconds is marked read; changes are pushed to the server through the daemon at once.
 
 | key | |
 |---|---|
@@ -280,7 +280,7 @@ Same from the shell: `mailsync read QUERY` marks every unread match read
 cd render && cargo build --release && cp target/release/mailsync-html /usr/local/bin/
 ```
 
-`mailsync mail` finds it next to its own binary or in `PATH`; without it (or outside kitty) HTML mail is shown as text with `w3m`. `MAILSYNC_NO_IMAGES=1` turns the images off.
+`mailsync tui` finds it next to its own binary or in `PATH`; without it (or outside kitty) HTML mail is shown as text with `w3m`. `MAILSYNC_NO_IMAGES=1` turns the images off.
 
 ## Triage (important vs bulk)
 
@@ -422,7 +422,7 @@ account:
 
 ## TUI
 
-    mailsync tui
+    mailsync progress
 
 A live view of the running daemon, refreshed about 3 times a second over the control socket:
 - **Per account:** state, a progress bar while syncing (folder k/n, plus downloads in the current folder, e.g. `2/4 INBOX · downloading 10/40`), elapsed time, last and next sync, and the last result or error.

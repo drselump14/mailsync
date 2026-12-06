@@ -2,7 +2,7 @@
 name = "mailsync-html"
 version = "0.1.0"
 edition = "2024"
-description = "Render an email's HTML to a PNG with Blitz (for mailsync mail)"
+description = "Render an email's HTML to a PNG with Blitz (for mailsync tui)"
 publish = false
 
 [dependencies]
