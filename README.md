@@ -268,6 +268,10 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 | `u` | unread only |
 | `q` | quit |
 
+Same from the shell: `mailsync read QUERY` marks every unread match read
+(lists counts per folder and asks; `-n` dry run, `-y` no question), e.g.
+`mailsync read folder:archive before:2026-01-01`.
+
 `-u` starts with unread mail only.
 
 **HTML rendered inline (kitty).** In kitty (not inside tmux), HTML mail is drawn as it would look in a browser, inside the preview pane, by `mailsync-html`: a small renderer built on [Blitz](https://github.com/DioxusLabs/blitz) (Rust: Stylo CSS, Taffy layout, Vello CPU painting). It loads nothing from the network unless you press `I` or set `mail: {remote_images: true}` in the config, so tracking pixels stay blank; images attached to the mail (`cid:`) are shown. Build it once:

@@ -1924,10 +1924,47 @@ type bulkRead struct {
 	title string
 	paths []string
 	accts map[string]bool
+	where map[string]int // "account/folder" -> how many
+}
+
+// findUnread lists every unread message a query matches (each copy the
+// index knows, in any folder), newest first.
+func findUnread(ctx context.Context, x *index.Index, q string) (*bulkRead, error) {
+	rs, err := x.SearchSorted(ctx, q+" is:unread", 0, true) // 0: all, no snippets
+	if err != nil {
+		return nil, err
+	}
+	b := &bulkRead{accts: map[string]bool{}, where: map[string]int{}}
+	for _, r := range rs {
+		if strings.ContainsRune(r.Flags, 'S') {
+			continue
+		}
+		b.paths = append(b.paths, r.Path)
+		b.accts[r.Account] = true
+		b.where[r.Account+"/"+r.Folder]++
+	}
+	return b, nil
+}
+
+// setSeen adds the seen flag to each file (a rename, like any mail
+// client); files that moved since they were indexed are skipped.
+func setSeen(paths []string) (n, skipped int) {
+	for _, p := range paths {
+		flags := maildir.FlagsOf(filepath.Base(p))
+		if strings.ContainsRune(flags, 'S') {
+			continue
+		}
+		if _, err := maildir.RenameFlags(p, maildir.NormFlags(flags+"S")); err != nil {
+			skipped++
+			continue
+		}
+		n++
+	}
+	return n, skipped
 }
 
 // findUnread lists every unread message the open folder or search
-// matches (not just the newest shown), for a y/n question.
+// matches (not just the ones loaded), for a y/n question.
 func (m *mailModel) findUnread() tea.Cmd {
 	q, title := m.query, m.queryTitle
 	if title == "" {
@@ -1940,18 +1977,11 @@ func (m *mailModel) findUnread() tea.Cmd {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		rs, err := x.SearchSorted(ctx, q+" is:unread", 0, true) // 0: all, no snippets
+		b, err := findUnread(ctx, x, q)
 		if err != nil {
 			return mailBulkFound{err: err}
 		}
-		b := &bulkRead{title: title, accts: map[string]bool{}}
-		for _, r := range rs {
-			if strings.ContainsRune(r.Flags, 'S') {
-				continue
-			}
-			b.paths = append(b.paths, r.Path)
-			b.accts[r.Account] = true
-		}
+		b.title = title
 		return mailBulkFound{b: b}
 	}
 }
@@ -1960,18 +1990,7 @@ func (m *mailModel) findUnread() tea.Cmd {
 // mail client); the daemon pushes the flags to the server.
 func markAllRead(b *bulkRead) tea.Cmd {
 	return func() tea.Msg {
-		n, skipped := 0, 0
-		for _, p := range b.paths {
-			flags := maildir.FlagsOf(filepath.Base(p))
-			if strings.ContainsRune(flags, 'S') {
-				continue
-			}
-			if _, err := maildir.RenameFlags(p, maildir.NormFlags(flags+"S")); err != nil {
-				skipped++ // moved or renamed since it was indexed
-				continue
-			}
-			n++
-		}
+		n, skipped := setSeen(b.paths)
 		var err error
 		if skipped > 0 {
 			err = fmt.Errorf("%d had moved (the next index update finds them)", skipped)

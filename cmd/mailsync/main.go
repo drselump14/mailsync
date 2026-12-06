@@ -63,6 +63,7 @@ Commands:
   token <account>               check that a token can be obtained (not printed)
   search [flags] query...       full-text search (see mailsync search -h; -i = interactive)
   show [--highlight q] FILE     print a message readably
+  read [-n] [-y] query...       mark everything a query matches read (e.g. folder:archive)
   mail [-u]                     inbox reader: list + message, important first, archive, mark read
   triage [-a] | important|bulk|forget ADDR|-  INBOX split: important vs bulk (newsletters, notifications)
   newsletters [-i] | unsubscribe ADDR...  senders you can unsubscribe from; unsubscribe (one-click)
@@ -142,6 +143,8 @@ func main() {
 		err = searchCmd(ctx, *cfgPath, args[1:])
 	case "ask":
 		err = askCmd(ctx, *cfgPath, args[1:])
+	case "read":
+		err = readCmd(ctx, *cfgPath, args[1:])
 	case "mail":
 		err = mailCmd(*cfgPath, args[1:])
 	case "triage":
