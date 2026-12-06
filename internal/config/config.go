@@ -49,12 +49,13 @@ type Config struct {
 	Notmuch  Notmuch  `toml:"notmuch" yaml:"notmuch"`
 	Postsync Postsync `toml:"postsync" yaml:"postsync"`
 	// OnNewMail rules run for new unread mail before notifications.
-	OnNewMail []Rule `toml:"on_new_mail" yaml:"on_new_mail"`
-	Index     Index  `toml:"index" yaml:"index"`
-	Views     Views  `toml:"views" yaml:"views"`
-	API       API    `toml:"api" yaml:"api"`
-	Ask       Ask    `toml:"ask" yaml:"ask"`
-	Mail      Mail   `toml:"mail" yaml:"mail"`
+	OnNewMail []Rule  `toml:"on_new_mail" yaml:"on_new_mail"`
+	Index     Index   `toml:"index" yaml:"index"`
+	Views     Views   `toml:"views" yaml:"views"`
+	API       API     `toml:"api" yaml:"api"`
+	Ask       Ask     `toml:"ask" yaml:"ask"`
+	Summary   Summary `toml:"summary" yaml:"summary"`
+	Mail      Mail    `toml:"mail" yaml:"mail"`
 	// OAuth: oama-style settings (encryption + services) inline, instead of
 	// a separate ~/.config/oama/config.yaml. Token storage stays oama's.
 	OAuth    *oauth.Configuration `toml:"oauth" yaml:"oauth"`
@@ -586,6 +587,20 @@ func expand(p string) string {
 		return filepath.Join(home(), p[2:])
 	}
 	return os.ExpandEnv(p)
+}
+
+// Summary is the S key of mailsync tui: a local LLM sums up unread mail.
+// The mail's text goes to Endpoint, so keep it a model on this machine.
+type Summary struct {
+	// Endpoint: an OpenAI-compatible API; default http://localhost:1337/v1
+	// (Osaurus). Ollama: http://localhost:11434/v1.
+	Endpoint string `toml:"endpoint" yaml:"endpoint"`
+	// Model id; default: the first model the endpoint lists.
+	Model string `toml:"model" yaml:"model"`
+	// Language of the summaries; default English.
+	Language string `toml:"language" yaml:"language"`
+	// Max: at most this many mails are summed up at once; default 40.
+	Max int `toml:"max" yaml:"max"`
 }
 
 // Mail configures the mailsync tui mail reader.

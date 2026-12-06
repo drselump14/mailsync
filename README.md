@@ -268,6 +268,7 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 | `n` | new mail (from the selected mail's account) |
 | `r` / `R` | reply / reply to all (from the address the mail was sent to; the original is flagged replied once sent) |
 | `f` | forward (inline, with its attachments) |
+| `S` | summary of the unread mail in the list, by a local model (see below); `S`/`q` closes it |
 | `u` | unread only |
 | `ctrl+r` | reload |
 | `q` | quit |
@@ -277,6 +278,17 @@ Same from the shell: `mailsync read QUERY` marks every unread match read
 `mailsync read folder:archive before:2026-01-01`.
 
 `-u` starts with unread mail only.
+
+**Summary of unread mail (`S`).** A model running on this Mac ([Osaurus](https://osaurus.ai), or Ollama: any OpenAI-compatible API) sums up the unread mail of the list shown (Inbox, a folder or a search; at most `max`, default 40): one line per mail as each is ready, then a short overview with what needs you. Lines are kept by Message-ID in `<state dir>/summaries.json`, so a mail is only summed up once. The mail's text is sent to the endpoint: keep it local.
+
+```yaml
+summary:
+  endpoint: http://localhost:1337/v1     # default (Osaurus: osaurus serve)
+  model: qwen3-4b-instruct-2507-4bit     # default: the first model listed
+  language: English                      # default
+```
+
+With qwen3-4b it takes about 2 s per mail once the model is loaded (the first call loads it, and switching models in Osaurus reloads, 20-80 s). Apple's on-device `foundation` model works too but makes up details more often.
 
 **Writing mail.** As in neomutt (`askcc`): `n`, `r`, `R` and `f` ask To,
 Cc, Bcc and Subject one by one in the bottom line (replies come filled in;

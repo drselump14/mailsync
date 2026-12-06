@@ -1,6 +1,11 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +17,7 @@ import (
 	"github.com/drselump14/mailsync/internal/index"
 	"github.com/drselump14/mailsync/internal/msginfo"
 	"github.com/drselump14/mailsync/internal/newsletter"
+	"github.com/drselump14/mailsync/internal/summary"
 )
 
 func writeRaw(t *testing.T, dir, sub, name, raw string) {
@@ -444,5 +450,76 @@ func TestOpenMarksRead(t *testing.T) {
 	run(m.key("j")) // next mail, still open
 	if !m.reading || m.items[1].Unread {
 		t.Fatal("j in an open mail opens the next one")
+	}
+}
+
+func TestMailUISummary(t *testing.T) {
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			fmt.Fprint(w, `{"data":[{"id":"local-4b"}]}`)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		calls = append(calls, string(b))
+		reply := "Asks you to review the plan by Friday."
+		if strings.Contains(string(b), "brief a busy reader") {
+			reply = "Two mails came in.\nNeeds you:\n- review the plan"
+		}
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": reply}}}})
+	}))
+	defer srv.Close()
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Summary:  config.Summary{Endpoint: srv.URL + "/v1"},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
+	in := filepath.Join(root, "w", "INBOX")
+	writeRaw(t, in, "new", "1,U=1", "Message-ID: <a@x>\nFrom: Tanaka <t@corp.jp>\nSubject: Plan\nDate: Wed, 02 Dec 2026 10:00:00 +0900\n\nPlease review by Friday.\n")
+	writeRaw(t, in, "new", "2,U=2", "Message-ID: <b@x>\nFrom: Sato <s@corp.jp>\nSubject: Lunch\nDate: Tue, 01 Dec 2026 10:00:00 +0900\n\nLunch?\n")
+	writeRaw(t, in, "cur", "3,U=3:2,S", "Message-ID: <c@x>\nFrom: Old <o@corp.jp>\nSubject: Read\nDate: Mon, 30 Nov 2026 10:00:00 +0900\n\nold\n")
+	m := newMailModel(cfg)
+	m.width, m.height = 140, 30
+	m.reload()
+	run := func(_ tea.Model, cmd tea.Cmd) {
+		for cmd != nil {
+			_, cmd = m.Update(cmd())
+		}
+	}
+	run(m.key("S"))
+	if m.sum == nil || len(m.sum.rows) != 2 || !m.sum.done || len(calls) != 3 {
+		t.Fatalf("summary: %+v, %d calls", m.sum, len(calls))
+	}
+	v := m.View()
+	for _, want := range []string{"Unread: 2 mails · local-4b", "Needs you:", "Tanaka: Plan", "Asks you to review the plan by Friday."} {
+		if !strings.Contains(v, want) {
+			t.Fatalf("view lacks %q:\n%s", want, v)
+		}
+	}
+	if strings.Contains(v, "Old: Read") || !strings.Contains(calls[0], "Please review by Friday.") {
+		t.Fatal("read mail summed up, or the text not sent")
+	}
+	run(m.key("S")) // close
+	if m.sum != nil {
+		t.Fatal("S again closes")
+	}
+	run(m.key("S")) // the lines come from the cache now
+	if len(calls) != 4 || !m.sum.done {
+		t.Fatalf("cache: %d calls", len(calls))
+	}
+	if m.items[0].Unread != true {
+		t.Fatal("summing up marked mail read")
+	}
+
+	// Server down: one clear message.
+	srv.Close()
+	m2 := newMailModel(cfg)
+	m2.reload()
+	m2.sumCache = summary.OpenCache(filepath.Join(root, "empty.json"))
+	_, cmd := m2.key("S")
+	for cmd != nil {
+		_, cmd = m2.Update(cmd())
+	}
+	if !strings.Contains(m2.sum.err, "osaurus serve") {
+		t.Fatalf("down: %q", m2.sum.err)
 	}
 }

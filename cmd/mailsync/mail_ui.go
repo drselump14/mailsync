@@ -22,6 +22,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/drselump14/mailsync/internal/archive"
+	"github.com/drselump14/mailsync/internal/ask"
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/ctl"
 	"github.com/drselump14/mailsync/internal/inbox"
@@ -30,6 +31,7 @@ import (
 	"github.com/drselump14/mailsync/internal/maildir"
 	"github.com/drselump14/mailsync/internal/msginfo"
 	"github.com/drselump14/mailsync/internal/newsletter"
+	"github.com/drselump14/mailsync/internal/summary"
 	"github.com/drselump14/mailsync/internal/views"
 )
 
@@ -47,6 +49,7 @@ Inbox reader: every account's INBOX in one list, important mail on top
   i / b       sender always important / always bulk (again: automatic)
   v           attachments      o    open the HTML version in the browser
   U           unsubscribe from the sender (asks first)
+  S           sum up the unread mail of the list with a local model (Osaurus)
   h           HTML mail rendered (kitty) or as text
 A mail is marked read when it is opened (or moved to while one is open).
   I           remote images on/off for this mail (default: mail.remote_images)
@@ -213,6 +216,11 @@ type mailModel struct {
 	atts       []msginfo.Attachment
 	attCur     int
 	comp       *composeState // a mail being written (c, r, R, f)
+	sum        *sumState     // S: unread mail summed up by a local model
+	sumGen     int
+	sumMu      sync.Mutex
+	sumClient  *ask.Client
+	sumCache   *summary.Cache
 	// tests: no daemon, no browser, no editor, no sending
 	editFn  func(path string, line int) tea.Cmd
 	sendFn  func(cmd string, rcpt []string, msg []byte) error
@@ -403,7 +411,7 @@ func (m *mailModel) mainWidth() int {
 // mail is shown on the right. A mail being written takes the whole width.
 func (m *mailModel) listWidth() int {
 	w := m.mainWidth()
-	if !m.reading && !m.attMode {
+	if !m.reading && !m.attMode && m.sum == nil {
 		return max(10, w)
 	}
 	return max(10, min(max(40, w*2/5), w-20))
@@ -631,6 +639,11 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case mailAddrs:
 		m.gotAddrs(msg)
 		return m, nil
+	case mailSumLine:
+		return m, m.gotSumLine(msg)
+	case mailSumOverview:
+		m.gotSumOverview(msg)
+		return m, nil
 	case mailUnsub:
 		if msg.err != nil {
 			m.setFlash("unsubscribe "+msg.who+": "+msg.err.Error(), true)
@@ -688,6 +701,11 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 	if m.reading && (k == "q" || k == "esc") { // close the message pane
 		m.reading = false
 		m.preview = map[string][]string{}
+		m.scroll = 0
+		return m, nil
+	}
+	if m.sum != nil && (k == "q" || k == "esc" || k == "S") { // close the summary
+		m.sum, m.scroll = nil, 0
 		return m, nil
 	}
 	switch k {
@@ -782,6 +800,8 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		return m, m.push(accts, "INBOX")
 	case "e":
 		return m, m.archive()
+	case "S":
+		return m, m.startSummary()
 	case "h":
 		m.preview = map[string][]string{}
 		if m.renderer != "" && m.cellW > 0 {
@@ -1012,8 +1032,12 @@ func (m *mailModel) View() string {
 		right = m.previewLines(s, pw)
 		m.scroll = min(m.scroll, max(0, len(right)-lh))
 		right = right[m.scroll:]
+	} else if m.sum != nil {
+		right = m.sumLines(pw)
+		m.scroll = min(m.scroll, max(0, len(right)-lh))
+		right = right[m.scroll:]
 	}
-	split := m.comp == nil && (m.attMode || m.reading)
+	split := m.comp == nil && (m.attMode || m.reading || m.sum != nil)
 	sep := muSep.Render("│")
 	for r := 0; r < lh; r++ {
 		if sw := m.sideWidth(); sw > 0 {
@@ -1039,7 +1063,10 @@ func (m *mailModel) View() string {
 		}
 		b.WriteString(left + muBase.Render(" ") + sep + muBase.Render(" ") + fill(line, pw, muBase) + "\n")
 	}
-	foot, fst := "q:Quit  j/k:Move  enter:Open  n:New mail  r/R:Reply/all  f:Forward  e:Archive  m:Read  A:Bulk read  i/b:Sender  U:Unsubscribe  /:Search  C:Change folder  tab:Folders  B:Sidebar  u:Unread  M:neomutt", muBar
+	foot, fst := "q:Quit  j/k:Move  enter:Open  n:New mail  r/R:Reply/all  f:Forward  e:Archive  m:Read  A:Bulk read  i/b:Sender  U:Unsubscribe  S:Summary  /:Search  C:Change folder  tab:Folders  B:Sidebar  u:Unread  M:neomutt", muBar
+	if m.sum != nil && !m.reading {
+		foot = "S/q:Close summary  enter:Open the mail  N/P:Page the summary  j/k:Move"
+	}
 	if m.reading {
 		foot = "q:Close  j/k:Next/prev mail  N/P:Page  J/K:Line  r/R:Reply/all  f:Forward  e:Archive  m:Unread  v:Attachm.  h:Rendered/text  I:Images  o:Browser  U:Unsubscribe"
 	}
