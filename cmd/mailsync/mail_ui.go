@@ -50,30 +50,38 @@ A message shown for 2 seconds is marked read.
 // readAfter is how long a message stays selected before it is marked read.
 var readAfter = 2 * time.Second
 
-// Colours follow the neomutt darnir theme: yellow unread mail, grey read
-// mail, a black-on-lime selection bar, a blue status bar, blue From/To
-// and purple Subject/Date headers.
+// Colours are what neomutt draws with the darnir theme: everything on a
+// dark (233) background, light grey text, bold yellow unread mail, grey
+// read mail, a bold cyan-on-black cursor, yellow-on-black bars, and the
+// pager's headers (blue From/To, purple Date/Subject) on a 235 band.
 func c(n string) lipgloss.Color { return lipgloss.Color(n) }
 
 var (
-	muSel    = lipgloss.NewStyle().Foreground(c("232")).Background(c("154")).Bold(true)
-	muUnread = lipgloss.NewStyle().Foreground(c("3"))
-	muRead   = lipgloss.NewStyle().Foreground(c("244"))
-	muImp    = lipgloss.NewStyle().Foreground(c("154")).Bold(true)
-	muDim    = lipgloss.NewStyle().Foreground(c("244"))
-	muSep    = lipgloss.NewStyle().Foreground(c("238"))
-	muHead   = lipgloss.NewStyle().Foreground(c("165")).Bold(true)
-	muKey    = lipgloss.NewStyle().Foreground(c("39")).Bold(true)
-	muVal    = lipgloss.NewStyle().Foreground(c("39"))
-	muSubj   = lipgloss.NewStyle().Foreground(c("165")).Bold(true)
-	muOther  = lipgloss.NewStyle().Foreground(c("222"))
-	muAttach = lipgloss.NewStyle().Foreground(c("165")).Bold(true)
-	muQuote  = lipgloss.NewStyle().Foreground(c("39"))
-	muSig    = lipgloss.NewStyle().Foreground(c("81"))
-	muStatus = lipgloss.NewStyle().Foreground(c("232")).Background(c("39")).Bold(true)
-	muErr    = lipgloss.NewStyle().Foreground(c("196"))
-	muFlash  = lipgloss.NewStyle().Foreground(c("82"))
+	muBase   = lipgloss.NewStyle().Foreground(c("251")).Background(c("233"))
+	muSel    = lipgloss.NewStyle().Foreground(c("6")).Background(c("0")).Bold(true)
+	muUnread = muBase.Foreground(c("3")).Bold(true)
+	muRead   = muBase.Foreground(c("244"))
+	muSep    = muBase.Foreground(c("238"))
+	muBar    = lipgloss.NewStyle().Foreground(c("3")).Background(c("0"))
+	muBarHi  = lipgloss.NewStyle().Foreground(c("2")).Background(c("0"))
+	muHdr    = lipgloss.NewStyle().Background(c("235")).Bold(true)
+	muFrom   = muHdr.Foreground(c("39"))
+	muSubj   = muHdr.Foreground(c("165"))
+	muOther  = muHdr.Foreground(c("222"))
+	muAttach = muBase.Foreground(c("165")).Bold(true)
+	muQuote  = muBase.Foreground(c("39"))
+	muSig    = muBase.Foreground(c("81"))
+	muMsg    = lipgloss.NewStyle().Foreground(c("82")).Background(c("235"))
+	muErr    = lipgloss.NewStyle().Foreground(c("196")).Background(c("235"))
 )
+
+// fill pads s (already styled) to w cells with st's background.
+func fill(s string, w int, st lipgloss.Style) string {
+	if n := w - ansi.StringWidth(s); n > 0 {
+		return s + st.Render(strings.Repeat(" ", n))
+	}
+	return s
+}
 
 // mailCmd: mailsync mail [-u]
 func mailCmd(cfgPath string, args []string) error {
@@ -574,13 +582,13 @@ func (m *mailModel) View() string {
 			}
 		}
 	}
-	title := fmt.Sprintf(" Inbox · %d · %d unread · %d important", len(m.all), nUnread, nImp)
+	info := fmt.Sprintf(" Inbox: %d messages (%d unread, %d important)", len(m.all), nUnread, nImp)
 	if m.unreadOnly {
-		title += " · unread only"
+		info += " · unread only"
 	}
-	title = ansi.Truncate(title, m.width, "…")
+	title := ansi.Truncate(muBar.Render("───[")+muBarHi.Render(info+" ")+muBar.Render("]"), m.width, "")
 	var b strings.Builder
-	b.WriteString(muStatus.Render(title+strings.Repeat(" ", max(0, m.width-ansi.StringWidth(title)))) + "\n")
+	b.WriteString(title + muBar.Render(strings.Repeat("─", max(0, m.width-ansi.StringWidth(title)))) + "\n")
 
 	var right []string
 	if m.attMode {
@@ -592,30 +600,30 @@ func (m *mailModel) View() string {
 	}
 	sep := muSep.Render("│")
 	for r := 0; r < lh; r++ {
-		left := strings.Repeat(" ", lw)
+		left := muBase.Render(strings.Repeat(" ", lw))
 		if i := m.top + r; i < len(m.items) {
 			left = m.row(i, lw)
 		} else if len(m.items) == 0 && r == 0 {
-			left = pad("  Inbox zero", lw)
+			left = muBase.Render(pad("  Inbox zero", lw))
 		}
 		line := ""
 		if r < len(right) {
 			line = right[r]
 		}
-		b.WriteString(left + " " + sep + " " + line + "\n")
+		b.WriteString(left + muBase.Render(" ") + sep + muBase.Render(" ") + fill(line, m.width-lw-3, muBase) + "\n")
 	}
-	foot := muDim.Render("j/k move · N/P page · enter neomutt · e archive · m read · A bulk read · i/b sender · v attachments · o html · u unread · q quit")
+	foot, fst := "q:Quit  j/k:Move  N/P:Page  enter:neomutt  e:Archive  m:Read  A:Bulk read  i/b:Sender  v:Attachm.  o:HTML  u:Unread", muBar
 	if m.attMode {
-		foot = muDim.Render("attachments: j/k move · enter open · s save to ~/Downloads · v/q back")
+		foot = "v/q:Back  j/k:Move  enter:Open  s:Save to ~/Downloads"
 	}
 	if m.flash != "" {
-		st := muFlash
+		foot, fst = m.flash, muMsg
 		if m.flashErr {
-			st = muErr
+			fst = muErr
 		}
-		foot = st.Render(m.flash)
 	}
-	b.WriteString(ansi.Truncate(foot, m.width, "…"))
+	foot = ansi.Truncate(clean(foot), m.width, "…")
+	b.WriteString(fill(fst.Render(foot), m.width, fst))
 	return b.String()
 }
 
@@ -632,9 +640,9 @@ func (m *mailModel) row(i, w int) string {
 	if it.Unread {
 		dot = "● "
 	}
-	label, labelSt := "bulk ", muDim
+	label := "bulk "
 	if it.cat == newsletter.Important {
-		label, labelSt = "imp  ", muImp
+		label = "imp  "
 	}
 	when := it.Date.Format("01-02")
 	if y, mo, d := it.Date.Date(); time.Now().Year() == y && time.Now().Month() == mo && time.Now().Day() == d {
@@ -648,8 +656,8 @@ func (m *mailModel) row(i, w int) string {
 		s  string
 		st lipgloss.Style
 	}{
-		{dot, muUnread},
-		{label, labelSt},
+		{dot, textSt},
+		{label, textSt},
 		{when + " ", textSt},
 		{pad(fromName(it.From), 16) + " ", textSt},
 		{it.Subject, textSt},
@@ -665,7 +673,7 @@ func (m *mailModel) row(i, w int) string {
 		line.WriteString(style(sg.st).Render(t))
 	}
 	if room > 0 {
-		line.WriteString(style(lipgloss.NewStyle()).Render(strings.Repeat(" ", room)))
+		line.WriteString(style(muBase).Render(strings.Repeat(" ", room)))
 	}
 	return line.String()
 }
@@ -693,13 +701,13 @@ func (m *mailModel) previewLines(it *mailItem, w int) []string {
 			if j == 0 {
 				key = fmt.Sprintf("%-9s", k+":")
 			}
-			out = append(out, vs.Bold(true).Render(key)+vs.Render(l))
+			out = append(out, fill(vs.Render(key+l), w, muHdr))
 		}
 	}
-	field("From", d.From, muVal)
-	field("To", d.To, muVal)
+	field("From", d.From, muFrom)
+	field("To", d.To, muFrom)
 	if d.Date > 0 {
-		field("Date", time.Unix(d.Date, 0).Format("2006-01-02 15:04 Mon"), muHead.UnsetBold())
+		field("Date", time.Unix(d.Date, 0).Format("2006-01-02 15:04 Mon"), muSubj)
 	}
 	field("Account", it.Account, muOther)
 	field("Subject", d.Subject, muSubj)
@@ -707,11 +715,11 @@ func (m *mailModel) previewLines(it *mailItem, w int) []string {
 	if it.why != "" {
 		why += " · " + it.why
 	}
-	out = append(out, muDim.Render(ansi.Truncate(why, w, "…")))
+	field("Triage", why, muOther)
 	if len(names) > 0 {
-		out = append(out, muAttach.Render(ansi.Truncate("📎 "+clean(strings.Join(names, ", ")), w, "…")))
+		field("Attach", strings.Join(names, ", "), muSubj)
 	}
-	out = append(out, muSep.Render(strings.Repeat("─", w)))
+	out = append(out, "")
 	body := strings.ReplaceAll(d.Body, "\r", "")
 	if h, main := msginfo.HTML(data); main && m.w3m != "" {
 		if t, err := w3mDump(m.w3m, h, w); err == nil && strings.TrimSpace(t) != "" {
@@ -732,7 +740,7 @@ func (m *mailModel) previewLines(it *mailItem, w int) []string {
 			continue
 		}
 		blank = 0
-		st := lipgloss.NewStyle()
+		st := muBase
 		switch {
 		case sig:
 			st = muSig
