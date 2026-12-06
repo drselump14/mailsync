@@ -6,12 +6,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/drselump14/mailsync/internal/ask"
 	"github.com/drselump14/mailsync/internal/config"
@@ -21,19 +24,48 @@ import (
 const DefaultEndpoint = "http://localhost:1337/v1"
 
 // Summer sums up mail with the configured model, through the cache: the
-// reader (S) and the daemon (new mail) share one.
+// reader (S) and the daemon (new mail) share one. With summary.fallback
+// it uses the second endpoint while the first does not answer, trying the
+// first again after downFor.
 type Summer struct {
 	Cfg   config.Summary
 	Cache *Cache
 
-	mu     sync.Mutex
-	client Chatter
-	model  string
+	mu   sync.Mutex
+	ends []*backend
 }
+
+type backend struct {
+	endpoint, model, reasoning string
+	parallel                   int
+	client                     Chatter
+	downUntil                  time.Time
+}
+
+// downFor is how long an endpoint that did not answer is left alone.
+var downFor = time.Minute
+
+// summaryHTTP gives up connecting after a few seconds (a machine that is
+// off or asleep on a tailnet does not refuse: it does not answer), so the
+// fallback takes over at once; a model loading may still take minutes.
+var summaryHTTP = func() *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DialContext = (&net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	return &http.Client{Timeout: 2 * time.Minute, Transport: t}
+}()
 
 // New is a Summer for cfg, its cache at cachePath.
 func New(cfg config.Summary, cachePath string) *Summer {
-	return &Summer{Cfg: cfg, Cache: OpenCache(cachePath)}
+	s := &Summer{Cfg: cfg, Cache: OpenCache(cachePath)}
+	ep := cfg.Endpoint
+	if ep == "" {
+		ep = DefaultEndpoint
+	}
+	s.ends = append(s.ends, &backend{endpoint: ep, model: cfg.Model, parallel: cfg.Parallel, reasoning: cfg.Reasoning})
+	if f := cfg.Fallback; f.Endpoint != "" {
+		s.ends = append(s.ends, &backend{endpoint: f.Endpoint, model: f.Model, parallel: f.Parallel, reasoning: f.Reasoning})
+	}
+	return s
 }
 
 // Lang is the language of the summaries.
@@ -52,49 +84,123 @@ func (s *Summer) Max() int {
 	return 40
 }
 
-// SetClient replaces the LLM (tests).
+// Parallel is how many mails are sent at once to the endpoint in use (1
+// to 16).
+func (s *Summer) Parallel() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return min(16, max(1, s.current().parallel))
+}
+
+// SetClient replaces the first endpoint's LLM (tests).
 func (s *Summer) SetClient(c Chatter, model string) {
 	s.mu.Lock()
-	s.client, s.model = c, model
+	s.ends[0].client, s.ends[0].model = c, model
 	s.mu.Unlock()
 }
 
-// LLM is the model, resolved on first use (the endpoint's first model when
-// none is configured).
-func (s *Summer) LLM(ctx context.Context) (Chatter, string, error) {
+// current is the endpoint to use now: the first not left alone (else the
+// first). Locked.
+func (s *Summer) current() *backend {
+	now := time.Now()
+	for _, b := range s.ends {
+		if now.After(b.downUntil) {
+			return b
+		}
+	}
+	return s.ends[0]
+}
+
+// down leaves b alone for downFor; reports whether another endpoint is
+// there to try.
+func (s *Summer) down(b *backend) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.client == nil {
-		ep := s.Cfg.Endpoint
-		if ep == "" {
-			ep = DefaultEndpoint
-		}
-		c := &ask.Client{Endpoint: ep, Model: s.Cfg.Model}
-		if err := c.ResolveModel(ctx); err != nil {
-			return nil, "", err
-		}
-		s.client, s.model = c, c.Model
+	if len(s.ends) < 2 {
+		return false
 	}
-	return s.client, s.model, nil
+	b.downUntil = time.Now().Add(downFor)
+	return s.current() != b
+}
+
+// pick is the endpoint to use, its model resolved (the endpoint's first
+// model when none is configured).
+func (s *Summer) pick(ctx context.Context) (*backend, error) {
+	for range s.ends {
+		s.mu.Lock()
+		b := s.current()
+		if b.client == nil {
+			c := &ask.Client{Endpoint: b.endpoint, Model: b.model, HTTP: summaryHTTP, Reasoning: b.reasoning}
+			if err := c.ResolveModel(ctx); err != nil {
+				s.mu.Unlock()
+				if IsDown(err) && s.down(b) {
+					continue
+				}
+				return nil, err
+			}
+			b.client, b.model = c, c.Model
+		}
+		s.mu.Unlock()
+		return b, nil
+	}
+	return nil, errors.New("no summary endpoint answers")
+}
+
+// LLM is the model to use now.
+func (s *Summer) LLM(ctx context.Context) (Chatter, string, error) {
+	b, err := s.pick(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	return b.client, b.model, nil
+}
+
+// with runs f with the endpoint to use, again with the fallback when the
+// first does not answer.
+func (s *Summer) with(ctx context.Context, f func(c Chatter, model string) error) error {
+	for range s.ends {
+		b, err := s.pick(ctx)
+		if err != nil {
+			return err
+		}
+		err = f(b.client, b.model)
+		if err != nil && IsDown(err) && ctx.Err() == nil && s.down(b) {
+			continue
+		}
+		return err
+	}
+	return errors.New("no summary endpoint answers")
 }
 
 // Model is the model in use, or the configured one before the first call.
 func (s *Summer) Model() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.model != "" {
-		return s.model
-	}
-	return s.Cfg.Model
+	return s.current().model
 }
 
-// Cached is the summary of message id, if there is one already.
-func (s *Summer) Cached(id string) (Line, bool) {
-	m := s.Model()
-	if m == "" {
-		return Line{}, false
+// models is every model whose summaries count (each endpoint's).
+func (s *Summer) models() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, b := range s.ends {
+		if b.model != "" {
+			out = append(out, b.model)
+		}
 	}
-	return s.Cache.Get(m, id)
+	return out
+}
+
+// Cached is the summary of message id, if there is one already (by any
+// of the endpoints' models).
+func (s *Summer) Cached(id string) (Line, bool) {
+	for _, m := range s.models() {
+		if l, ok := s.Cache.Get(m, id); ok {
+			return l, true
+		}
+	}
+	return Line{}, false
 }
 
 // ErrMoved: the file is gone (archived or renamed since it was listed).
@@ -102,28 +208,38 @@ var ErrMoved = errors.New("moved since listed")
 
 // Mail sums up the message id at path, from the cache when it can.
 func (s *Summer) Mail(ctx context.Context, id, path string) (Line, error) {
-	c, model, err := s.LLM(ctx)
-	if err != nil {
-		return Line{}, err
-	}
-	if l, ok := s.Cache.Get(model, id); ok {
+	if l, ok := s.Cached(id); ok {
 		return l, nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Line{}, ErrMoved
 	}
-	l, err := Mail(ctx, c, s.Lang(), Text(data))
-	if err == nil {
-		s.Cache.Put(model, id, l)
-	}
+	var l Line
+	err = s.with(ctx, func(c Chatter, model string) error {
+		if cl, ok := s.Cache.Get(model, id); ok { // its model known only now
+			l = cl
+			return nil
+		}
+		var err error
+		if l, err = Mail(ctx, c, s.Lang(), Text(data)); err == nil {
+			s.Cache.Put(model, id, l)
+		}
+		return err
+	})
 	return l, err
 }
 
-// IsDown tells an endpoint that is not running from a failed call.
+// IsDown tells an endpoint that is not answering (not running, a machine
+// off, a tunnel to a stopped server) from a failed call.
 func IsDown(err error) bool {
 	var op *net.OpError
-	return errors.As(err, &op) || strings.Contains(err.Error(), "connection refused")
+	if errors.As(err, &op) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	e := err.Error()
+	return strings.Contains(e, "connection refused") || strings.Contains(e, "connection reset") ||
+		strings.Contains(e, "EOF") || strings.Contains(e, "no route to host") || strings.Contains(e, "host is down")
 }
 
 // CachePath is where the summaries are kept, next to the search index.
@@ -163,29 +279,33 @@ func overviewInput(items []OvItem) ([]string, string) {
 // CachedOverview is the overview of items, if it was made already (by the
 // daemon, as new mail came).
 func (s *Summer) CachedOverview(items []OvItem) (string, bool) {
-	m := s.Model()
-	if m == "" {
-		return "", false
-	}
 	_, key := overviewInput(items)
-	l, ok := s.Cache.Get(m, key)
-	return l.Text, ok
+	for _, m := range s.models() {
+		if l, ok := s.Cache.Get(m, key); ok {
+			return l.Text, true
+		}
+	}
+	return "", false
 }
 
 // Overview sums up items together (cached by the set).
 func (s *Summer) Overview(ctx context.Context, items []OvItem) (string, error) {
-	c, model, err := s.LLM(ctx)
-	if err != nil {
-		return "", err
+	if t, ok := s.CachedOverview(items); ok {
+		return t, nil
 	}
 	lines, key := overviewInput(items)
-	if l, ok := s.Cache.Get(model, key); ok {
-		return l.Text, nil
-	}
-	t, err := Overview(ctx, c, s.Lang(), lines)
-	if err == nil {
-		s.Cache.Put(model, key, Line{Text: t})
-	}
+	var t string
+	err := s.with(ctx, func(c Chatter, model string) error {
+		if l, ok := s.Cache.Get(model, key); ok {
+			t = l.Text
+			return nil
+		}
+		var err error
+		if t, err = Overview(ctx, c, s.Lang(), lines); err == nil {
+			s.Cache.Put(model, key, Line{Text: t})
+		}
+		return err
+	})
 	return t, err
 }
 

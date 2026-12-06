@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/summary"
@@ -69,5 +71,51 @@ func TestSummarizerPass(t *testing.T) {
 	z2.pass(context.Background())
 	if !z2.down {
 		t.Fatal("endpoint down not noticed")
+	}
+}
+
+// summary.parallel: that many requests at once, every mail summed up.
+func TestSummarizerParallel(t *testing.T) {
+	var mu sync.Mutex
+	inflight, peak, calls := 0, 0, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			fmt.Fprint(w, `{"data":[{"id":"m"}]}`)
+			return
+		}
+		mu.Lock()
+		inflight++
+		calls++
+		peak = max(peak, inflight)
+		mu.Unlock()
+		time.Sleep(40 * time.Millisecond)
+		mu.Lock()
+		inflight--
+		mu.Unlock()
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": "Action: archive\nSummary: A note."}}}})
+	}))
+	defer srv.Close()
+	root := t.TempDir()
+	cfg := &config.Config{Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Summary:  config.Summary{Endpoint: srv.URL + "/v1", Parallel: 3},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
+	for i := 1; i <= 9; i++ {
+		p := filepath.Join(root, "w", "INBOX", "new", fmt.Sprintf("%d,U=%d", i, i))
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(fmt.Sprintf("Message-ID: <m%d@x>\nFrom: A <a@x>\nSubject: S%d\n\nbody %d\n", i, i, i)), 0o644)
+	}
+	d := &Daemon{log: slog.New(slog.DiscardHandler)}
+	newSummarizer(cfg, d).pass(context.Background())
+	if peak != 3 {
+		t.Fatalf("at most 3 at once, saw %d", peak)
+	}
+	c := summary.OpenCache(summary.CachePath(cfg))
+	for i := 1; i <= 9; i++ {
+		if _, ok := c.Get("m", fmt.Sprintf("m%d@x", i)); !ok {
+			t.Fatalf("m%d not summed up", i)
+		}
+	}
+	if calls != 10 { // 9 mails + the overview
+		t.Fatalf("%d calls", calls)
 	}
 }

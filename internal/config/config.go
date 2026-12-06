@@ -595,6 +595,15 @@ func expand(p string) string {
 
 // Summary is the S key of mailsync tui: a local LLM sums up unread mail.
 // The mail's text goes to Endpoint, so keep it a model on this machine.
+// SummaryEndpoint is another model to sum up with (summary.fallback).
+type SummaryEndpoint struct {
+	Endpoint string `toml:"endpoint" yaml:"endpoint"`
+	Model    string `toml:"model" yaml:"model"`
+	Parallel int    `toml:"parallel" yaml:"parallel"`
+	// Reasoning: sent as reasoning_effort; "none" for a thinking model.
+	Reasoning string `toml:"reasoning" yaml:"reasoning"`
+}
+
 type Summary struct {
 	// Endpoint: an OpenAI-compatible API; default http://localhost:1337/v1
 	// (Osaurus). Ollama: http://localhost:11434/v1.
@@ -605,6 +614,18 @@ type Summary struct {
 	Language string `toml:"language" yaml:"language"`
 	// Max: at most this many mails are summed up at once; default 40.
 	Max int `toml:"max" yaml:"max"`
+	// Parallel: how many mails the daemon sends the model at once; default
+	// 1. Osaurus answers one at a time, so more does not help there; with
+	// Ollama (OLLAMA_NUM_PARALLEL=4) set 4 to sum up a burst of mail faster.
+	Parallel int `toml:"parallel" yaml:"parallel"`
+	// Reasoning: sent to the model as reasoning_effort when set. "none"
+	// keeps a thinking model (qwen3:8b on Ollama) from thinking first,
+	// which is slow and can use up the answer.
+	Reasoning string `toml:"reasoning" yaml:"reasoning"`
+	// Fallback: a second endpoint used while Endpoint does not answer (a PC
+	// that is off, asleep or gaming), e.g. Osaurus on this Mac. Its
+	// summaries are kept apart (by model), so they are not asked again.
+	Fallback SummaryEndpoint `toml:"fallback" yaml:"fallback"`
 	// Auto: the daemon sums up new unread INBOX mail after each sync, so
 	// S opens with the lines ready; default true. It does nothing while
 	// the endpoint is not running.

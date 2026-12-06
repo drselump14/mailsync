@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/drselump14/mailsync/internal/config"
@@ -79,32 +80,69 @@ func (z *summarizer) pass(ctx context.Context) {
 	if len(msgs) > z.s.Max() {
 		msgs = msgs[:z.s.Max()]
 	}
-	n, t0 := 0, time.Now()
+	var todo []inbox.Message
 	for _, m := range msgs {
-		if ctx.Err() != nil {
-			return
+		if _, ok := z.s.Cached(m.ID); !ok {
+			todo = append(todo, m)
 		}
-		if _, ok := z.s.Cached(m.ID); ok {
-			continue
-		}
-		_, err := z.s.Mail(ctx, m.ID, m.Path)
-		switch {
-		case err == nil:
-			n++
-		case errors.Is(err, summary.ErrMoved):
-		case summary.IsDown(err):
-			if !z.down {
-				z.d.log.Info("summary: local model not running; new mail not summed up", "err", err)
-				z.down = true
+	}
+	// up to summary.parallel at once; the first "not running" stops the rest
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		mu   sync.Mutex
+		n    int
+		down error
+		wg   sync.WaitGroup
+	)
+	t0 := time.Now()
+	work := make(chan inbox.Message)
+	for range min(z.s.Parallel(), max(1, len(todo))) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for m := range work {
+				_, err := z.s.Mail(ctx, m.ID, m.Path)
+				mu.Lock()
+				switch {
+				case err == nil:
+					n++
+				case errors.Is(err, summary.ErrMoved), ctx.Err() != nil:
+				case summary.IsDown(err):
+					if down == nil {
+						down = err
+					}
+					cancel()
+				default:
+					z.d.log.Warn("summary: failed", "subject", m.Subject, "err", err)
+				}
+				mu.Unlock()
 			}
-			return
-		default:
-			z.d.log.Warn("summary: failed", "subject", m.Subject, "err", err)
+		}()
+	}
+feed:
+	for _, m := range todo {
+		select {
+		case work <- m:
+		case <-ctx.Done():
+			break feed
 		}
+	}
+	close(work)
+	wg.Wait()
+	if down != nil {
+		if !z.down {
+			z.d.log.Info("summary: local model not running; new mail not summed up", "err", down)
+			z.down = true
+		}
+		return
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	z.down = false
 	if n > 0 {
-		z.d.log.Info("summary: summed up new mail", "messages", n, "took", time.Since(t0).Round(time.Millisecond))
+		z.d.log.Info("summary: summed up new mail", "messages", n, "parallel", z.s.Parallel(), "took", time.Since(t0).Round(time.Millisecond))
 	}
 	z.overview(ctx, msgs)
 }

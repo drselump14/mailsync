@@ -26,7 +26,7 @@ type Chatter interface {
 }
 
 // MaxBody is how much of a message's text the model reads.
-const MaxBody = 3000
+const MaxBody = 2000
 
 var (
 	quoted = regexp.MustCompile(`(?m)^>.*$`)

@@ -24,6 +24,9 @@ type Client struct {
 	Model    string // "" = the first model the endpoint lists
 	APIKey   string // bearer token; "" = none
 	HTTP     *http.Client
+	// Reasoning is sent as reasoning_effort when set: "none" stops a
+	// thinking model (qwen3:8b on Ollama) from thinking before it answers.
+	Reasoning string
 }
 
 // Message is one chat message.
@@ -92,6 +95,7 @@ type chatRequest struct {
 	Messages    []Message `json:"messages"`
 	Temperature float64   `json:"temperature"`
 	MaxTokens   int       `json:"max_tokens,omitempty"`
+	Reasoning   string    `json:"reasoning_effort,omitempty"`
 }
 
 type chatChoice struct {
@@ -104,7 +108,7 @@ func (c *Client) post(ctx context.Context, body chatRequest) (*http.Response, er
 	if err := c.ResolveModel(ctx); err != nil {
 		return nil, err
 	}
-	body.Model = c.Model
+	body.Model, body.Reasoning = c.Model, c.Reasoning
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
