@@ -260,14 +260,14 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 | `v` | attachments: `enter` opens one in its app (Preview, Numbers, ...), `s` saves it to ~/Downloads, `v`/`q` back |
 | `o` | open the HTML version in the browser (remote images load there) |
 | `h` | HTML mail rendered inline, or as text (without kitty/`mailsync-html`: the HTML part as text instead of the plain one) |
-| `I` | load remote images and styles in this mail (the sender can see it was opened) |
+| `I` | remote images and styles on/off for this mail (the sender can see it was opened) |
 | `U` | unsubscribe from the sender (asks first; one-click when the mail supports it, else opens the page or the unsubscribe mail) |
 | `u` | unread only |
 | `q` | quit |
 
 `-u` starts with unread mail only.
 
-**HTML rendered inline (kitty).** In kitty (not inside tmux), HTML mail is drawn as it would look in a browser, inside the preview pane, by `mailsync-html`: a small renderer built on [Blitz](https://github.com/DioxusLabs/blitz) (Rust: Stylo CSS, Taffy layout, Vello CPU painting). It loads nothing from the network unless you press `I`, so tracking pixels stay blank; images attached to the mail (`cid:`) are shown. Build it once:
+**HTML rendered inline (kitty).** In kitty (not inside tmux), HTML mail is drawn as it would look in a browser, inside the preview pane, by `mailsync-html`: a small renderer built on [Blitz](https://github.com/DioxusLabs/blitz) (Rust: Stylo CSS, Taffy layout, Vello CPU painting). It loads nothing from the network unless you press `I` or set `mail: {remote_images: true}` in the config, so tracking pixels stay blank; images attached to the mail (`cid:`) are shown. Build it once:
 
 ```sh
 cd render && cargo build --release && cp target/release/mailsync-html /usr/local/bin/

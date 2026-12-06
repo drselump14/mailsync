@@ -54,6 +54,7 @@ type Config struct {
 	Views     Views  `toml:"views" yaml:"views"`
 	API       API    `toml:"api" yaml:"api"`
 	Ask       Ask    `toml:"ask" yaml:"ask"`
+	Mail      Mail   `toml:"mail" yaml:"mail"`
 	// OAuth: oama-style settings (encryption + services) inline, instead of
 	// a separate ~/.config/oama/config.yaml. Token storage stays oama's.
 	OAuth    *oauth.Configuration `toml:"oauth" yaml:"oauth"`
@@ -559,4 +560,12 @@ func expand(p string) string {
 		return filepath.Join(home(), p[2:])
 	}
 	return os.ExpandEnv(p)
+}
+
+// Mail configures the mailsync mail reader.
+type Mail struct {
+	// RemoteImages: HTML mail loads remote images and styles when rendered
+	// (senders can see when you open their mail). Off by default; the I key
+	// switches it per mail.
+	RemoteImages bool `toml:"remote_images" yaml:"remote_images"`
 }

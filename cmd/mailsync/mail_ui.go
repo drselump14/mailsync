@@ -44,7 +44,7 @@ Inbox reader: every account's INBOX in one list, important mail on top
   v           attachments      o    open the HTML version in the browser
   U           unsubscribe from the sender (asks first)
   h           HTML mail rendered (kitty) or as text
-  I           load remote images in this mail (the sender sees it was opened)
+  I           remote images on/off for this mail (default: mail.remote_images)
   u           unread only      r    reload       q  quit
 
 In the attachment list: enter open (default app), s save to ~/Downloads,
@@ -549,9 +549,14 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		if s == nil || !m.rich {
 			break
 		}
-		m.remote[s.Path] = true
+		on := !m.remoteOn(s.Path)
+		m.remote[s.Path] = on
 		m.preview = map[string][]string{}
-		m.setFlash("loading remote images: the sender can see you opened this mail", false)
+		if on {
+			m.setFlash("loading remote images: the sender can see you opened this mail", false)
+		} else {
+			m.setFlash("remote images off for this mail", false)
+		}
 	case "U":
 		s := m.selected()
 		if s == nil {
@@ -863,7 +868,7 @@ func (m *mailModel) previewLines(it *mailItem, w int) []string {
 				for i := 0; i < r.rows; i++ {
 					out = append(out, kittyimg.Row(r.id, i, r.cols))
 				}
-				if !m.remote[it.Path] {
+				if !m.remoteOn(it.Path) {
 					out = append(out, muRead.Render("remote images are off · I loads them for this mail"))
 				}
 				m.preview[it.Path] = out
@@ -1074,7 +1079,7 @@ func findRenderer() string {
 }
 
 func (m *mailModel) renderKey(it *mailItem, w int) string {
-	return fmt.Sprintf("%s|%d|%v", it.ID+"\x00"+it.Account, w, m.remote[it.Path])
+	return fmt.Sprintf("%s|%d|%v", it.ID+"\x00"+it.Account, w, m.remoteOn(it.Path))
 }
 
 // dropRenders forgets every rendered image (and frees it in the terminal).
@@ -1112,7 +1117,7 @@ func (m *mailModel) renderCmd() tea.Cmd {
 	}
 	m.renders[key] = &rendered{cols: w, busy: true}
 	h = inlineCIDs(h, msginfo.Attachments(data))
-	renderer, remote := m.renderer, m.remote[s.Path]
+	renderer, remote := m.renderer, m.remoteOn(s.Path)
 	cellW, cellH := m.cellW, m.cellH
 	return func() tea.Msg {
 		file, rows, err := renderHTML(renderer, h, w, cellW, cellH, remote)
@@ -1175,4 +1180,13 @@ func renderHTML(renderer, h string, cols, cellW, cellH int, remote bool) (string
 	}
 	rows := min(kittyimg.MaxRows, (cfg.Height+cellH-1)/cellH)
 	return f.Name(), rows, nil
+}
+
+// remoteOn: whether the mail at path loads remote content (the I key
+// overrides mail.remote_images per mail).
+func (m *mailModel) remoteOn(path string) bool {
+	if on, ok := m.remote[path]; ok {
+		return on
+	}
+	return m.cfg.Mail.RemoteImages
 }
