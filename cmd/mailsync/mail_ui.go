@@ -36,10 +36,11 @@ import (
 const mailHelp = `usage: mailsync tui [-u]
 
 Inbox reader: every account's INBOX in one list, important mail on top
-(see mailsync triage), like neomutt: enter opens a mail full screen.
+(see mailsync triage); enter opens a mail on the right.
 
-  j/k ↓/↑     move             enter open the mail (full screen; q back)
-  g/G         first/last       M    open in neomutt
+  j/k ↓/↑     move             enter open the mail on the right (q closes)
+  g/G         first/last       N/P  page the open mail; J/K a line
+  M           open in neomutt
   e           archive
   m           read/unread      A    Inbox: mark all unread bulk mail read;
                                     a folder/search: mark all its unread mail read (asks)
@@ -47,8 +48,7 @@ Inbox reader: every account's INBOX in one list, important mail on top
   v           attachments      o    open the HTML version in the browser
   U           unsubscribe from the sender (asks first)
   h           HTML mail rendered (kitty) or as text
-In an open mail: j/k next/previous mail, N/P page, ↓/↑ (enter) a line,
-g/G top/bottom; it is marked read when opened.
+A mail is marked read when it is opened (or moved to while one is open).
   I           remote images on/off for this mail (default: mail.remote_images)
   /           search all mail (from: subject: is:unread after:...); esc: back
   C           change folder: a picker (j/k, enter; i or / filters), unread first
@@ -399,10 +399,21 @@ func (m *mailModel) mainWidth() int {
 	return m.width
 }
 
-// The list and the open message each take the whole width (as neomutt's
-// index and pager); so does a mail being written.
-func (m *mailModel) listWidth() int    { return max(10, m.mainWidth()) }
-func (m *mailModel) previewWidth() int { return max(10, m.mainWidth()) }
+// The list takes the whole width until a mail is opened (enter); then the
+// mail is shown on the right. A mail being written takes the whole width.
+func (m *mailModel) listWidth() int {
+	w := m.mainWidth()
+	if !m.reading && !m.attMode {
+		return max(10, w)
+	}
+	return max(10, min(max(40, w*2/5), w-20))
+}
+func (m *mailModel) previewWidth() int {
+	if m.comp != nil {
+		return max(10, m.mainWidth())
+	}
+	return max(10, m.mainWidth()-m.listWidth()-3)
+}
 
 func (m *mailModel) move(d int) {
 	old := m.cur
@@ -674,33 +685,10 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 	m.flash, m.flashErr = "", false
 	prev := m.cur
-	if m.reading { // the message, full screen (neomutt's pager)
-		switch k {
-		case "q", "esc", "left":
-			m.reading = false
-			m.preview = map[string][]string{}
-			return m, nil
-		case "down", "enter":
-			m.scroll++
-			return m, nil
-		case "up":
-			m.scroll = max(0, m.scroll-1)
-			return m, nil
-		case "g", "home":
-			m.scroll = 0
-			return m, nil
-		case "G", "end":
-			m.scroll = 1 << 30
-			return m, nil
-		case "ctrl+d", "pgdown":
-			m.scroll += m.listHeight() / 2
-			return m, nil
-		case "ctrl+u", "pgup":
-			m.scroll = max(0, m.scroll-m.listHeight()/2)
-			return m, nil
-		case "/", "C", "tab", "u", "A":
-			m.reading = false // list keys: back to the list first
-		}
+	if m.reading && (k == "q" || k == "esc") { // close the message pane
+		m.reading = false
+		m.preview = map[string][]string{}
+		return m, nil
 	}
 	switch k {
 	case "q", "ctrl+c":
@@ -1025,30 +1013,35 @@ func (m *mailModel) View() string {
 		m.scroll = min(m.scroll, max(0, len(right)-lh))
 		right = right[m.scroll:]
 	}
-	showList := m.comp == nil && !m.attMode && !m.reading
+	split := m.comp == nil && (m.attMode || m.reading)
+	sep := muSep.Render("│")
 	for r := 0; r < lh; r++ {
 		if sw := m.sideWidth(); sw > 0 {
 			b.WriteString(m.sideRow(r, sw) + muSideDiv.Render("│"))
-		}
-		if showList {
-			line := muBase.Render(strings.Repeat(" ", lw))
-			if i := m.top + r; i < len(m.items) {
-				line = m.row(i, lw)
-			} else if len(m.items) == 0 && r == 0 {
-				line = muBase.Render(pad("  Inbox zero", lw))
-			}
-			b.WriteString(line + "\n")
-			continue
 		}
 		line := ""
 		if r < len(right) {
 			line = right[r]
 		}
-		b.WriteString(fill(line, pw, muBase) + "\n")
+		if m.comp != nil {
+			b.WriteString(fill(line, pw, muBase) + "\n")
+			continue
+		}
+		left := muBase.Render(strings.Repeat(" ", lw))
+		if i := m.top + r; i < len(m.items) {
+			left = m.row(i, lw)
+		} else if len(m.items) == 0 && r == 0 {
+			left = muBase.Render(pad("  Inbox zero", lw))
+		}
+		if !split {
+			b.WriteString(left + "\n")
+			continue
+		}
+		b.WriteString(left + muBase.Render(" ") + sep + muBase.Render(" ") + fill(line, pw, muBase) + "\n")
 	}
 	foot, fst := "q:Quit  j/k:Move  enter:Open  n:New mail  r/R:Reply/all  f:Forward  e:Archive  m:Read  A:Bulk read  i/b:Sender  U:Unsubscribe  /:Search  C:Change folder  tab:Folders  B:Sidebar  u:Unread  M:neomutt", muBar
 	if m.reading {
-		foot = "q:Back to the list  j/k:Next/prev mail  N/P:Page  ↓/↑:Line  r/R:Reply/all  f:Forward  e:Archive  m:Unread  v:Attachm.  h:Rendered/text  I:Images  o:Browser  U:Unsubscribe"
+		foot = "q:Close  j/k:Next/prev mail  N/P:Page  J/K:Line  r/R:Reply/all  f:Forward  e:Archive  m:Unread  v:Attachm.  h:Rendered/text  I:Images  o:Browser  U:Unsubscribe"
 	}
 	if m.attMode {
 		foot = "v/q:Back  j/k:Move  enter:Open  s:Save to ~/Downloads"

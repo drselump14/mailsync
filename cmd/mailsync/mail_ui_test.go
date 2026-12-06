@@ -48,6 +48,9 @@ func TestMailUI(t *testing.T) {
 		t.Fatal("enter opens the mail (and marks it read)")
 	}
 	v := m.View()
+	if !strings.Contains(v, "会議の件") || !strings.Contains(v, "│") {
+		t.Fatalf("an open mail is shown right of the list:\n%s", v)
+	}
 	m.key("q")
 	if m.reading {
 		t.Fatal("q goes back to the list")

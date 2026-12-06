@@ -246,12 +246,12 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 
 ## Mail reader (`mailsync tui`)
 
-`mailsync tui` is a terminal inbox: every account's INBOX in one list, important mail on top (same classification as [triage](#triage-important-vs-bulk), sender overrides included), full width like neomutt's index; `enter` opens a mail full screen (HTML-only mail rendered as text with `w3m` when installed) and marks it read; changes are pushed to the server through the daemon at once.
+`mailsync tui` is a terminal inbox: every account's INBOX in one list, important mail on top (same classification as [triage](#triage-important-vs-bulk), sender overrides included), full width; `enter` opens a mail on the right (HTML-only mail rendered as text with `w3m` when installed) and marks it read; changes are pushed to the server through the daemon at once.
 
 | key | |
 |---|---|
 | `j`/`k`, `g`/`G` | move, first/last |
-| `enter` | open the mail, full screen like neomutt's pager (marks it read): `j`/`k` next/previous mail, `N`/`P` page, `↓`/`↑` a line, `g`/`G` top/bottom, `q`/`esc` back to the list |
+| `enter` | open the mail on the right (marks it read); the list narrows to the left and `j`/`k` open the next/previous mail; `N`/`P` page it, `J`/`K` a line; `q`/`esc` closes it |
 | `M` | open in neomutt; back here when you quit it |
 | `e` | archive |
 | `m` | read / unread |
