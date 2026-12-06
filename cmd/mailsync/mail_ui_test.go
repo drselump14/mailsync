@@ -16,6 +16,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/drselump14/mailsync/internal/actlog"
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/inbox"
@@ -499,11 +500,11 @@ func TestMailUISummary(t *testing.T) {
 	if m.sum == nil || len(m.sum.rows) != 2 || !m.sum.done || len(calls) != 3 {
 		t.Fatalf("summary: %+v, %d calls", m.sum, len(calls))
 	}
-	if m.selected().Subject != "Plan" || m.listWidth() >= 140 {
-		t.Fatalf("selected %q, list %d wide (the summary is on the right)", m.selected().Subject, m.listWidth())
+	if m.selected().Subject != "Plan" || m.listWidth() != 140 {
+		t.Fatalf("selected %q, list %d wide (full width, the summary under it)", m.selected().Subject, m.listWidth())
 	}
 	v := m.View()
-	for _, want := range []string{"Summary · 2 unread · local-4b", "Please review by Friday.", "Tanaka: Plan", "Asks you to review the plan by Friday.", "suggested: TODO", "todo ", "arch "} {
+	for _, want := range []string{"Inbox summary · 2 unread · local-4b", "Needs you:", "Tanaka: Plan", "Asks you to review the plan by Friday.", "→ TODO", "TODO 1", "ARCHIVE 1", "Y: take the 2 checked", "todo ", "arch "} {
 		if !strings.Contains(v, want) {
 			t.Fatalf("view lacks %q:\n%s", want, v)
 		}
@@ -514,11 +515,18 @@ func TestMailUISummary(t *testing.T) {
 	if m.items[0].Unread != true {
 		t.Fatal("the preview marked the mail read")
 	}
-	run(m.key("O")) // the overview in place of the preview
-	if v := m.View(); !strings.Contains(v, "Needs you:") || strings.Contains(v, "Please review by Friday.") {
-		t.Fatalf("overview:\n%s", v)
+	if strings.Contains(v, "Please review by Friday.") {
+		t.Fatal("the main view shows no preview")
 	}
-	run(m.key("O"))
+	run(m.key("enter")) // open: the preview, its summary and step under it
+	if v := m.View(); !strings.Contains(v, "Please review by Friday.") || !strings.Contains(v, "suggested: TODO") || strings.Contains(v, "Inbox summary") {
+		t.Fatalf("open mail:\n%s", v)
+	}
+	run(m.key("q"))
+	if err := m.setRead(&m.items[0], false); err != nil { // as it was before opening
+		t.Fatal(err)
+	}
+	m.sum.rows[0].acted = ""
 	if strings.Contains(v, "Old: Read") || !strings.Contains(calls[0], "Please review by Friday.") {
 		t.Fatal("read mail summed up, or the text not sent")
 	}
@@ -547,9 +555,10 @@ func TestMailUISummary(t *testing.T) {
 	}
 	// Both were kept for learning: what was suggested, what was done, how.
 	ev, err := actlog.Load(filepath.Join(root, "actions.jsonl"))
-	if err != nil || len(ev) != 2 {
+	if err != nil || len(ev) != 3 || ev[0].Action != "open" {
 		t.Fatalf("history: %+v %v", ev, err)
 	}
+	ev = ev[1:]
 	if e := ev[0]; e.Action != "todo" || e.Suggested != "todo" || !e.ByModel || !e.Accepted || e.Source != "summary" ||
 		e.From != "t@corp.jp" || e.Domain != "corp.jp" || e.MessageID != "a@x" || !e.Unread || e.Summary == "" {
 		t.Fatalf("todo event: %+v", e)
@@ -558,14 +567,27 @@ func TestMailUISummary(t *testing.T) {
 		t.Fatalf("archive event: %+v", e)
 	}
 
-	run(m.key("S")) // close
-	if m.sum != nil {
-		t.Fatal("S again closes")
+	run(m.key("tab")) // back to the list: the pane stays, without the keys
+	if m.sum == nil || m.sumFocus {
+		t.Fatal("tab in the pane: back to the list")
+	}
+	if _, cmd := m.key("y"); cmd != nil || m.confirmBatch != nil {
+		t.Fatal("y acts with the pane out of focus")
+	}
+	run(m.key("tab"))
+	if _, cmd := m.key("q"); cmd == nil {
+		t.Fatal("q in the pane quits")
+	} else if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("q in the pane quits")
+	}
+	run(m.key("S")) // hidden
+	if m.sum != nil || m.sumFocus {
+		t.Fatal("S hides the pane")
 	}
 
 	// Nothing unread: S sums up the mail shown instead.
 	run(m.key("S"))
-	if m.sum == nil || !m.sum.all || len(m.sum.rows) != 2 || !strings.Contains(m.View(), "Summary · 2 mails (none unread)") {
+	if m.sum == nil || !m.sum.all || len(m.sum.rows) != 2 || !strings.Contains(m.View(), "Inbox summary · 2 mails (none unread)") {
 		t.Fatalf("none unread: %+v", m.sum)
 	}
 	run(m.key("S"))
@@ -625,10 +647,15 @@ func TestMailUISummaryAuto(t *testing.T) {
 			_, cmd = m.Update(cmd())
 		}
 	}
+	m.sumFocusFirst = true // as mailsync tui starts
 	run(m, m.sumAuto())
 	if !m.sumOn() || len(m.sum.rows) != 1 || !m.sum.done {
 		t.Fatalf("not shown on its own: %+v", m.sum)
 	}
+	if !m.sumFocus || m.sumFocusFirst {
+		t.Fatal("at launch the suggestions have the keys")
+	}
+	run(m.key("esc"))
 	if m.sumAuto() != nil {
 		t.Fatal("nothing new: nothing to do")
 	}
@@ -645,10 +672,23 @@ func TestMailUISummaryAuto(t *testing.T) {
 		t.Fatal("what was done is lost")
 	}
 
-	// q hides it, and it stays hidden through new mail until S.
-	run(m.key("q"))
+	// Out of focus, y does nothing; tab focuses, S hides it, and it stays
+	// hidden through new mail until S.
+	if m.sumFocus {
+		t.Fatal("shown on its own, the pane is not focused")
+	}
+	run(m.key("tab"))
+	run(m.key("j")) // j/k in the pane: through the mail summed up
+	if m.selected().Subject != "One" {
+		t.Fatalf("j in the pane: on %q", m.selected().Subject)
+	}
+	run(m.key("k"))
+	if m.selected().Subject != "Two" {
+		t.Fatalf("k in the pane: on %q", m.selected().Subject)
+	}
+	run(m.key("S"))
 	if m.sum != nil || m.sumWant {
-		t.Fatal("q hides the pane")
+		t.Fatal("S hides the pane")
 	}
 	writeRaw(t, in, "new", "3,U=3", "Message-ID: <c@x>\nFrom: C <c@x>\nSubject: Three\nDate: Fri, 04 Dec 2026 10:00:00 +0900\n\nthree\n")
 	m.reload()
@@ -699,9 +739,10 @@ func TestMailUISummarySpamUnsub(t *testing.T) {
 		}
 	}
 	run(m, m.sumAuto())
-	if v := m.View(); !strings.Contains(v, "suggested: SPAM") || !strings.Contains(v, "spam ") || !strings.Contains(v, "unsb ") {
+	if v := m.View(); !strings.Contains(v, "→ SPAM") || !strings.Contains(v, "spam ") || !strings.Contains(v, "unsb ") {
 		t.Fatalf("view:\n%s", v)
 	}
+	run(m.key("tab")) // focus the pane
 	run(m.key("y"))
 	if m.confirmSpam == nil {
 		t.Fatal("spam asks first")
@@ -734,5 +775,484 @@ func TestMailUISummarySpamUnsub(t *testing.T) {
 	run(m.Update(mailUnsub{who: "s@shop.example", how: "link"}))
 	if len(m.all) != 0 || m.sum.rows[1].acted != "unsubscribed" {
 		t.Fatalf("after unsubscribe: %d in Inbox, %q, %q", len(m.all), m.sum.rows[1].acted, m.flash)
+	}
+}
+
+func TestMailUISummaryBatch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		reply := "Action: archive\nSummary: A newsletter."
+		if strings.Contains(string(b), "Sign by Friday.") {
+			reply = "Action: todo\nSummary: Asks you to sign by Friday."
+		} else if strings.Contains(string(b), "Photos.") {
+			reply = "Action: open\nSummary: Shares photos."
+		}
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": reply}}}})
+	}))
+	defer srv.Close()
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Summary: config.Summary{Endpoint: srv.URL + "/v1", Model: "m"},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: ".",
+			ArchiveFolder: "Archive", PushDeletes: true, PushNew: true}}}
+	in := filepath.Join(root, "w", "INBOX")
+	writeRaw(t, in, "new", "1,U=1", "Message-ID: <a@x>\nFrom: A <a@x>\nSubject: Lease\nDate: Fri, 04 Dec 2026 10:00:00 +0900\n\nSign by Friday.\n")
+	writeRaw(t, in, "new", "2,U=2", "Message-ID: <b@x>\nFrom: B <b@x>\nSubject: News 1\nDate: Thu, 03 Dec 2026 10:00:00 +0900\n\nNews.\n")
+	writeRaw(t, in, "new", "3,U=3", "Message-ID: <c@x>\nFrom: C <c@x>\nSubject: News 2\nDate: Wed, 02 Dec 2026 10:00:00 +0900\n\nMore news.\n")
+	writeRaw(t, in, "new", "4,U=4", "Message-ID: <d@x>\nFrom: D <d@x>\nSubject: Trip\nDate: Tue, 01 Dec 2026 10:00:00 +0900\n\nPhotos.\n")
+	m := newMailModel(cfg)
+	m.width, m.height = 140, 30
+	m.sumWant = true
+	m.reload()
+	run := func(_ tea.Model, cmd tea.Cmd) {
+		for cmd != nil {
+			_, cmd = m.Update(cmd())
+		}
+	}
+	run(m, m.sumAuto())
+	run(m.key("tab"))
+	run(m.key("Y"))
+	if m.confirmBatch == nil || len(m.confirmBatch.archive) != 2 || len(m.confirmBatch.todo) != 1 {
+		t.Fatalf("batch: %+v", m.confirmBatch)
+	}
+	if v := m.View(); !strings.Contains(v, "Take the 3 checked steps (archive 2, todo 1)? Y/y yes") || !strings.Contains(v, "t todo") {
+		t.Fatalf("prompt:\n%s", v)
+	}
+	run(m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")})) // the todo only
+	if len(m.all) != 4 || !strings.Contains(m.all[0].Path, ":2,FS") {
+		t.Fatalf("t: only the todo; %q", m.flash)
+	}
+	run(m.key("Y"))
+	if m.confirmBatch == nil || len(m.confirmBatch.todo) != 0 || len(m.confirmBatch.archive) != 2 {
+		t.Fatalf("left: %+v", m.confirmBatch)
+	}
+	run(m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Y")})) // Y Y: all
+	var left []string
+	for _, it := range m.all {
+		left = append(left, it.Subject)
+	}
+	if strings.Join(left, ",") != "Lease,Trip" || m.all[0].Unread || !strings.Contains(m.flash, "archived 2, 0 todo") {
+		t.Fatalf("after Y: %v %q", left, m.flash)
+	}
+	if m.selected().Subject != "Trip" {
+		t.Fatalf("on %q: the open suggestion is left", m.selected().Subject)
+	}
+	ev, _ := actlog.Load(filepath.Join(root, "actions.jsonl"))
+	if len(ev) != 3 || !ev[0].Accepted || !ev[2].Accepted {
+		t.Fatalf("batch history: %+v", ev)
+	}
+}
+
+func TestMailUISummaryReadMailLine(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": "Action: archive\nSummary: A receipt."}}}})
+	}))
+	defer srv.Close()
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Summary:  config.Summary{Endpoint: srv.URL + "/v1", Model: "m"},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
+	in := filepath.Join(root, "w", "INBOX")
+	writeRaw(t, in, "new", "1,U=1", "Message-ID: <a@x>\nFrom: A <a@x>\nSubject: New\nDate: Fri, 04 Dec 2026 10:00:00 +0900\n\nnew\n")
+	writeRaw(t, in, "cur", "2,U=2:2,S", "Message-ID: <b@x>\nFrom: B <b@x>\nSubject: Receipt\nDate: Thu, 03 Dec 2026 10:00:00 +0900\n\nThanks.\n")
+	m := newMailModel(cfg)
+	m.width, m.height = 140, 30
+	m.sumWant = true
+	m.reload()
+	run := func(_ tea.Model, cmd tea.Cmd) {
+		for cmd != nil {
+			_, cmd = m.Update(cmd())
+		}
+	}
+	run(m, m.sumAuto())
+	if len(m.sum.rows) != 1 || calls != 1 {
+		t.Fatalf("set: %d rows, %d calls", len(m.sum.rows), calls)
+	}
+	run(m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})) // the read mail: outside the set, summed up once selected
+	if calls != 2 {
+		t.Fatalf("%d calls", calls)
+	}
+	run(m.Update(tea.KeyMsg{Type: tea.KeyEnter}))
+	if v := m.View(); !strings.Contains(v, "A receipt.") || !strings.Contains(v, "suggested: ARCHIVE") || strings.Contains(v, "Not in this summary") {
+		t.Fatalf("open read mail:\n%s", v)
+	}
+	if len(m.sum.rows) != 1 {
+		t.Fatal("the set (and its overview) changed")
+	}
+}
+
+func TestMailUITodoist(t *testing.T) {
+	var created []map[string]string
+	closed := ""
+	td := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/tasks":
+			var b map[string]string
+			json.NewDecoder(r.Body).Decode(&b)
+			created = append(created, b)
+			json.NewEncoder(w).Encode(map[string]string{"id": "t9"})
+		case strings.HasSuffix(r.URL.Path, "/close"):
+			closed = r.URL.Path
+			w.WriteHeader(204)
+		}
+	}))
+	defer td.Close()
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": "Action: todo\nSummary: Asks you to sign the lease by Friday."}}}})
+	}))
+	defer llm.Close()
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Summary: config.Summary{Endpoint: llm.URL + "/v1", Model: "m"},
+		Todoist: config.Todoist{Enabled: true, TokenCmd: "echo tok", API: td.URL},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: ".",
+			ArchiveFolder: "Archive", PushDeletes: true, PushNew: true}}}
+	in := filepath.Join(root, "w", "INBOX")
+	writeRaw(t, in, "new", "1,U=1", "Message-ID: <a@x>\nFrom: Landlord <l@x.example>\nSubject: Lease\nDate: Fri, 04 Dec 2026 10:00:00 +0900\n\nSign by Friday.\n")
+	m := newMailModel(cfg)
+	m.width, m.height = 140, 30
+	var waited []string
+	m.syncWaitFn = func(acct string, folders []string) error {
+		waited = append(waited, strings.Join(folders, ","))
+		return nil
+	}
+	m.sumWant = true
+	m.reload()
+	run := func(_ tea.Model, cmd tea.Cmd) {
+		for cmd != nil {
+			msg := cmd()
+			if b, ok := msg.(tea.BatchMsg); ok { // run each, in order
+				for _, c := range b {
+					if c != nil {
+						run2 := c
+						for run2 != nil {
+							_, run2 = m.Update(run2())
+						}
+					}
+				}
+				return
+			}
+			_, cmd = m.Update(msg)
+		}
+	}
+	run(m, m.sumAuto())
+	run(m.key("tab"))
+	run(m.key("y")) // accept: todo, and a Todoist task
+	if len(created) != 1 || created[0]["content"] != "Asks you to sign the lease by Friday." || created[0]["due_string"] != "friday" ||
+		!strings.Contains(created[0]["description"], "Message-ID: <a@x>") || !strings.Contains(created[0]["description"], "From: Landlord") {
+		t.Fatalf("task: %+v (%q)", created, m.flash)
+	}
+	if _, ok := m.todoLinks().Get("w", "a@x"); !ok || !strings.Contains(m.flash, "in Todoist") {
+		t.Fatalf("not linked: %q", m.flash)
+	}
+	// t again: done: the task closed, unstarred then archived.
+	run(m.key("tab"))
+	run(m.key("t"))
+	if closed != "/tasks/t9/close" || len(m.all) != 0 || len(waited) < 1 || waited[0] != "INBOX" {
+		t.Fatalf("done: closed %q, %d in Inbox, waits %v, %q", closed, len(m.all), waited, m.flash)
+	}
+	if _, ok := m.todoLinks().Get("w", "a@x"); ok {
+		t.Fatal("link kept")
+	}
+}
+
+// Summaries are for the Inbox only: another folder or a search shows no
+// pane, sums nothing up, and S/tab say so; back in the Inbox the pane is
+// there again.
+func TestMailUISummaryInboxOnly(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": "Action: archive\nSummary: A note."}}}})
+	}))
+	defer srv.Close()
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Summary:  config.Summary{Endpoint: srv.URL + "/v1", Model: "m"},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
+	in := filepath.Join(root, "w", "INBOX")
+	writeRaw(t, in, "new", "1,U=1", "Message-ID: <a@x>\nFrom: A <a@x>\nSubject: One\nDate: Wed, 02 Dec 2026 10:00:00 +0900\n\none\n")
+	m := newMailModel(cfg)
+	m.width, m.height = 120, 30
+	m.sumWant = true
+	m.reload()
+	run := func(_ tea.Model, cmd tea.Cmd) {
+		for cmd != nil {
+			_, cmd = m.Update(cmd())
+		}
+	}
+	run(m, m.sumAuto())
+	if !m.sumOn() {
+		t.Fatal("inbox: pane shown")
+	}
+	before := calls
+
+	m.query, m.queryTitle = `account:w folder:"Sent Mail"`, "Sent Mail"
+	if m.sumOn() || m.sumPaneHeight() != 0 {
+		t.Fatal("another folder shows the pane")
+	}
+	if m.sumAuto() != nil {
+		t.Fatal("another folder sums up")
+	}
+	m.reading = true
+	if m.sumSide() || m.sumAuto() != nil {
+		t.Fatal("a mail opened from another folder is summed up")
+	}
+	m.reading = false
+	for _, k := range []string{"S", "tab"} {
+		run(m.key(k))
+		if m.sumOn() || !strings.Contains(m.flash, "Inbox only") {
+			t.Fatalf("%s outside the Inbox: %q", k, m.flash)
+		}
+	}
+	if calls != before {
+		t.Fatal("the model was asked outside the Inbox")
+	}
+
+	m.query = "account:w folder:INBOX" // one account's INBOX counts
+	if !m.inInbox() || !m.sumOn() {
+		t.Fatal("an account's INBOX shows the pane")
+	}
+	m.query, m.queryTitle = "", ""
+	if !m.sumOn() {
+		t.Fatal("back in the Inbox the pane is there")
+	}
+}
+
+// F stars and unstars, nothing else: read state kept, no archive, the
+// flag pushed; it works with a mail open too.
+func TestMailUIStar(t *testing.T) {
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
+	in := filepath.Join(root, "w", "INBOX")
+	writeRaw(t, in, "new", "1,U=1", "Message-ID: <a@x>\nFrom: A <a@x>\nSubject: One\nDate: Wed, 02 Dec 2026 10:00:00 +0900\n\none\n")
+	m := newMailModel(cfg)
+	m.width, m.height = 120, 30
+	m.reload()
+	var pushed []string
+	m.syncFn = func(a, f string) { pushed = append(pushed, a+"/"+f) }
+	run := func(_ tea.Model, cmd tea.Cmd) {
+		for cmd != nil {
+			_, cmd = m.Update(cmd())
+		}
+	}
+	run(m.key("F"))
+	it := m.selected()
+	if !flagged(it) || !it.Unread {
+		t.Fatalf("F stars and keeps it unread: %s unread=%v", it.Path, it.Unread)
+	}
+	if _, err := os.Stat(it.Path); err != nil {
+		t.Fatal("the starred file is not where the list says:", err)
+	}
+	if len(pushed) != 1 || pushed[0] != "w/INBOX" {
+		t.Fatalf("pushed: %v", pushed)
+	}
+	if !strings.Contains(m.flash, "starred") {
+		t.Fatal(m.flash)
+	}
+	m.reading = true
+	run(m.key("F"))
+	if it := m.selected(); flagged(it) || len(m.items) != 1 {
+		t.Fatalf("F with the mail open unstars it, nothing archived: %s, %d items", it.Path, len(m.items))
+	}
+	ev, _ := actlog.Load(filepath.Join(root, "actions.jsonl"))
+	if len(ev) != 2 || ev[0].Action != actlog.Star || ev[1].Action != actlog.Unstar {
+		t.Fatalf("logged: %+v", ev)
+	}
+}
+
+// e is for Inbox mail: in a folder like Sent it archives nothing, says
+// why, and the footer does not offer it; a search hit in the INBOX can.
+func TestMailUIArchiveInboxOnly(t *testing.T) {
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: ".",
+			ArchiveFolder: "Archive", PushDeletes: true, PushNew: true}}}
+	sent := filepath.Join(root, "w", "Sent")
+	writeRaw(t, sent, "cur", "1,U=1:2,S", "Message-ID: <s@x>\nFrom: Me <me@x>\nSubject: Sent one\nDate: Wed, 02 Dec 2026 10:00:00 +0900\n\nhi\n")
+	m := newMailModel(cfg)
+	m.width, m.height = 140, 30
+	m.reload()
+	if !strings.Contains(ansi.Strip(m.View()), " e  Archive") {
+		t.Fatal("the Inbox footer offers e")
+	}
+	path := filepath.Join(sent, "cur", "1,U=1:2,S")
+	m.query, m.queryTitle = `account:w folder:Sent`, "Sent"
+	m.results = []mailItem{{Message: inbox.Message{ID: "s@x", Subject: "Sent one", Account: "w", Path: path}, folder: "Sent"}}
+	m.filter()
+	m.key("e")
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("e moved a sent mail:", err)
+	}
+	if !strings.Contains(m.flash, "not in the Inbox") {
+		t.Fatalf("flash: %q", m.flash)
+	}
+	if strings.Contains(ansi.Strip(m.View()), " e  Archive") {
+		t.Fatal("a folder's footer offers e")
+	}
+	if !m.canArchive(&mailItem{folder: "inbox"}) {
+		t.Fatal("a search hit in the INBOX can be archived")
+	}
+}
+
+// Among many suggestions: space unchecks one (Y leaves it), ←/→ changes
+// one's step (Y takes it as changed, logged as a change), a checks all.
+func TestMailUISummaryCheckChange(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		reply := "Action: archive\nSummary: A newsletter."
+		if strings.Contains(string(b), "Sign by Friday.") {
+			reply = "Action: todo\nSummary: Asks you to sign by Friday."
+		}
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": reply}}}})
+	}))
+	defer srv.Close()
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Summary: config.Summary{Endpoint: srv.URL + "/v1", Model: "m"},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: ".",
+			ArchiveFolder: "Archive", PushDeletes: true, PushNew: true}}}
+	in := filepath.Join(root, "w", "INBOX")
+	writeRaw(t, in, "new", "1,U=1", "Message-ID: <a@x>\nFrom: A <a@x>\nSubject: Lease\nDate: Fri, 04 Dec 2026 10:00:00 +0900\n\nSign by Friday.\n")
+	writeRaw(t, in, "new", "2,U=2", "Message-ID: <b@x>\nFrom: B <b@x>\nSubject: News 1\nDate: Thu, 03 Dec 2026 10:00:00 +0900\n\nNews.\n")
+	writeRaw(t, in, "new", "3,U=3", "Message-ID: <c@x>\nFrom: C <c@x>\nSubject: News 2\nDate: Wed, 02 Dec 2026 10:00:00 +0900\n\nMore news.\n")
+	m := newMailModel(cfg)
+	m.width, m.height = 140, 44
+	m.sumWant = true
+	m.reload()
+	m.syncFn = func(string, string) {}
+	run := func(_ tea.Model, cmd tea.Cmd) {
+		for cmd != nil {
+			_, cmd = m.Update(cmd())
+		}
+	}
+	key := func(k string) {
+		if k == "space" {
+			run(m.Update(tea.KeyMsg{Type: tea.KeySpace, Runes: []rune(" ")}))
+			return
+		}
+		run(m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}))
+	}
+	run(m, m.sumAuto())
+	run(m.key("tab"))
+	// listed TODO first, then ARCHIVE; j/k go in that order
+	if m.selected().Subject != "Lease" {
+		t.Fatalf("starts on %q", m.selected().Subject)
+	}
+	key("j")
+	if m.selected().Subject != "News 1" {
+		t.Fatalf("j: on %q", m.selected().Subject)
+	}
+	key("space") // News 1 unchecked, on to News 2
+	if m.selected().Subject != "News 2" {
+		t.Fatalf("space moves on: %q", m.selected().Subject)
+	}
+	key("l") // News 2: archive → todo
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "TODO ✎ was ARCHIVE") || !strings.Contains(v, "[ ]  B") || !strings.Contains(v, "2 of 3 checked") {
+		t.Fatalf("view:\n%s", v)
+	}
+	key("Y")
+	b := m.confirmBatch
+	if b == nil || len(b.todo) != 2 || len(b.archive) != 0 {
+		t.Fatalf("Y takes the checked as changed: %+v", b)
+	}
+	key("y")
+	if len(m.all) != 3 {
+		t.Fatalf("todo keeps mail in the Inbox: %d", len(m.all))
+	}
+	starred := 0
+	for _, it := range m.all {
+		if flagged(&it) {
+			starred++
+		}
+		if it.Subject == "News 1" && flagged(&it) {
+			t.Fatal("the unchecked one was taken")
+		}
+	}
+	if starred != 2 {
+		t.Fatalf("starred %d", starred)
+	}
+	ev, _ := actlog.Load(filepath.Join(root, "actions.jsonl"))
+	var changed *actlog.Event
+	for i := range ev {
+		if ev[i].Subject == "News 2" {
+			changed = &ev[i]
+		}
+	}
+	if changed == nil || !changed.Changed || changed.Accepted || changed.Suggested != "archive" || changed.Action != "todo" {
+		t.Fatalf("change logged: %+v", changed)
+	}
+	// h back to the suggestion: no longer a change; a: all checked again
+	m.sum.rows[1].acted = ""
+	key("a")
+	for _, r := range m.sum.rows {
+		if r.skip {
+			t.Fatal("a checks all")
+		}
+	}
+}
+
+// With the summary focused only its keys act: the list's mail keys do
+// nothing (the footer says tab first); q and ctrl+c still quit.
+func TestMailUISummaryKeysOnly(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": "Action: archive\nSummary: A note."}}}})
+	}))
+	defer srv.Close()
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Summary:  config.Summary{Endpoint: srv.URL + "/v1", Model: "m"},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
+	in := filepath.Join(root, "w", "INBOX")
+	writeRaw(t, in, "new", "1,U=1", "Message-ID: <a@x>\nFrom: A <a@x>\nSubject: One\nDate: Wed, 02 Dec 2026 10:00:00 +0900\n\none\n")
+	m := newMailModel(cfg)
+	m.width, m.height = 140, 30
+	m.sumWant = true
+	m.reload()
+	m.syncFn = func(string, string) {}
+	run := func(_ tea.Model, cmd tea.Cmd) {
+		for cmd != nil {
+			_, cmd = m.Update(cmd())
+		}
+	}
+	run(m, m.sumAuto())
+	run(m.key("tab"))
+	if !m.sumFocus {
+		t.Fatal("tab focuses the summary")
+	}
+	path := m.selected().Path
+	for _, k := range []string{"r", "R", "f", "n", "m", "F", "/", "c", "B", "v", "M", "i", "b", "A", "u", "g", "G"} {
+		_, cmd := m.key(k)
+		if m.comp != nil || m.pick || m.typing || m.sideOn || m.attMode || m.selected().Path != path || !m.sumFocus {
+			t.Fatalf("%s acted with the summary focused", k)
+		}
+		if cmd != nil {
+			if _, ok := cmd().(tea.QuitMsg); ok {
+				t.Fatalf("%s quit", k)
+			}
+		}
+		if !strings.Contains(m.flash, "tab: back to the list") {
+			t.Fatalf("%s: flash %q", k, m.flash)
+		}
+	}
+	for _, k := range []string{"q", "ctrl+c"} {
+		if _, cmd := m.key(k); cmd == nil {
+			t.Fatalf("%s does not quit", k)
+		} else if _, ok := cmd().(tea.QuitMsg); !ok {
+			t.Fatalf("%s does not quit", k)
+		}
+	}
+	m.key("?")
+	if h := ansi.Strip(m.View()); !strings.Contains(h, "Summary (it has the keys)") || !strings.Contains(h, "tab first") {
+		t.Fatalf("help in the summary:\n%s", h)
+	}
+	m.helpOn = false
+	run(m.key("tab")) // back to the list: its keys act again
+	run(m.key("F"))
+	if !flagged(m.selected()) {
+		t.Fatal("F in the list stars")
 	}
 }

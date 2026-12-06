@@ -2,10 +2,14 @@ package summary
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -125,4 +129,70 @@ func IsDown(err error) bool {
 // CachePath is where the summaries are kept, next to the search index.
 func CachePath(cfg *config.Config) string {
 	return filepath.Join(filepath.Dir(cfg.Index.Path), "summaries.json")
+}
+
+// OvItem is one mail summed up, as the overview is given it.
+type OvItem struct {
+	ID        string
+	From      string // display name
+	Important bool
+	Line      Line
+}
+
+// overviewInput is the lines the overview is made from, and a key for
+// the set (the order the list shows them in does not change it).
+func overviewInput(items []OvItem) ([]string, string) {
+	items = append([]OvItem(nil), items...)
+	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+	var lines []string
+	h := sha256.New()
+	for _, it := range items {
+		if it.Line.Text == "" {
+			continue
+		}
+		cat := "[bulk] "
+		if it.Important {
+			cat = "[important] "
+		}
+		lines = append(lines, cat+it.From+" — "+it.Line.Text)
+		fmt.Fprintf(h, "%s\x00%v\x00%s\n", it.ID, it.Important, it.Line.Text)
+	}
+	return lines, "overview:" + hex.EncodeToString(h.Sum(nil))[:24]
+}
+
+// CachedOverview is the overview of items, if it was made already (by the
+// daemon, as new mail came).
+func (s *Summer) CachedOverview(items []OvItem) (string, bool) {
+	m := s.Model()
+	if m == "" {
+		return "", false
+	}
+	_, key := overviewInput(items)
+	l, ok := s.Cache.Get(m, key)
+	return l.Text, ok
+}
+
+// Overview sums up items together (cached by the set).
+func (s *Summer) Overview(ctx context.Context, items []OvItem) (string, error) {
+	c, model, err := s.LLM(ctx)
+	if err != nil {
+		return "", err
+	}
+	lines, key := overviewInput(items)
+	if l, ok := s.Cache.Get(model, key); ok {
+		return l.Text, nil
+	}
+	t, err := Overview(ctx, c, s.Lang(), lines)
+	if err == nil {
+		s.Cache.Put(model, key, Line{Text: t})
+	}
+	return t, err
+}
+
+// Name is the display name of a From header ("Name <addr>": Name).
+func Name(from string) string {
+	if i := strings.Index(from, " <"); i > 0 {
+		return strings.Trim(from[:i], `"`)
+	}
+	return strings.Trim(from, "<>")
 }

@@ -55,6 +55,7 @@ type Config struct {
 	API       API     `toml:"api" yaml:"api"`
 	Ask       Ask     `toml:"ask" yaml:"ask"`
 	Summary   Summary `toml:"summary" yaml:"summary"`
+	Todoist   Todoist `toml:"todoist" yaml:"todoist"`
 	Mail      Mail    `toml:"mail" yaml:"mail"`
 	// OAuth: oama-style settings (encryption + services) inline, instead of
 	// a separate ~/.config/oama/config.yaml. Token storage stays oama's.
@@ -637,4 +638,19 @@ type Mail struct {
 	Name string `toml:"name" yaml:"name"`
 	// Editor for writing mail (default: $VISUAL, $EDITOR, nvim, vi).
 	Editor string `toml:"editor" yaml:"editor"`
+}
+
+// Todoist: mail made a todo in mailsync tui becomes a Todoist task (the
+// model's line, sender, subject, date; a due date when the line names
+// one), and a task completed in Todoist completes the mail (unstarred,
+// archived). The task text goes to Todoist.
+type Todoist struct {
+	Enabled bool `toml:"enabled" yaml:"enabled"`
+	// TokenCmd prints the API token; default: the keychain item
+	// todoist:token, else the todoist CLI's ~/.config/todoist/config.json.
+	TokenCmd string `toml:"token_cmd" yaml:"token_cmd"`
+	// Poll: how often the daemon looks for tasks completed in Todoist;
+	// default 5m.
+	Poll Duration `toml:"poll" yaml:"poll"`
+	API  string   `toml:"api" yaml:"api"` // tests
 }

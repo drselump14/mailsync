@@ -19,6 +19,7 @@ import (
 const (
 	Archive     = "archive"
 	Todo        = "todo"
+	Done        = "done" // a todo completed
 	Open        = "open"
 	Unsubscribe = "unsubscribe"
 	Spam        = "spam"
@@ -27,6 +28,8 @@ const (
 	Reply       = "reply"
 	ReplyAll    = "reply_all"
 	Forward     = "forward"
+	Star        = "star"
+	Unstar      = "unstar"
 )
 
 // Event is one action on one mail.
@@ -37,6 +40,7 @@ type Event struct {
 	Suggested string    `json:"suggested,omitempty"` // the model's suggestion, when there was one
 	ByModel   bool      `json:"by_model,omitempty"`  // Suggested is the model's (not the category's fallback)
 	Accepted  bool      `json:"accepted,omitempty"`  // taken with y: the suggestion as is
+	Changed   bool      `json:"changed,omitempty"`   // the reader changed the suggestion (←/→) before taking it
 
 	Account   string  `json:"account"`
 	Folder    string  `json:"folder,omitempty"` // "" = INBOX

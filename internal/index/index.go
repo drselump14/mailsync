@@ -586,3 +586,27 @@ func (x *Index) Optimize() error {
 	_, err := x.db.Exec(`INSERT INTO fts(fts) VALUES('optimize')`)
 	return err
 }
+
+// Copies lists every indexed copy of a message (all accounts and folders)
+// by Message-ID, with or without its angle brackets.
+func (x *Index) Copies(ctx context.Context, msgid string) ([]Result, error) {
+	id := strings.Trim(strings.TrimSpace(msgid), "<>")
+	if id == "" {
+		return nil, nil
+	}
+	rows, err := x.db.QueryContext(ctx, `SELECT id, path, account, folder, coalesce(msgid,''), coalesce(flags,'')
+		FROM docs WHERE msgid = ? OR msgid = ?`, id, "<"+id+">")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Result
+	for rows.Next() {
+		var r Result
+		if err := rows.Scan(&r.ID, &r.Path, &r.Account, &r.Folder, &r.MessageID, &r.Flags); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}

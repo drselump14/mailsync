@@ -168,6 +168,10 @@ func (d *Daemon) start(parent context.Context, cfg *config.Config) {
 		d.wg.Add(1)
 		go func() { defer d.wg.Done(); d.watchViews(ctx, cfg, snapshot) }()
 	}
+	if cfg.Todoist.Enabled {
+		d.wg.Add(1)
+		go func() { defer d.wg.Done(); d.watchTodoist(ctx, cfg, snapshot) }()
+	}
 }
 
 // stop cancels workers and waits; caller holds d.mu.

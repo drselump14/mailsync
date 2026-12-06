@@ -3,11 +3,14 @@ package daemon
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"sort"
 	"time"
 
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/inbox"
+	"github.com/drselump14/mailsync/internal/newsletter"
 	"github.com/drselump14/mailsync/internal/summary"
 )
 
@@ -56,20 +59,28 @@ func (z *summarizer) run(ctx context.Context) {
 	}
 }
 
-// pass sums up the newest unread mail that has no summary yet.
+// pass sums up the Inbox mail that has no summary yet (unread first, read
+// too: the reader sums those up when nothing is unread), then makes the
+// overview the reader will show, so it opens without waiting on the model
+// (which a local server unloads when idle: a cold start takes long).
 func (z *summarizer) pass(ctx context.Context) {
-	var unread []inbox.Message
+	var msgs []inbox.Message
 	for _, m := range inbox.Messages(z.cfg) {
-		if m.Unread && m.ID != "" {
-			unread = append(unread, m)
+		if m.ID != "" {
+			msgs = append(msgs, m)
 		}
 	}
-	sort.SliceStable(unread, func(i, j int) bool { return unread[i].Date.After(unread[j].Date) })
-	if len(unread) > z.s.Max() {
-		unread = unread[:z.s.Max()]
+	sort.SliceStable(msgs, func(i, j int) bool {
+		if msgs[i].Unread != msgs[j].Unread {
+			return msgs[i].Unread
+		}
+		return msgs[i].Date.After(msgs[j].Date)
+	})
+	if len(msgs) > z.s.Max() {
+		msgs = msgs[:z.s.Max()]
 	}
 	n, t0 := 0, time.Now()
-	for _, m := range unread {
+	for _, m := range msgs {
 		if ctx.Err() != nil {
 			return
 		}
@@ -94,5 +105,43 @@ func (z *summarizer) pass(ctx context.Context) {
 	z.down = false
 	if n > 0 {
 		z.d.log.Info("summary: summed up new mail", "messages", n, "took", time.Since(t0).Round(time.Millisecond))
+	}
+	z.overview(ctx, msgs)
+}
+
+// overview makes the overview of the mail the reader sums up: the unread,
+// or all of it when nothing is unread.
+func (z *summarizer) overview(ctx context.Context, msgs []inbox.Message) {
+	set := msgs[:0:0]
+	for _, m := range msgs {
+		if m.Unread {
+			set = append(set, m)
+		}
+	}
+	if len(set) == 0 {
+		set = msgs
+	}
+	senders, _ := newsletter.LoadSenders(filepath.Join(filepath.Dir(z.cfg.Index.Path), "senders.json"))
+	var items []summary.OvItem
+	for _, m := range set {
+		l, ok := z.s.Cached(m.ID)
+		if !ok {
+			return // not all summed up (the model went away): next pass
+		}
+		data, err := os.ReadFile(m.Path)
+		if err != nil {
+			return
+		}
+		cat, _ := newsletter.Classify(data, senders)
+		items = append(items, summary.OvItem{ID: m.ID, From: summary.Name(m.From), Important: cat == newsletter.Important, Line: l})
+	}
+	if len(items) < 2 {
+		return
+	}
+	if _, ok := z.s.CachedOverview(items); ok {
+		return
+	}
+	if _, err := z.s.Overview(ctx, items); err != nil && ctx.Err() == nil {
+		z.d.log.Warn("summary: overview failed", "err", err)
 	}
 }

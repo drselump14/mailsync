@@ -33,7 +33,10 @@ func (m *mailModel) event(it *mailItem, action string) actlog.Event {
 		e.AgeHours = float64(time.Since(it.Date).Round(time.Minute)) / float64(time.Hour)
 	}
 	if _, r := m.sumRowOf(it); r != nil && r.line.Text != "" && !r.failed {
-		e.Suggested, e.ByModel, e.Summary = r.action(), r.line.Action != "", r.line.Text
+		e.Suggested, e.ByModel, e.Summary = r.suggested(), r.line.Action != "", r.line.Text
+		if r.changed() {
+			e.Changed, e.Accepted = true, false
+		}
 	}
 	if data, err := os.ReadFile(it.Path); err == nil {
 		if msg, err := mail.ReadMessage(bytes.NewReader(data)); err == nil {

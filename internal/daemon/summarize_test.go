@@ -24,6 +24,7 @@ func TestSummarizerPass(t *testing.T) {
 		}
 		calls++
 		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": "Action: todo\nSummary: Asks for the invoice."}}}})
+		_ = r
 	}))
 	defer srv.Close()
 	root := t.TempDir()
@@ -41,8 +42,22 @@ func TestSummarizerPass(t *testing.T) {
 	z := newSummarizer(cfg, d)
 	z.pass(context.Background())
 	z.pass(context.Background()) // nothing new: no call
-	if calls != 1 {
-		t.Fatalf("%d calls, want 1 (unread mail only, once)", calls)
+	if calls != 2 {
+		t.Fatalf("%d calls, want 2 (each mail once; one unread: no overview)", calls)
+	}
+	if _, ok := z.s.Cached("b@x"); !ok {
+		t.Fatal("read mail not summed up (the reader shows it when nothing is unread)")
+	}
+	// A second unread mail: summed up, then the overview of both, ready.
+	p := filepath.Join(root, "w", "INBOX", "new/3,U=3")
+	os.WriteFile(p, []byte("Message-ID: <c@x>\nFrom: C <c@x>\nSubject: Meet\n\nMeet Monday?\n"), 0o644)
+	z.pass(context.Background())
+	if calls != 4 {
+		t.Fatalf("%d calls, want 4 (the new mail, the overview)", calls)
+	}
+	z.pass(context.Background())
+	if calls != 4 {
+		t.Fatal("overview made again")
 	}
 	l, ok := summary.OpenCache(summary.CachePath(cfg)).Get("m", "a@x")
 	if !ok || l.Action != summary.Todo || l.Text != "Asks for the invoice." {

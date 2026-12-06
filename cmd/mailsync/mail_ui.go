@@ -32,6 +32,7 @@ import (
 	"github.com/drselump14/mailsync/internal/msginfo"
 	"github.com/drselump14/mailsync/internal/newsletter"
 	"github.com/drselump14/mailsync/internal/summary"
+	"github.com/drselump14/mailsync/internal/todoist"
 	"github.com/drselump14/mailsync/internal/views"
 )
 
@@ -43,24 +44,37 @@ Inbox reader: every account's INBOX in one list, important mail on top
   j/k ↓/↑     move             enter open the mail on the right (q closes)
   g/G         first/last       N/P  page the open mail; J/K a line
   M           open in neomutt
-  e           archive
+  e           archive (Inbox mail only: not in Sent, All Mail, Starred, ...)
   m           read/unread      A    Inbox: mark all unread bulk mail read;
                                     a folder/search: mark all its unread mail read (asks)
   i / b       sender always important / always bulk (again: automatic)
   v           attachments      o    open the HTML version in the browser
   U           unsubscribe from the sender (asks first)
-  S           show/hide the summary on the right (shown from the start,
-              summary.pane): a local model (Osaurus) sums up the unread mail,
-              the preview under it; y accepts the step suggested
-              (arch/open/todo/unsb/spam), e archive, t todo (flag + read),
-              enter open, U unsubscribe, X spam, O overview; S/q hides it
+  S           show/hide the inbox summary under the list (shown and focused
+              at launch, summary.pane; tab/esc: back to the list):
+              a local model (Osaurus) sums up the unread mail: an overview
+              and the next steps; focused, j/k move, y takes the selected
+              mail's step (arch/open/todo/unsb/spam), space checks/unchecks it,
+              ←/→ (h/l) changes its step, a checks/unchecks all, Y takes the
+              checked steps at once (asks; Y again: yes); while focused the
+              list's mail keys do nothing (q quits), e archive, t todo (flag + read), enter open (its summary
+              under the preview), U unsubscribe, X spam; S hides it;
+              Inbox only: other folders and searches have no summary
   X           mark as spam: moved to the spam folder on the server (asks)
+Keys that make no sense where the mail is do nothing and are not offered:
+archive outside the Inbox, unsubscribe/spam/sender (i, b) on your own mail
+(Sent, Drafts), spam in Spam, todo in Drafts, Trash and Spam.
+  F           star / unstar (only that: no Todoist, no archive)
+  t           todo: starred and read (a Todoist task with todoist.enabled);
+              on a todo: done (task closed, unstarred, archived)
   h           HTML mail rendered (kitty) or as text
 A mail is marked read when it is opened (or moved to while one is open).
   I           remote images on/off for this mail (default: mail.remote_images)
   /           search all mail (from: subject: is:unread after:...); esc: back
-  C           change folder: a picker (j/k, enter; i or / filters), unread first
-  tab         folders (sidebar): j/k, enter opens; B shows/hides the sidebar
+  c / C       change folder: a picker (j/k, enter; i or / filters), unread first;
+              B shows/hides the folder sidebar
+  tab         switch the keys between the list and the summary pane
+  ?           every key, grouped; the footer shows the ones that fit
   n           new mail         r/R  reply / reply to all
   f           forward          ctrl+r reload
   u           unread only      q    quit
@@ -134,6 +148,7 @@ func mailCmd(cfgPath string, args []string) error {
 	m := newMailModel(cfg)
 	m.unreadOnly = *unread
 	m.sumWant = cfg.Summary.PaneOn()
+	m.sumFocusFirst = m.sumWant // the suggestions have the keys at launch
 	m.reload()
 	_, err = tea.NewProgram(m, tea.WithAltScreen()).Run()
 	if m.idx != nil {
@@ -214,26 +229,34 @@ type mailModel struct {
 	loading    bool // a further page is on its way
 	// Folder picker (C), like wtui's chat search: a centred list, unread
 	// first, that opens in normal mode (j/k) and filters after i, a or /.
-	pick         bool
-	pickTyping   bool
-	pickInput    []rune
-	pickSel      int
-	attMode      bool
-	atts         []msginfo.Attachment
-	attCur       int
-	comp         *composeState // a mail being written (c, r, R, f)
-	sum          *sumState     // S: unread mail summed up by a local model, under the list
-	sumGen       int
-	summer       *summary.Summer
-	sumWant      bool      // the pane is wanted: shown on its own, kept up with the list (S toggles)
-	sumTried     string    // the list a summary was last tried for (nothing to sum up: not again)
-	sumOverview  bool      // O: the overview in place of the preview
-	unsubArchive string    // archive this file once its sender is unsubscribed from
-	confirmSpam  *mailItem // waiting for y/n to move a mail to spam
-	spamEv       actlog.Event
-	unsubEv      *actlog.Event // the unsubscribe asked for, logged once done
-	actLog       *actlog.Log
-	accepting    bool // the action under way is a suggestion taken with y
+	pick          bool
+	pickTyping    bool
+	pickInput     []rune
+	pickSel       int
+	attMode       bool
+	atts          []msginfo.Attachment
+	attCur        int
+	comp          *composeState // a mail being written (c, r, R, f)
+	sum           *sumState     // S: unread mail summed up by a local model, under the list
+	sumGen        int
+	summer        *summary.Summer
+	sumWant       bool               // the pane is wanted: shown on its own, kept up with the list (S toggles)
+	sumTried      string             // the list a summary was last tried for (nothing to sum up: not again)
+	sumScroll     int                // the inbox summary pane, scrolled (N/P)
+	sumCurLine    int                // the steps line of the selected mail (-1: none), to keep it in sight
+	helpOn        bool               // ? : the keys, full screen (any key closes)
+	sumFocus      bool               // the pane has the keys (S), as the sidebar with tab
+	sumFocusFirst bool               // focus the pane when it first shows (at launch)
+	confirmBatch  *sumBatch          // Y: waiting for which suggestions to take at once
+	sumExtra      map[string]*sumRow // lines of mail outside the summary's set, by account+ID
+	tdLinks       *todoist.Links
+	syncWaitFn    todoist.SyncWait // sync and wait (completing a todo: unstar before archiving)
+	unsubArchive  string           // archive this file once its sender is unsubscribed from
+	confirmSpam   *mailItem        // waiting for y/n to move a mail to spam
+	spamEv        actlog.Event
+	unsubEv       *actlog.Event // the unsubscribe asked for, logged once done
+	actLog        *actlog.Log
+	accepting     bool // the action under way is a suggestion taken with y
 	// tests: no daemon, no browser, no editor, no sending
 	editFn  func(path string, line int) tea.Cmd
 	sendFn  func(cmd string, rcpt []string, msg []byte) error
@@ -265,6 +288,7 @@ func newMailModel(cfg *config.Config) *mailModel {
 		}
 		ctl.Call(cfg.General.Socket, ctl.Request{Cmd: "sync", Target: target}, 3*time.Second)
 	}
+	m.syncWaitFn = syncWait(cfg.General.Socket)
 	return m
 }
 
@@ -404,7 +428,12 @@ func (m *mailModel) filter() {
 	m.move(0)
 }
 
-func (m *mailModel) listHeight() int { return max(3, m.height-2) }
+func (m *mailModel) listHeight() int {
+	if m.sumOn() { // the summary pane, and the list's bottom border
+		return max(3, m.height-3-m.sumPaneHeight())
+	}
+	return max(3, m.height-2)
+}
 func (m *mailModel) sideWidth() int {
 	if !m.sideOn || m.width < 80 || m.comp != nil {
 		return 0
@@ -424,7 +453,7 @@ func (m *mailModel) mainWidth() int {
 // mail is shown on the right. A mail being written takes the whole width.
 func (m *mailModel) listWidth() int {
 	w := m.mainWidth()
-	if !m.reading && !m.attMode && !m.sumOn() {
+	if !m.reading && !m.attMode {
 		return max(10, w)
 	}
 	return max(10, min(max(40, w*2/5), w-20))
@@ -670,6 +699,26 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case mailSumLine:
 		return m, m.gotSumLine(msg)
+	case mailTodoist:
+		if msg.err != nil {
+			m.setFlash("todo starred, but Todoist: "+msg.err.Error(), true)
+		} else {
+			m.setFlash("todo, in Todoist: "+msg.subject, false)
+		}
+		return m, nil
+	case mailTodoDone:
+		if msg.err != nil {
+			m.setFlash("complete: "+msg.err.Error(), true)
+		} else {
+			m.setFlash("done: "+msg.subject, false)
+		}
+		m.reload()
+		return m, nil
+	case mailBatchDone:
+		return m, m.gotBatch(msg)
+	case mailSumExtra:
+		m.gotSumExtra(msg)
+		return m, nil
 	case mailSumOverview:
 		m.gotSumOverview(msg)
 		return m, nil
@@ -716,6 +765,10 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setFlash(fmt.Sprintf("marking %d mails read…", len(b.paths)), false)
 			return m, markAllRead(b)
 		}
+		if b := m.confirmBatch; b != nil {
+			m.confirmBatch = nil
+			return m, m.batchKey(b, msg.String())
+		}
 		if c := m.confirmSpam; c != nil {
 			m.confirmSpam = nil
 			if msg.String() != "y" && msg.String() != "Y" {
@@ -739,6 +792,10 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				how, err := unsubscribe(context.Background(), cfg, s)
 				return mailUnsub{who: s.Addr, how: how, err: err}
 			}
+		}
+		if m.helpOn {
+			m.helpOn = false
+			return m, nil
 		}
 		if m.typing {
 			return m.typeKey(msg)
@@ -766,9 +823,27 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		m.scroll = 0
 		return m, nil
 	}
-	if m.sumOn() { // the summary pane: y accepts its suggestion, e/t/enter, S/q close
+	if k == "?" {
+		m.helpOn = true
+		return m, nil
+	}
+	switch k { // keys that make no sense for the selected mail's folder
+	case "U", "X", "i", "b", "t", "e":
+		if why := m.keyOff(k, m.selected()); why != "" {
+			m.setFlash(why, false)
+			return m, nil
+		}
+	}
+	if (m.sumOn() && m.sumFocus) || m.sumSide() { // the focused pane (S) or an open mail: y, Y, e, t, U, X
 		if cmd, ok := m.sumKey(k); ok {
 			return m, cmd
+		}
+		if !m.reading { // the pane has the keys: the list's do nothing
+			if k == "ctrl+c" {
+				return m, tea.Quit
+			}
+			m.setFlash(k+" is a list key · tab: back to the list (? lists the summary's keys)", false)
+			return m, nil
 		}
 	}
 	switch k {
@@ -788,16 +863,38 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		if m.sideOn {
 			return m, m.loadSide()
 		}
-	case "C":
+	case "c", "C": // folders: the picker
 		m.pick, m.pickTyping, m.pickInput, m.pickSel = true, false, nil, 0
 		if len(m.side) == 0 {
 			return m, m.loadSide()
 		}
 		return m, nil
-	case "tab":
-		m.sideOn, m.sideFocus = true, true
-		m.preview = map[string][]string{}
-		return m, m.loadSide()
+	case "S": // show/hide the summary pane (shown: it gets the keys)
+		if !m.inInbox() {
+			m.setFlash("the summary is for the Inbox only", false)
+			return m, nil
+		}
+		if m.sum != nil {
+			m.sum, m.sumScroll, m.sumWant, m.sumFocus = nil, 0, false, false
+			return m, nil
+		}
+		m.sumWant = true
+		cmd := m.startSummary(false)
+		m.sumFocus = m.sum != nil
+		return m, cmd
+	case "tab": // the summary pane gets the keys (shown first if hidden)
+		if !m.inInbox() {
+			m.setFlash("the summary is for the Inbox only", false)
+			return m, nil
+		}
+		m.sumWant = true
+		if m.sum == nil {
+			cmd := m.startSummary(false)
+			m.sumFocus = m.sum != nil
+			return m, cmd
+		}
+		m.sumFocus = true
+		return m, nil
 	case "j", "down", "ctrl+n":
 		m.move(1)
 	case "k", "up", "ctrl+p":
@@ -847,7 +944,11 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		}
 		m.logAction(ev)
 		m.sig = m.signature()
-		return m, m.push(map[string]bool{s.Account: true}, "INBOX")
+		folder := "INBOX"
+		if s.folder != "" { // a search hit: its account in full
+			folder = ""
+		}
+		return m, m.push(map[string]bool{s.Account: true}, folder)
 	case "A":
 		if m.query != "" { // a folder or a search: all of its unread mail
 			m.setFlash("counting unread mail…", false)
@@ -874,9 +975,14 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		return m, m.push(accts, "INBOX")
 	case "e":
 		return m, m.archive()
-	case "S":
-		m.sumWant = true
-		return m, m.startSummary(false)
+	case "t": // todo (Todoist too), or done when it is one
+		if s := m.selected(); s != nil {
+			return m, m.todoToggle(s)
+		}
+	case "F": // star / unstar only (t is the todo)
+		if s := m.selected(); s != nil {
+			return m, m.toggleStar(s)
+		}
 	case "h":
 		m.preview = map[string][]string{}
 		if m.renderer != "" && m.cellW > 0 {
@@ -983,12 +1089,68 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 }
 
 // archive archives the selected message in every account it is in.
-func (m *mailModel) archive() tea.Cmd { return m.archiveItem(m.selected()) }
+func (m *mailModel) archive() tea.Cmd {
+	s := m.selected()
+	if s != nil && !m.canArchive(s) {
+		where := s.folder
+		if where == "" {
+			where = m.queryTitle
+		}
+		m.setFlash("e archives Inbox mail; this one is in "+where+", not in the Inbox", false)
+		return nil
+	}
+	return m.archiveItem(s)
+}
+
+// canArchive: archiving means taking a mail out of the Inbox, so it is
+// for the Inbox list, and elsewhere (a folder, a search) only for a mail
+// that still has a copy in its account's INBOX. Sent, All Mail, Starred,
+// Trash and the like have nothing to archive.
+func (m *mailModel) canArchive(it *mailItem) bool {
+	if m.inInbox() || it.folder == "inbox" {
+		return true
+	}
+	if it.ID == "" {
+		return false
+	}
+	x, err := m.openIndex()
+	if err != nil {
+		return false
+	}
+	cs, err := x.Copies(context.Background(), it.ID)
+	if err != nil {
+		return false
+	}
+	for _, c := range cs {
+		if c.Account == it.Account && strings.EqualFold(c.Folder, "INBOX") {
+			if _, err := os.Stat(c.Path); err == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func (m *mailModel) archiveItem(s *mailItem) tea.Cmd {
 	if s == nil {
 		return nil
 	}
+	res, err := m.archiveOne(s)
+	switch {
+	case errors.Is(err, archive.ErrNotFound):
+		m.setFlash("not in the Inbox", false)
+		return nil
+	case err != nil:
+		m.setFlash("archive: "+err.Error(), true)
+	default:
+		m.setFlash("archived: "+s.Subject, false)
+	}
+	m.reload()
+	return m.pushArchived(res)
+}
+
+// archiveOne archives a mail (logged), without reloading the list.
+func (m *mailModel) archiveOne(s *mailItem) ([]archive.Result, error) {
 	ev := m.event(s, actlog.Archive)
 	var res []archive.Result
 	var err error
@@ -999,17 +1161,14 @@ func (m *mailModel) archiveItem(s *mailItem) tea.Cmd {
 		r, err = archive.ArchiveFile(m.cfg, s.acct, s.Path)
 		res = append(res, r)
 	}
-	switch {
-	case errors.Is(err, archive.ErrNotFound):
-		m.setFlash("not in the Inbox", false)
-		return nil
-	case err != nil:
-		m.setFlash("archive: "+err.Error(), true)
-	default:
-		m.setFlash("archived: "+s.Subject, false)
+	if err == nil {
 		m.logAction(ev)
 	}
-	m.reload()
+	return res, err
+}
+
+// pushArchived syncs the folders archiving changed.
+func (m *mailModel) pushArchived(res []archive.Result) tea.Cmd {
 	sync := m.syncFn
 	return func() tea.Msg {
 		for _, r := range res {
@@ -1060,6 +1219,9 @@ func (m *mailModel) override(cat newsletter.Category) tea.Cmd {
 // --- view ---
 
 func (m *mailModel) View() string {
+	if m.helpOn {
+		return m.helpView()
+	}
 	if m.pick {
 		return m.pickTx() + m.pickView()
 	}
@@ -1093,21 +1255,37 @@ func (m *mailModel) View() string {
 	title := ansi.Truncate(muBar.Render("───[")+muBarHi.Render(info+" ")+muBar.Render("]"), m.width, "")
 	var b strings.Builder
 	b.WriteString(m.pendingTx)
-	b.WriteString(title + muBar.Render(strings.Repeat("─", max(0, m.width-ansi.StringWidth(title)))) + "\n")
+	listBox := m.sumOn() // the list boxed too, beside the summary's box
+	lb := boxOf(!m.sumFocus)
+	if listBox {
+		top := lb.top(info, m.mainWidth())
+		if !m.sumFocus {
+			top = focusBg(top)
+		}
+		if sw := m.sideWidth(); sw > 0 {
+			top = muBar.Render(strings.Repeat(" ", sw+1)) + top
+		}
+		b.WriteString(top + "\n")
+	} else {
+		b.WriteString(title + muBar.Render(strings.Repeat("─", max(0, m.width-ansi.StringWidth(title)))) + "\n")
+	}
+	if listBox {
+		lw -= 2
+	}
 
 	var right []string
 	if m.comp != nil {
 		right = m.compLines(pw)
 	} else if m.attMode {
 		right = m.attLines(pw)
+	} else if m.sumSide() {
+		right = m.sumRight(pw, lh)
 	} else if s := m.selected(); s != nil && m.reading {
 		right = m.previewLines(s, pw)
 		m.scroll = min(m.scroll, max(0, len(right)-lh))
 		right = right[m.scroll:]
-	} else if m.sumOn() {
-		right = m.sumRight(pw, lh)
 	}
-	split := m.comp == nil && (m.attMode || m.reading || m.sumOn())
+	split := m.comp == nil && (m.attMode || m.reading)
 	sep := muSep.Render("│")
 	for r := 0; r < lh; r++ {
 		if sw := m.sideWidth(); sw > 0 {
@@ -1127,18 +1305,50 @@ func (m *mailModel) View() string {
 		} else if len(m.items) == 0 && r == 0 {
 			left = muBase.Render(pad("  Inbox zero", lw))
 		}
+		if listBox {
+			left = lb.st.Render(lb.v) + left + lb.st.Render(lb.v)
+			if !m.sumFocus { // the list has the keys: its background lit
+				left = focusBg(left)
+			}
+		}
 		if !split {
 			b.WriteString(left + "\n")
 			continue
 		}
 		b.WriteString(left + muBase.Render(" ") + sep + muBase.Render(" ") + fill(line, pw, muBase) + "\n")
 	}
-	foot, fst := "q:Quit  j/k:Move  enter:Open  n:New mail  r/R:Reply/all  f:Forward  e:Archive  m:Read  A:Bulk read  i/b:Sender  U:Unsubscribe  S:Summary  /:Search  C:Change folder  tab:Folders  B:Sidebar  u:Unread  M:neomutt", muBar
+	foot, fst := "q:Quit  j/k:Move  enter:Open  n:New mail  r/R:Reply/all  f:Forward  e:Archive  m:Read  A:Bulk read  i/b:Sender  U:Unsubscribe  F:Star  tab:Summary  S:Show/hide summary  /:Search  c:Change folder  B:Sidebar  u:Unread  M:neomutt", muBar
+	if listBox {
+		bot := lb.bottom(m.mainWidth())
+		if !m.sumFocus {
+			bot = focusBg(bot)
+		}
+		if sw := m.sideWidth(); sw > 0 {
+			bot = muBase.Render(strings.Repeat(" ", sw+1)) + bot
+		}
+		b.WriteString(bot + "\n")
+	}
 	if m.sumOn() {
-		foot = "y:Accept suggestion  e:Archive  t:Todo  U:Unsubscribe  X:Spam  enter:Open  O:Overview  j/k:Move  N/P:Scroll  S/q:Hide summary"
+		for _, l := range m.sumPane(m.width, m.sumPaneHeight()) {
+			if m.sumFocus { // the summary has the keys: its background lit
+				l = focusBg(l)
+			}
+			b.WriteString(l + "\n")
+		}
+		if m.sumFocus {
+			foot = "SUMMARY ▸ y:Take  space:Check  ←/→:Change  Y:Take checked  e:Archive  t:Todo  U:Unsubscribe  X:Spam  enter:Open  j/k:Move  N/P:Scroll  tab/esc:List  S:Hide  q:Quit"
+		} else {
+			foot = "LIST ▸ " + foot
+		}
 	}
 	if m.reading {
 		foot = "q:Close  j/k:Next/prev mail  N/P:Page  J/K:Line  r/R:Reply/all  f:Forward  e:Archive  m:Unread  v:Attachm.  h:Rendered/text  I:Images  o:Browser  U:Unsubscribe"
+		if m.sumSide() {
+			foot = "q:Close  y:Accept suggestion  e:Archive  t:Todo  U:Unsubscribe  X:Spam  j/k:Next/prev mail  N/P:Page  r/R:Reply/all  f:Forward  v:Attachm.  h:Rendered/text"
+		}
+	}
+	if !m.inInbox() { // a folder or a search: e is for Inbox mail only
+		foot = strings.Replace(foot, "  e:Archive", "", 1)
 	}
 	if m.attMode {
 		foot = "v/q:Back  j/k:Move  enter:Open  s:Save to ~/Downloads"
@@ -1152,6 +1362,9 @@ func (m *mailModel) View() string {
 	if b := m.confirmRead; b != nil {
 		m.flash, m.flashErr = fmt.Sprintf("Mark all %d unread mails in %s read? (changes Gmail/the server too) y/n", len(b.paths), b.title), false
 	}
+	if b := m.confirmBatch; b != nil {
+		m.flash, m.flashErr = b.prompt(), false
+	}
 	if c := m.confirmSpam; c != nil {
 		m.flash, m.flashErr = fmt.Sprintf("Mark as spam and move to the spam folder on the server? %s: %s · y/n", fromName(c.From), c.Subject), false
 	}
@@ -1161,6 +1374,11 @@ func (m *mailModel) View() string {
 	}
 	if m.comp != nil {
 		m.flash, m.flashErr = m.composeFoot()
+	}
+	if m.flash == "" && !m.typing {
+		_ = foot
+		b.WriteString(m.footBar(m.width))
+		return b.String()
 	}
 	if m.flash != "" {
 		foot, fst = m.flash, muMsg
@@ -1176,9 +1394,13 @@ func (m *mailModel) View() string {
 func (m *mailModel) row(i, w int) string {
 	it := m.items[i]
 	sel := i == m.cur
+	selSt := muSel
+	if m.sumOn() && m.sumFocus { // the keys are in the summary: the cursor greyed
+		selSt = muSideCur
+	}
 	style := func(st lipgloss.Style) lipgloss.Style {
 		if sel {
-			return muSel
+			return selSt
 		}
 		return st
 	}
@@ -1520,7 +1742,7 @@ func (m *mailModel) dropRenders() {
 // renderCmd starts rendering the selected message's HTML if needed.
 func (m *mailModel) renderCmd() tea.Cmd {
 	s := m.selected()
-	if !m.rich || m.attMode || !(m.reading || m.sumOn()) || m.comp != nil || s == nil {
+	if !m.rich || m.attMode || !m.reading || m.comp != nil || s == nil {
 		return nil
 	}
 	w := m.previewWidth()

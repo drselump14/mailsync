@@ -253,7 +253,7 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 | `j`/`k`, `g`/`G` | move, first/last |
 | `enter` | open the mail on the right (marks it read); the list narrows to the left and `j`/`k` open the next/previous mail; `N`/`P` page it, `J`/`K` a line; `q`/`esc` closes it |
 | `M` | open in neomutt; back here when you quit it |
-| `e` | archive |
+| `e` | archive. Inbox mail only: in a folder or a search it works on a mail still in the INBOX, and folders like Sent, All Mail or Starred do not offer it |
 | `m` | read / unread |
 | `A` | Inbox: mark all unread bulk mail read. In a folder or search: mark **all** its unread mail read (every match, not just the ones loaded; asks first, pushed to the server) |
 | `i` / `b` | sender always important / always bulk (press again: automatic) |
@@ -264,15 +264,22 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 | `U` | unsubscribe from the sender (asks first; one-click when the mail supports it, else opens the page or the unsubscribe mail) |
 | `/` | search all mail (every folder and account, same index and query syntax as `mailsync search`: `from:` `subject:` `is:unread` `after:2026-01-01` ...; semantic matches too when set up). Results replace the list, labelled with their folder; `esc` goes back to the Inbox |
 | `C` | change folder: a centred picker like wtui's chat search, unread folders first; `j`/`k`, `enter`/`l` opens, `i`/`a`/`/` filters by name (`esc` back to the list), `q`/`esc` closes |
-| `tab` | folders: the sidebar (Inbox, Unread, Starred, Sent, All Mail, then every account's folders, with unread and total counts from the index); `j`/`k`, `enter` opens one (newest first, 500 at a time, more load as you scroll), `tab`/`esc` back. `B` shows/hides the sidebar |
+| `c` / `C` | change folder: a picker (Inbox, Unread, Starred, Sent, All Mail, then every account's folders, with unread and total counts from the index); `j`/`k`, `enter` opens one (newest first, 500 at a time, more load as you scroll). `B` shows/hides the folder sidebar |
 | `n` | new mail (from the selected mail's account) |
 | `r` / `R` | reply / reply to all (from the address the mail was sent to; the original is flagged replied once sent) |
 | `f` | forward (inline, with its attachments) |
-| `S` | show/hide the summary on the right (shown from the start: `summary.pane`; see below) |
+| `tab` | switch the keys between the list and the inbox summary under it (shown and focused at launch: `summary.pane`; see below). The part with the keys says so: a bold cyan border and a lighter background, the footer starts with `LIST` or `SUMMARY`, the list's cursor turns grey |
+| `S` | show/hide the inbox summary (shown: it gets the keys). Inbox only: other folders and searches show no summary and sum nothing up |
+| `Y` | with the summary: take the checked steps at once (asks: `Y` again or `y`; `a`/`t`/`u`/`x` only archive/todo/unsubscribe/spam). In the summary `space` checks/unchecks a suggestion, `←`/`→` (`h`/`l`) changes its step, `a` checks/unchecks all |
+| `t` | todo: starred, read (and a Todoist task, see below); on a todo: done (task closed, unstarred, archived) |
+| `F` | star / unstar, only that: the read state stays, no Todoist task, no archive; pushed to the server (Gmail Starred) |
+| `?` | every key in groups, full screen; keys that do nothing for the selected mail are dimmed. The footer shows the keys as chips, most used first, as many as fit |
 | `X` | mark as spam: moved to the account's spam folder on the server (asks first) |
 | `u` | unread only |
 | `ctrl+r` | reload |
 | `q` | quit |
+
+Keys that make no sense where the selected mail is do nothing (the footer says why) and are not offered: `e` outside the Inbox, `U`/`X`/`i`/`b` on your own mail (Sent, Drafts), `X` in Spam, `t` in Drafts, Trash and Spam. Folder kinds are known by name, Gmail's Japanese ones too.
 
 Same from the shell: `mailsync read QUERY` marks every unread match read
 (lists counts per folder and asks; `-n` dry run, `-y` no question), e.g.
@@ -280,7 +287,7 @@ Same from the shell: `mailsync read QUERY` marks every unread match read
 
 `-u` starts with unread mail only.
 
-**Summary of unread mail (`S`).** A model running on this Mac ([Osaurus](https://osaurus.ai), or Ollama: any OpenAI-compatible API) sums up the unread mail of the list shown (Inbox, a folder or a search; at most `max`, default 40) on the right, shown from the start and kept up as mail comes in or you open another folder or search (`S` or `q` hides it until `S`; `pane: false` starts hidden): the selected mail's preview (moving through the list leaves mail unread), and under it the mail in a sentence right above the suggested next step; `O` shows the overview with what needs you instead of the preview. The list marks each mail with its suggestion (`arch`, `open`, `todo`, `unsb`, `spam`); `y` accepts the selected one's and moves to the next, or choose yourself: `e` archive, `t` todo (flagged, so it shows in Starred, and marked read), `enter` open, `U` unsubscribe (asks; the mail is archived once done), `X` spam (asks; moved to the spam folder on the server, which the sync usually skips, so Gmail learns from it; `spam_folder` per account overrides the folder the server marks `\Junk`).
+**Summary of unread mail (`S`).** A model running on this Mac ([Osaurus](https://osaurus.ai), or Ollama: any OpenAI-compatible API) sums up the unread Inbox mail (at most `max`, default 40) in a pane under the full-width list, shown from the start and kept up as mail comes in (`pane: false` starts hidden). It is for the Inbox only: other folders and searches show no summary and sum nothing up. It acts only when it has the keys: at launch, then with `tab`. While it has them only its own keys work (the ones below, `?`, `q` and `ctrl+c` to quit); the list's mail keys (`r`, `f`, `m`, `F`, `/`, `c`, ...) do nothing until `tab` hands the keys back; `tab` or `esc` hand them back to the list, `S` hides it (and shows it again), `q` quits as from the list. Focused, `j`/`k` go through the mail summed up and the keys below act; the overview of all of it with what needs you, beside the selected mail's line and the next steps grouped (todo, open, unsubscribe, spam, archive) with the mail each is for. Every suggestion in Next steps has a check box, checked to start with: `space` unchecks (or checks) the selected one, `a` all of them, and `←`/`→` (`h`/`l`) change its step (archive → todo → open → unsubscribe → spam; it shows `✎ was ARCHIVE`, and the history records it as a change, not an accepted suggestion). `Y` takes the checked steps at once, each as changed: archive, todo, unsubscribe (the mail is archived once done; links open in the browser) and spam; it asks first (`Y` again or `y`), or `a`/`t`/`u`/`x` takes only that kind. Open suggestions are left to read one by one. An opened mail (`enter`) shows on the right with its summary and suggested step under the preview, and the same keys act on it, moving on to the next mail. The list marks each mail with its suggestion (`arch`, `open`, `todo`, `unsb`, `spam`); `y` accepts the selected one's and moves to the next, or choose yourself: `e` archive, `t` todo (flagged, so it shows in Starred, and marked read), `enter` open, `U` unsubscribe (asks; the mail is archived once done), `X` spam (asks; moved to the spam folder on the server, which the sync usually skips, so Gmail learns from it; `spam_folder` per account overrides the folder the server marks `\Junk`).
 
 The daemon sums up new unread Inbox mail after each sync (`auto`, on by default; it waits quietly while the model is not running), so `S` usually opens with every line ready and only the overview to make. Lines are kept by Message-ID in `summaries.json` next to the index, so a mail is only summed up once. The mail's text is sent to the endpoint: keep it local.
 
@@ -292,6 +299,14 @@ summary:
   auto: true                             # default: the daemon sums up new mail as it comes
   pane: true                             # default: mailsync tui opens with the summary pane
   history: true                          # default: keep what you do with mail, for smarter suggestions
+```
+
+**Todoist.** With `todoist: {enabled: true}`, a mail made a todo (`t`, or a todo suggestion taken with `y`/`Y`) also becomes a task in the Todoist Inbox: the model's line as its title (or the subject), the sender, subject, date and Message-ID in its description (with a Gmail search link for Gmail accounts), and a due date when the line names one ("by Friday"). `t` on a todo completes it: the task is closed, the mail unstarred (synced first, so the server drops the star) and archived. A task completed in Todoist does the same: the daemon looks every `poll` (default 5m). The token comes from `token_cmd`, else the keychain item `todoist:token`, else the todoist CLI's `~/.config/todoist/config.json`. The task text goes to Todoist; the mail's body does not.
+
+```yaml
+todoist:
+  enabled: true
+  poll: 5m
 ```
 
 **Action history.** What you do with each mail in `mailsync tui` (archive, todo, open, read/unread, reply, forward, unsubscribe, spam) is appended to `actions.jsonl` next to the index, one JSON line per action: the sender, its domain and List-Id, the triage category, the model's line and suggestion, and whether you took it with `y`. It stays on this machine (mode 0600) and is what smarter suggestions will learn from (by sender, by list, how often the model is followed); `history: false` turns it off.
