@@ -201,3 +201,20 @@ func TestMailUIFolderPicker(t *testing.T) {
 		t.Fatalf("open: pick %v query %q title %q", m.pick, m.query, m.queryTitle)
 	}
 }
+
+func TestMarkAllRead(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "archive")
+	writeRaw(t, dir, "new", "1,U=1", "Message-ID: <a@x>\nSubject: a\n\nx\n")
+	writeRaw(t, dir, "cur", "2,U=2:2,F", "Message-ID: <b@x>\nSubject: b\n\nx\n")
+	b := &bulkRead{title: "archive", accts: map[string]bool{"w": true},
+		paths: []string{filepath.Join(dir, "new", "1,U=1"), filepath.Join(dir, "cur", "2,U=2:2,F"), filepath.Join(dir, "cur", "gone:2,")}}
+	done := markAllRead(b)().(mailBulkDone)
+	if done.n != 2 || done.err == nil || !done.accts["w"] {
+		t.Fatalf("%+v", done)
+	}
+	for _, p := range []string{"cur/1,U=1:2,S", "cur/2,U=2:2,FS"} {
+		if _, err := os.Stat(filepath.Join(dir, p)); err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+	}
+}

@@ -255,7 +255,7 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 | `enter` | open in neomutt (to reply, save attachments, ...); back here when you quit it |
 | `e` | archive |
 | `m` | read / unread |
-| `A` | mark all unread bulk mail read |
+| `A` | Inbox: mark all unread bulk mail read. In a folder or search: mark **all** its unread mail read (every match, not just the 500 shown; asks first, pushed to the server) |
 | `i` / `b` | sender always important / always bulk (press again: automatic) |
 | `v` | attachments: `enter` opens one in its app (Preview, Numbers, ...), `s` saves it to ~/Downloads, `v`/`q` back |
 | `o` | open the HTML version in the browser (remote images load there) |

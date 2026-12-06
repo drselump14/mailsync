@@ -41,7 +41,8 @@ Inbox reader: every account's INBOX in one list, important mail on top
   j/k ↓/↑     move             N/P  page the message down/up
   g/G         first/last       J/K  scroll the message by a line
   enter       open in neomutt  e    archive
-  m           read/unread      A    mark all unread bulk mail read
+  m           read/unread      A    Inbox: mark all unread bulk mail read;
+                                    a folder/search: mark all its unread mail read (asks)
   i / b       sender always important / always bulk (again: automatic)
   v           attachments      o    open the HTML version in the browser
   U           unsubscribe from the sender (asks first)
@@ -166,6 +167,7 @@ type mailModel struct {
 	width       int
 	height      int
 	confirm     *newsletter.Sender // waiting for y/n to unsubscribe
+	confirmRead *bulkRead          // waiting for y/n to mark a folder read
 	htmlView    bool               // preview the HTML part even when there is a plain one
 	// Inline HTML rendering (kitty + mailsync-html).
 	rich         bool   // show HTML mail rendered, as an image
@@ -224,7 +226,11 @@ func newMailModel(cfg *config.Config) *mailModel {
 	}
 	m.nextID = 0x4d5300 // "MS": ids are 24-bit (the placeholder colour)
 	m.syncFn = func(acct, folder string) {
-		ctl.Call(cfg.General.Socket, ctl.Request{Cmd: "sync", Target: acct + "/" + folder}, 3*time.Second)
+		target := acct // "" folder: the whole account
+		if folder != "" {
+			target += "/" + folder
+		}
+		ctl.Call(cfg.General.Socket, ctl.Request{Cmd: "sync", Target: target}, 3*time.Second)
 	}
 	return m
 }
@@ -237,6 +243,15 @@ type (
 	mailSide    struct {
 		entries []sideEntry
 		err     error
+	}
+	mailBulkFound struct {
+		b   *bulkRead
+		err error
+	}
+	mailBulkDone struct {
+		n     int
+		accts map[string]bool
+		err   error
 	}
 	mailFound struct {
 		query   string
@@ -480,6 +495,31 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Tick(300*time.Millisecond, func(time.Time) tea.Msg { return mailTxDone{} })
 		}
 		return m, nil
+	case mailBulkFound:
+		switch {
+		case msg.err != nil:
+			m.setFlash("count: "+msg.err.Error(), true)
+		case len(msg.b.paths) == 0:
+			m.setFlash("nothing unread in "+msg.b.title, false)
+		default:
+			m.confirmRead = msg.b
+		}
+		return m, nil
+	case mailBulkDone:
+		if msg.err != nil {
+			m.setFlash(fmt.Sprintf("marked %d read, then: %v", msg.n, msg.err), true)
+		} else {
+			m.setFlash(fmt.Sprintf("%d mails marked read · sending to the server", msg.n), false)
+		}
+		for i := range m.results {
+			m.results[i].Unread = false
+		}
+		m.filter()
+		cmds := []tea.Cmd{m.push(msg.accts, ""), m.loadSide()}
+		if m.query != "" {
+			cmds = append(cmds, m.search(m.query, m.queryTitle != ""))
+		}
+		return m, tea.Batch(cmds...)
 	case mailFound:
 		if msg.query != m.query {
 			return m, nil // an older search
@@ -548,6 +588,16 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setFlash("unsubscribed from "+msg.who+" ("+msg.how+") · e archives this mail", false)
 		}
 	case tea.KeyMsg:
+		if m.confirmRead != nil {
+			b := m.confirmRead
+			m.confirmRead = nil
+			if msg.String() != "y" && msg.String() != "Y" {
+				m.setFlash("cancelled", false)
+				return m, nil
+			}
+			m.setFlash(fmt.Sprintf("marking %d mails read…", len(b.paths)), false)
+			return m, markAllRead(b)
+		}
 		if m.confirm != nil {
 			s := *m.confirm
 			m.confirm = nil
@@ -647,6 +697,10 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		m.sig = m.signature()
 		return m, m.push(map[string]bool{s.Account: true}, "INBOX")
 	case "A":
+		if m.query != "" { // a folder or a search: all of its unread mail
+			m.setFlash("counting unread mail…", false)
+			return m, m.findUnread()
+		}
 		accts := map[string]bool{}
 		n := 0
 		for i := range m.all {
@@ -913,6 +967,9 @@ func (m *mailModel) View() string {
 	}
 	if m.typing {
 		m.flash, m.flashErr = "/"+string(m.input)+"█   enter: search all mail · esc: cancel · from: subject: is:unread after:2026-01-01", false
+	}
+	if b := m.confirmRead; b != nil {
+		m.flash, m.flashErr = fmt.Sprintf("Mark all %d unread mails in %s read? (changes Gmail/the server too) y/n", len(b.paths), b.title), false
 	}
 	if m.confirm != nil {
 		how := map[string]string{"one-click": "one-click (no page opens)", "link": "opens the unsubscribe page in your browser", "mailto": "opens an unsubscribe mail for you to send"}[m.confirm.Info.Method()]
@@ -1792,4 +1849,66 @@ func (m *mailModel) pickView() string {
 		BorderBackground(c("233")).Background(c("233")).Padding(1, 2).Width(boxW).Render(b.String())
 	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, box,
 		lipgloss.WithWhitespaceBackground(c("233")))
+}
+
+// --- mark a whole folder read (A outside the Inbox) ---
+
+type bulkRead struct {
+	title string
+	paths []string
+	accts map[string]bool
+}
+
+// findUnread lists every unread message the open folder or search
+// matches (not just the newest shown), for a y/n question.
+func (m *mailModel) findUnread() tea.Cmd {
+	q, title := m.query, m.queryTitle
+	if title == "" {
+		title = "“" + q + "”"
+	}
+	return func() tea.Msg {
+		x, err := m.openIndex()
+		if err != nil {
+			return mailBulkFound{err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		rs, err := x.SearchSorted(ctx, q+" is:unread", 0, true) // 0: all, no snippets
+		if err != nil {
+			return mailBulkFound{err: err}
+		}
+		b := &bulkRead{title: title, accts: map[string]bool{}}
+		for _, r := range rs {
+			if strings.ContainsRune(r.Flags, 'S') {
+				continue
+			}
+			b.paths = append(b.paths, r.Path)
+			b.accts[r.Account] = true
+		}
+		return mailBulkFound{b: b}
+	}
+}
+
+// markAllRead sets the seen flag on every file (renaming it, like any
+// mail client); the daemon pushes the flags to the server.
+func markAllRead(b *bulkRead) tea.Cmd {
+	return func() tea.Msg {
+		n, skipped := 0, 0
+		for _, p := range b.paths {
+			flags := maildir.FlagsOf(filepath.Base(p))
+			if strings.ContainsRune(flags, 'S') {
+				continue
+			}
+			if _, err := maildir.RenameFlags(p, maildir.NormFlags(flags+"S")); err != nil {
+				skipped++ // moved or renamed since it was indexed
+				continue
+			}
+			n++
+		}
+		var err error
+		if skipped > 0 {
+			err = fmt.Errorf("%d had moved (the next index update finds them)", skipped)
+		}
+		return mailBulkDone{n: n, accts: b.accts, err: err}
+	}
 }
