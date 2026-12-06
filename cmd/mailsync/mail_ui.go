@@ -48,6 +48,7 @@ Inbox reader: every account's INBOX in one list, important mail on top
   h           HTML mail rendered (kitty) or as text
   I           remote images on/off for this mail (default: mail.remote_images)
   /           search all mail (from: subject: is:unread after:...); esc: back
+  tab         folders (sidebar): j/k, enter opens; B shows/hides the sidebar
   u           unread only      r    reload       q  quit
 
 In the attachment list: enter open (default app), s save to ~/Downloads,
@@ -82,6 +83,13 @@ var (
 	muSig    = muBase.Foreground(c("81"))
 	muMsg    = lipgloss.NewStyle().Foreground(c("82")).Background(c("235"))
 	muErr    = lipgloss.NewStyle().Foreground(c("196")).Background(c("235"))
+	// sidebar colours from ~/.mutt/config/sidebar/muttrc
+	muSide     = muBase.Foreground(c("245"))
+	muSideNew  = lipgloss.NewStyle().Foreground(c("2")).Background(c("0"))
+	muSideHead = muBase.Foreground(c("251")).Bold(true)
+	muSideCur  = lipgloss.NewStyle().Foreground(c("0")).Background(c("8"))
+	muSideOpen = lipgloss.NewStyle().Foreground(c("6")).Background(c("0")).Bold(true)
+	muSideDiv  = lipgloss.NewStyle().Foreground(c("8")).Background(c("0"))
 )
 
 // fill pads s (already styled) to w cells with st's background.
@@ -110,6 +118,7 @@ func mailCmd(cfgPath string, args []string) error {
 	m := newMailModel(cfg)
 	m.unreadOnly = *unread
 	m.reload()
+	m.sideOn = true
 	_, err = tea.NewProgram(m, tea.WithAltScreen()).Run()
 	if m.idx != nil {
 		if c, ok := m.idx.Embedder.(interface{ Close() error }); ok {
@@ -173,9 +182,19 @@ type mailModel struct {
 	idx     *index.Index
 	idxErr  error
 	idxOnce sync.Once
-	attMode bool
-	atts    []msginfo.Attachment
-	attCur  int
+	embOnce sync.Once
+	// Sidebar (B, tab): the cross-account views and every folder.
+	side       []sideEntry
+	sideOn     bool
+	sideFocus  bool
+	sideCur    int
+	sideTop    int
+	sideOpen   int    // entry shown in the list (0 = Inbox, -1 = a search)
+	queryTitle string // the open folder's name ("" = a typed search)
+	ticks      int
+	attMode    bool
+	atts       []msginfo.Attachment
+	attCur     int
 	// tests: no daemon, no browser
 	syncFn  func(acct, folder string)
 	openFn  func(path string) error
@@ -208,7 +227,11 @@ type (
 	mailReadMsg struct{ path string }
 	mailBackMsg struct{ err error }
 	mailTxDone  struct{}
-	mailFound   struct {
+	mailSide    struct {
+		entries []sideEntry
+		err     error
+	}
+	mailFound struct {
 		query   string
 		results []mailItem
 		err     error
@@ -224,7 +247,7 @@ type (
 	}
 )
 
-func (m *mailModel) Init() tea.Cmd { return tea.Batch(mailTicker(), m.readLater()) }
+func (m *mailModel) Init() tea.Cmd { return tea.Batch(mailTicker(), m.readLater(), m.loadSide()) }
 
 func mailTicker() tea.Cmd {
 	return tea.Tick(2*time.Second, func(time.Time) tea.Msg { return mailTick{} })
@@ -325,9 +348,27 @@ func (m *mailModel) filter() {
 }
 
 func (m *mailModel) listHeight() int { return max(3, m.height-2) }
-func (m *mailModel) listWidth() int  { return max(10, min(max(40, m.width*2/5), m.width-20)) }
+func (m *mailModel) sideWidth() int {
+	if !m.sideOn || m.width < 80 {
+		return 0
+	}
+	return min(28, max(18, m.width/6))
+}
+
+// mainWidth: the room right of the sidebar (and its divider).
+func (m *mailModel) mainWidth() int {
+	if sw := m.sideWidth(); sw > 0 {
+		return m.width - sw - 1
+	}
+	return m.width
+}
+
+func (m *mailModel) listWidth() int {
+	w := m.mainWidth()
+	return max(10, min(max(40, w*2/5), w-20))
+}
 func (m *mailModel) previewWidth() int {
-	return max(10, m.width-m.listWidth()-3)
+	return max(10, m.mainWidth()-m.listWidth()-3)
 }
 
 func (m *mailModel) move(d int) {
@@ -464,7 +505,18 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.signature() != m.sig {
 			m.reload()
 		}
+		if m.ticks++; m.sideOn && m.ticks%15 == 0 { // counts every 30s
+			return m, tea.Batch(mailTicker(), m.loadSide())
+		}
 		return m, mailTicker()
+	case mailSide:
+		if msg.err != nil {
+			m.setFlash("sidebar: "+msg.err.Error(), true)
+			return m, nil
+		}
+		m.side = msg.entries
+		m.sideCur = min(m.sideCur, max(0, len(m.side)-1))
+		return m, nil
 	case mailBackMsg:
 		if msg.err != nil {
 			m.setFlash("neomutt: "+msg.err.Error(), true)
@@ -506,6 +558,9 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.typing {
 			return m.typeKey(msg)
 		}
+		if m.sideFocus {
+			return m.sideKey(msg.String())
+		}
 		if m.attMode {
 			return m.attKey(msg.String())
 		}
@@ -525,9 +580,19 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "esc":
 		if m.query != "" {
-			m.query, m.results = "", nil
-			m.filter()
+			m.backToInbox()
 		}
+	case "B":
+		m.sideOn = !m.sideOn
+		m.sideFocus = false
+		m.preview = map[string][]string{}
+		if m.sideOn {
+			return m, m.loadSide()
+		}
+	case "tab":
+		m.sideOn, m.sideFocus = true, true
+		m.preview = map[string][]string{}
+		return m, m.loadSide()
 	case "j", "down", "ctrl+n":
 		m.move(1)
 	case "k", "up", "ctrl+p":
@@ -780,6 +845,12 @@ func (m *mailModel) View() string {
 	info := fmt.Sprintf(" Inbox: %d messages (%d unread, %d important)", len(m.all), nUnread, nImp)
 	if m.query != "" {
 		info = fmt.Sprintf(" Search: %s · %d found", m.query, len(m.results))
+		if m.queryTitle != "" {
+			info = fmt.Sprintf(" %s: %d messages", m.queryTitle, len(m.results))
+			if len(m.results) >= 500 {
+				info += " (newest 500)"
+			}
+		}
 	}
 	if m.unreadOnly {
 		info += " · unread only"
@@ -809,11 +880,17 @@ func (m *mailModel) View() string {
 		if r < len(right) {
 			line = right[r]
 		}
-		b.WriteString(left + muBase.Render(" ") + sep + muBase.Render(" ") + fill(line, m.width-lw-3, muBase) + "\n")
+		if sw := m.sideWidth(); sw > 0 {
+			b.WriteString(m.sideRow(r, sw) + muSideDiv.Render("│"))
+		}
+		b.WriteString(left + muBase.Render(" ") + sep + muBase.Render(" ") + fill(line, m.mainWidth()-lw-3, muBase) + "\n")
 	}
-	foot, fst := "q:Quit  j/k:Move  N/P:Page  enter:neomutt  e:Archive  m:Read  A:Bulk read  i/b:Sender  v:Attachm.  h:Rendered/text  I:Images  o:Browser  U:Unsubscribe  /:Search  u:Unread", muBar
+	foot, fst := "q:Quit  j/k:Move  N/P:Page  enter:neomutt  e:Archive  m:Read  A:Bulk read  i/b:Sender  v:Attachm.  h:Rendered/text  I:Images  o:Browser  U:Unsubscribe  /:Search  tab:Folders  B:Sidebar  u:Unread", muBar
 	if m.attMode {
 		foot = "v/q:Back  j/k:Move  enter:Open  s:Save to ~/Downloads"
+	}
+	if m.sideFocus {
+		foot = "folders: j/k:Move  enter:Open  tab/esc:Back to the list  B:Hide"
 	}
 	if m.typing {
 		m.flash, m.flashErr = "/"+string(m.input)+"█   enter: search all mail · esc: cancel · from: subject: is:unread after:2026-01-01", false
@@ -1273,13 +1350,12 @@ func (m *mailModel) typeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.typing = false
 		q := strings.TrimSpace(string(m.input))
 		if q == "" {
-			m.query, m.results = "", nil
-			m.filter()
+			m.backToInbox()
 			return m, nil
 		}
-		m.query = q
+		m.query, m.queryTitle, m.sideOpen = q, "", -1
 		m.setFlash("searching…", false)
-		return m, m.search(q)
+		return m, m.search(q, false)
 	case tea.KeyBackspace:
 		if len(m.input) > 0 {
 			m.input = m.input[:len(m.input)-1]
@@ -1303,25 +1379,28 @@ func (m *mailModel) typeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // search queries the full-text index (with semantic search when it is set
 // up, as mailsync search does).
-func (m *mailModel) search(q string) tea.Cmd {
+func (m *mailModel) search(q string, newest bool) tea.Cmd {
 	return func() tea.Msg {
-		// Opened on first use, off the UI goroutine (loading the
-		// semantic model can take a moment).
-		m.idxOnce.Do(func() {
-			m.idx, m.idxErr = index.Open(m.cfg.Index.Path)
-			if m.idxErr == nil {
+		x, err := m.openIndex()
+		if err == nil && !newest {
+			// Loading the semantic model can take a moment: only for
+			// typed searches, and off the UI goroutine.
+			m.embOnce.Do(func() {
 				if e, err := loadEmbedder(m.cfg); err == nil && e != nil {
-					m.idx.Embedder = e
+					x.Embedder = e
 				}
-			}
-		})
-		x, err := m.idx, m.idxErr
+			})
+		}
 		if err != nil {
 			return mailFound{query: q, err: err}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		rs, err := x.SearchSorted(ctx, q, 300, false)
+		limit := 300
+		if newest {
+			limit = 500
+		}
+		rs, err := x.SearchSorted(ctx, q, limit, newest)
 		if err != nil {
 			return mailFound{query: q, err: err}
 		}
@@ -1350,4 +1429,175 @@ func shortFolder(f string) string {
 		return "sent"
 	}
 	return f
+}
+
+// --- sidebar ---
+
+type sideEntry struct {
+	label         string
+	indent        int
+	query         string // index query listing it ("" = the live Inbox)
+	header        bool   // an account
+	total, unread int
+}
+
+// openIndex opens the search index once (off the UI goroutine).
+func (m *mailModel) openIndex() (*index.Index, error) {
+	m.idxOnce.Do(func() { m.idx, m.idxErr = index.Open(m.cfg.Index.Path) })
+	return m.idx, m.idxErr
+}
+
+// sideViews are the cross-account entries, like neomutt's named mailboxes.
+var sideViews = []struct{ label, query, count string }{
+	{"Unread", "is:unread", "is:unread"},
+	{"Starred", "is:flagged", "is:flagged"},
+	{"Sent", "folder:sent", "folder:sent"},
+	{"All Mail", "after:1970-01-01", ""}, // counted without a date range (uses the covering index)
+}
+
+// loadSide counts the views and lists every folder from the index.
+func (m *mailModel) loadSide() tea.Cmd {
+	return func() tea.Msg {
+		x, err := m.openIndex()
+		if err != nil {
+			return mailSide{err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		es := []sideEntry{{label: "Inbox"}}
+		for _, v := range sideViews {
+			n, u, err := x.CountQuery(ctx, v.count)
+			if err != nil {
+				return mailSide{err: err}
+			}
+			es = append(es, sideEntry{label: v.label, query: v.query, total: n, unread: u})
+		}
+		fs, err := x.Folders(ctx)
+		if err != nil {
+			return mailSide{err: err}
+		}
+		acct := ""
+		for _, f := range fs {
+			if f.Account != acct {
+				acct = f.Account
+				es = append(es, sideEntry{label: acct, query: "account:" + quoteTerm(acct), header: true})
+			}
+			es = append(es, sideEntry{label: folderLabel(f.Folder), indent: 1, total: f.Total, unread: f.Unread,
+				query: "account:" + quoteTerm(f.Account) + " folder:" + quoteTerm(f.Folder)})
+		}
+		return mailSide{entries: es}
+	}
+}
+
+func quoteTerm(s string) string {
+	if strings.ContainsAny(s, " \t\"") {
+		return `"` + strings.ReplaceAll(s, `"`, "") + `"`
+	}
+	return s
+}
+
+// folderLabel shortens a local folder name: "[Gmail].Sent Mail" -> "Sent Mail".
+func folderLabel(f string) string {
+	for _, p := range []string{"[Gmail].", "[Gmail]/", "[Google Mail].", "[Google Mail]/"} {
+		f = strings.TrimPrefix(f, p)
+	}
+	return f
+}
+
+func (m *mailModel) backToInbox() {
+	m.query, m.queryTitle, m.results, m.sideOpen = "", "", nil, 0
+	m.cur, m.top = 0, 0
+	m.filter()
+}
+
+// openSide shows sidebar entry i in the list.
+func (m *mailModel) openSide(i int) tea.Cmd {
+	if i < 0 || i >= len(m.side) {
+		return nil
+	}
+	e := m.side[i]
+	m.sideOpen = i
+	if e.query == "" {
+		m.backToInbox()
+		return m.readLater()
+	}
+	m.query, m.queryTitle, m.results = e.query, e.label, nil
+	m.cur, m.top = 0, 0
+	m.filter()
+	m.setFlash("loading "+e.label+"…", false)
+	return m.search(e.query, true)
+}
+
+func (m *mailModel) sideKey(k string) (tea.Model, tea.Cmd) {
+	m.flash, m.flashErr = "", false
+	switch k {
+	case "q", "ctrl+c":
+		return m, tea.Quit
+	case "j", "down", "ctrl+n":
+		m.sideCur = min(m.sideCur+1, len(m.side)-1)
+	case "k", "up", "ctrl+p":
+		m.sideCur = max(m.sideCur-1, 0)
+	case "g", "home":
+		m.sideCur = 0
+	case "G", "end":
+		m.sideCur = max(0, len(m.side)-1)
+	case "enter", "l", "right", " ":
+		m.sideFocus = false
+		return m, m.openSide(m.sideCur)
+	case "tab", "esc", "h", "left":
+		m.sideFocus = false
+	case "B":
+		m.sideOn, m.sideFocus = false, false
+		m.preview = map[string][]string{}
+	}
+	lh := m.listHeight()
+	if m.sideCur < m.sideTop {
+		m.sideTop = m.sideCur
+	} else if m.sideCur >= m.sideTop+lh {
+		m.sideTop = m.sideCur - lh + 1
+	}
+	return m, nil
+}
+
+// sideRow draws row r of the sidebar, w cells wide.
+func (m *mailModel) sideRow(r, w int) string {
+	i := m.sideTop + r
+	if i >= len(m.side) {
+		if len(m.side) == 0 && r == 0 {
+			return muSide.Render(pad(" loading…", w))
+		}
+		return muSide.Render(strings.Repeat(" ", w))
+	}
+	e := m.side[i]
+	total, unread := e.total, e.unread
+	if e.query == "" { // the live Inbox
+		total, unread = len(m.all), 0
+		for _, it := range m.all {
+			if it.Unread {
+				unread++
+			}
+		}
+	}
+	name := strings.Repeat("  ", e.indent) + e.label
+	if unread > 0 {
+		name += fmt.Sprintf(" [%d]", unread)
+	}
+	right := ""
+	if !e.header {
+		right = fmt.Sprint(total)
+	}
+	name = ansi.Truncate(" "+name, max(1, w-len(right)-1), "…")
+	line := name + strings.Repeat(" ", max(0, w-ansi.StringWidth(name)-len(right))) + right
+	st := muSide
+	switch {
+	case m.sideFocus && i == m.sideCur:
+		st = muSideCur
+	case i == m.sideOpen:
+		st = muSideOpen
+	case unread > 0:
+		st = muSideNew
+	case e.header:
+		st = muSideHead
+	}
+	return st.Render(clean(line))
 }

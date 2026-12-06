@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS docs (
 );
 CREATE INDEX IF NOT EXISTS docs_msgid ON docs(msgid);
 CREATE INDEX IF NOT EXISTS docs_date ON docs(date);
+-- Covering index for flag counts (sidebar): scanning docs reads every
+-- body, this reads a few MB.
+CREATE INDEX IF NOT EXISTS docs_counts ON docs(account, folder, flags, msgid, key);
 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
   subject, sender, recipients, body, content='docs', content_rowid='id', tokenize='trigram');
 CREATE TRIGGER IF NOT EXISTS docs_ai AFTER INSERT ON docs BEGIN

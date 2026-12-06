@@ -90,6 +90,16 @@ func TestIndexAndSearch(t *testing.T) {
 			t.Errorf("%-30q got %q want %q", q, got, want)
 		}
 	}
+	fs, err := x.Folders(context.Background())
+	if err != nil || len(fs) != 3 || fs[1] != (FolderStat{"work", "INBOX", 1, 1, 0}) || fs[0] != (FolderStat{"home", "INBOX", 1, 0, 0}) || fs[2].Starred != 1 {
+		t.Errorf("folders %v %+v", err, fs)
+	}
+	if n, u, err := x.CountQuery(context.Background(), "account:work"); err != nil || n != 2 || u != 1 {
+		t.Errorf("count account:work = %d, %d, %v (want 2 distinct, 1 unread)", n, u, err)
+	}
+	if _, _, err := x.CountQuery(context.Background(), "invoice"); err == nil {
+		t.Error("count with text terms should fail")
+	}
 	if rs, _ := x.Search(context.Background(), "請求書", 10); !strings.Contains(rs[0].Snippet, "[請求書]") {
 		t.Errorf("snippet: %q", rs[0].Snippet)
 	}

@@ -263,6 +263,7 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 | `I` | remote images and styles on/off for this mail (the sender can see it was opened) |
 | `U` | unsubscribe from the sender (asks first; one-click when the mail supports it, else opens the page or the unsubscribe mail) |
 | `/` | search all mail (every folder and account, same index and query syntax as `mailsync search`: `from:` `subject:` `is:unread` `after:2026-01-01` ...; semantic matches too when set up). Results replace the list, labelled with their folder; `esc` goes back to the Inbox |
+| `tab` | folders: the sidebar (Inbox, Unread, Starred, Sent, All Mail, then every account's folders, with unread and total counts from the index); `j`/`k`, `enter` opens one (newest 500), `tab`/`esc` back. `B` shows/hides the sidebar |
 | `u` | unread only |
 | `q` | quit |
 
