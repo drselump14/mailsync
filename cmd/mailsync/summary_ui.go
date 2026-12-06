@@ -546,7 +546,8 @@ func (m *mailModel) sumGoto(i int) bool {
 	return false
 }
 
-// sumMove selects the next (d 1) or previous (-1) mail of the summary.
+// sumMove selects the next (d 1) or previous (-1) mail of the summary,
+// going round at either end.
 func (m *mailModel) sumMove(d int) {
 	order := m.sumOrder()
 	i, _ := m.sumRowIn(m.selected())
@@ -556,11 +557,12 @@ func (m *mailModel) sumMove(d int) {
 			at = k
 		}
 	}
+	n := len(order)
 	if at < 0 && d < 0 {
-		at = len(order)
+		at = n
 	}
-	for k := at + d; k >= 0 && k < len(order); k += d {
-		if m.sumGoto(order[k]) {
+	for step := 1; step <= n; step++ { // round: past the last back to the first
+		if m.sumGoto(order[((at+d*step)%n+n)%n]) {
 			return
 		}
 	}

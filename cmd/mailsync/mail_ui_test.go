@@ -55,9 +55,17 @@ func TestMailUI(t *testing.T) {
 	if len(m.items) != 2 || m.items[0].ID != "boss@x" || m.items[0].cat != newsletter.Important || m.items[1].cat != newsletter.Bulk {
 		t.Fatalf("order/categories: %+v", m.items)
 	}
-	if v := m.View(); strings.Contains(v, "Please review the plan.") || !strings.Contains(v, "会議の件") {
-		t.Fatalf("the list shows no message until enter:\n%s", v)
+	if v := m.View(); !strings.Contains(v, "Please review the plan.") || !strings.Contains(v, "会議の件") {
+		t.Fatalf("the selected mail is previewed beside the list from the start:\n%s", v)
 	}
+	if m.items[0].Unread != true {
+		t.Fatal("a previewed mail is not marked read")
+	}
+	m.width = 90 // narrow: the list alone until enter
+	if v := m.View(); strings.Contains(v, "Please review the plan.") {
+		t.Fatalf("narrow screen previews:\n%s", v)
+	}
+	m.width = 140
 	if _, cmd := m.key("enter"); !m.reading || cmd == nil {
 		t.Fatal("enter opens the mail (and marks it read)")
 	}
@@ -500,8 +508,8 @@ func TestMailUISummary(t *testing.T) {
 	if m.sum == nil || len(m.sum.rows) != 2 || !m.sum.done || len(calls) != 3 {
 		t.Fatalf("summary: %+v, %d calls", m.sum, len(calls))
 	}
-	if m.selected().Subject != "Plan" || m.listWidth() != 140 {
-		t.Fatalf("selected %q, list %d wide (full width, the summary under it)", m.selected().Subject, m.listWidth())
+	if m.selected().Subject != "Plan" || m.listWidth() != 56 {
+		t.Fatalf("selected %q, list %d wide (the preview beside it, the summary under both)", m.selected().Subject, m.listWidth())
 	}
 	v := m.View()
 	for _, want := range []string{"Inbox summary · 2 unread · local-4b", "Needs you:", "Tanaka: Plan", "Asks you to review the plan by Friday.", "→ TODO", "TODO 1", "ARCHIVE 1", "Y: take the 2 checked", "todo ", "arch "} {
@@ -515,9 +523,25 @@ func TestMailUISummary(t *testing.T) {
 	if m.items[0].Unread != true {
 		t.Fatal("the preview marked the mail read")
 	}
-	if strings.Contains(v, "Please review by Friday.") {
-		t.Fatal("the main view shows no preview")
+	if !strings.Contains(v, "Please review by Friday.") {
+		t.Fatal("the main view previews the selected mail")
 	}
+	for _, l := range strings.Split(v, "\n") {
+		if w := ansi.StringWidth(l); w != m.width {
+			t.Fatalf("line %d wide, want %d: %q", w, m.width, ansi.Strip(l))
+		}
+	}
+	if !m.sumFocus {
+		t.Fatal("the summary has the keys at launch")
+	}
+	run(m.key("j")) // moving in the summary: the preview follows
+	if v := m.View(); m.selected().Subject != "Lunch" || !strings.Contains(v, "Lunch?") || strings.Contains(v, "Please review by Friday.") {
+		t.Fatalf("j in the summary, preview of %q:\n%s", m.selected().Subject, v)
+	}
+	if !m.items[1].Unread {
+		t.Fatal("previewing from the summary marked the mail read")
+	}
+	run(m.key("k"))
 	run(m.key("enter")) // open: the preview, its summary and step under it
 	if v := m.View(); !strings.Contains(v, "Please review by Friday.") || !strings.Contains(v, "suggested: TODO") || strings.Contains(v, "Inbox summary") {
 		t.Fatalf("open mail:\n%s", v)
@@ -678,13 +702,18 @@ func TestMailUISummaryAuto(t *testing.T) {
 		t.Fatal("shown on its own, the pane is not focused")
 	}
 	run(m.key("tab"))
-	run(m.key("j")) // j/k in the pane: through the mail summed up
-	if m.selected().Subject != "One" {
-		t.Fatalf("j in the pane: on %q", m.selected().Subject)
+	start := m.selected().Subject
+	run(m.key("j")) // j/k in the pane: through the mail summed up, round
+	if m.selected().Subject == start {
+		t.Fatalf("j in the pane stayed on %q", start)
+	}
+	run(m.key("j"))
+	if m.selected().Subject != start {
+		t.Fatalf("j past the last: on %q, want %q", m.selected().Subject, start)
 	}
 	run(m.key("k"))
-	if m.selected().Subject != "Two" {
-		t.Fatalf("k in the pane: on %q", m.selected().Subject)
+	if m.selected().Subject == start {
+		t.Fatalf("k past the first stayed on %q", start)
 	}
 	run(m.key("S"))
 	if m.sum != nil || m.sumWant {
@@ -1141,6 +1170,14 @@ func TestMailUISummaryCheckChange(t *testing.T) {
 	// listed TODO first, then ARCHIVE; j/k go in that order
 	if m.selected().Subject != "Lease" {
 		t.Fatalf("starts on %q", m.selected().Subject)
+	}
+	key("k") // round: from the first to the last
+	if m.selected().Subject != "News 2" {
+		t.Fatalf("k on the first: on %q", m.selected().Subject)
+	}
+	key("j") // and from the last to the first
+	if m.selected().Subject != "Lease" {
+		t.Fatalf("j on the last: on %q", m.selected().Subject)
 	}
 	key("j")
 	if m.selected().Subject != "News 1" {

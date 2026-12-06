@@ -237,7 +237,7 @@ func (m *mailModel) helpGroups() []helpGroup {
 	off := func(k string) bool { return pane || m.keyOff(k, it) != "" }
 	if pane { // the summary has the keys: only its own work
 		return []helpGroup{
-			{"Summary (it has the keys)", []hint{{"j/k ↓/↑", "next / previous suggestion", false}, {"y", "take the step suggested", false},
+			{"Summary (it has the keys)", []hint{{"j/k ↓/↑", "next / previous suggestion (round)", false}, {"y", "take the step suggested", false},
 				{"space", "check / uncheck a suggestion", false}, {"←/→ h/l", "change a suggestion's step", false},
 				{"a", "check / uncheck all", false}, {"Y", "take the checked steps (asks)", false},
 				{"e / t / U / X", "archive / todo / unsubscribe / spam instead", false}, {"enter", "open the mail", false},

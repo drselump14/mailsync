@@ -39,7 +39,8 @@ import (
 const mailHelp = `usage: mailsync tui [-u]
 
 Inbox reader: every account's INBOX in one list, important mail on top
-(see mailsync triage); enter opens a mail on the right.
+(see mailsync triage); the selected mail is previewed on the right (not
+marked read); enter opens it.
 
   j/k ↓/↑     move             enter open the mail on the right (q closes)
   g/G         first/last       N/P  page the open mail; J/K a line
@@ -449,11 +450,19 @@ func (m *mailModel) mainWidth() int {
 	return m.width
 }
 
-// The list takes the whole width until a mail is opened (enter); then the
-// mail is shown on the right. A mail being written takes the whole width.
+// peek: the selected mail is previewed on the right of the list from the
+// start, following the cursor (in the list or the summary), without being
+// marked read; there is room for it from 100 columns.
+func (m *mailModel) peek() bool {
+	return !m.reading && !m.attMode && m.comp == nil && m.mainWidth() >= 100
+}
+
+// The list shares the width with the mail on the right: previewed (peek)
+// or opened (enter). A narrow screen, or a mail being written, gives one
+// of them the whole width.
 func (m *mailModel) listWidth() int {
 	w := m.mainWidth()
-	if !m.reading && !m.attMode {
+	if !m.reading && !m.attMode && !m.peek() {
 		return max(10, w)
 	}
 	return max(10, min(max(40, w*2/5), w-20))
@@ -1259,6 +1268,9 @@ func (m *mailModel) View() string {
 	lb := boxOf(!m.sumFocus)
 	if listBox {
 		top := lb.top(info, m.mainWidth())
+		if m.peek() { // the box around the list; the preview beside it
+			top = lb.top(info, lw) + fill(muBase.Render(" "), pw+3, muBase)
+		}
 		if !m.sumFocus {
 			top = focusBg(top)
 		}
@@ -1280,12 +1292,12 @@ func (m *mailModel) View() string {
 		right = m.attLines(pw)
 	} else if m.sumSide() {
 		right = m.sumRight(pw, lh)
-	} else if s := m.selected(); s != nil && m.reading {
+	} else if s := m.selected(); s != nil && (m.reading || m.peek()) {
 		right = m.previewLines(s, pw)
 		m.scroll = min(m.scroll, max(0, len(right)-lh))
 		right = right[m.scroll:]
 	}
-	split := m.comp == nil && (m.attMode || m.reading)
+	split := m.comp == nil && (m.attMode || m.reading || m.peek())
 	sep := muSep.Render("│")
 	for r := 0; r < lh; r++ {
 		if sw := m.sideWidth(); sw > 0 {
@@ -1315,11 +1327,18 @@ func (m *mailModel) View() string {
 			b.WriteString(left + "\n")
 			continue
 		}
+		if listBox { // the box's border divides them already
+			b.WriteString(left + muBase.Render("  ") + fill(line, pw+1, muBase) + "\n")
+			continue
+		}
 		b.WriteString(left + muBase.Render(" ") + sep + muBase.Render(" ") + fill(line, pw, muBase) + "\n")
 	}
 	foot, fst := "q:Quit  j/k:Move  enter:Open  n:New mail  r/R:Reply/all  f:Forward  e:Archive  m:Read  A:Bulk read  i/b:Sender  U:Unsubscribe  F:Star  tab:Summary  S:Show/hide summary  /:Search  c:Change folder  B:Sidebar  u:Unread  M:neomutt", muBar
 	if listBox {
 		bot := lb.bottom(m.mainWidth())
+		if m.peek() {
+			bot = lb.bottom(lw+2) + fill(muBase.Render(" "), pw+3, muBase)
+		}
 		if !m.sumFocus {
 			bot = focusBg(bot)
 		}
@@ -1742,7 +1761,7 @@ func (m *mailModel) dropRenders() {
 // renderCmd starts rendering the selected message's HTML if needed.
 func (m *mailModel) renderCmd() tea.Cmd {
 	s := m.selected()
-	if !m.rich || m.attMode || !m.reading || m.comp != nil || s == nil {
+	if !m.rich || m.attMode || !(m.reading || m.peek()) || m.comp != nil || s == nil {
 		return nil
 	}
 	w := m.previewWidth()
