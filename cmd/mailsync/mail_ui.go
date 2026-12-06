@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
+	"image/png"
 	"log/slog"
 	"mime"
 	"os"
@@ -22,6 +24,7 @@ import (
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/ctl"
 	"github.com/drselump14/mailsync/internal/inbox"
+	"github.com/drselump14/mailsync/internal/kittyimg"
 	"github.com/drselump14/mailsync/internal/maildir"
 	"github.com/drselump14/mailsync/internal/msginfo"
 	"github.com/drselump14/mailsync/internal/newsletter"
@@ -40,7 +43,8 @@ Inbox reader: every account's INBOX in one list, important mail on top
   i / b       sender always important / always bulk (again: automatic)
   v           attachments      o    open the HTML version in the browser
   U           unsubscribe from the sender (asks first)
-  h           show the HTML version instead of the plain text (and back)
+  h           HTML mail rendered (kitty) or as text
+  I           load remote images in this mail (the sender sees it was opened)
   u           unread only      r    reload       q  quit
 
 In the attachment list: enter open (default app), s save to ~/Downloads,
@@ -104,6 +108,11 @@ func mailCmd(cfgPath string, args []string) error {
 	m.unreadOnly = *unread
 	m.reload()
 	_, err = tea.NewProgram(m, tea.WithAltScreen()).Run()
+	for _, r := range m.renders { // free the terminal's copies
+		if r.id != 0 {
+			fmt.Print(kittyimg.Delete(r.id))
+		}
+	}
 	return err
 }
 
@@ -138,9 +147,17 @@ type mailModel struct {
 	height      int
 	confirm     *newsletter.Sender // waiting for y/n to unsubscribe
 	htmlView    bool               // preview the HTML part even when there is a plain one
-	attMode     bool
-	atts        []msginfo.Attachment
-	attCur      int
+	// Inline HTML rendering (kitty + mailsync-html).
+	rich         bool   // show HTML mail rendered, as an image
+	renderer     string // mailsync-html
+	cellW, cellH int
+	renders      map[string]*rendered // by renderKey
+	remote       map[string]bool      // paths allowed to load remote content
+	nextID       uint32
+	pendingTx    string // kitty escapes to send with the next frame
+	attMode      bool
+	atts         []msginfo.Attachment
+	attCur       int
 	// tests: no daemon, no browser
 	syncFn  func(acct, folder string)
 	openFn  func(path string) error
@@ -155,6 +172,13 @@ func newMailModel(cfg *config.Config) *mailModel {
 		m.saveDir = filepath.Join(home, "Downloads")
 	}
 	m.w3m, _ = exec.LookPath("w3m")
+	m.renders, m.remote = map[string]*rendered{}, map[string]bool{}
+	if kittyimg.Supported() {
+		m.renderer = findRenderer()
+		m.cellW, m.cellH = kittyimg.CellSize()
+		m.rich = m.renderer != "" && m.cellW > 0
+	}
+	m.nextID = 0x4d5300 // "MS": ids are 24-bit (the placeholder colour)
 	m.syncFn = func(acct, folder string) {
 		ctl.Call(cfg.General.Socket, ctl.Request{Cmd: "sync", Target: acct + "/" + folder}, 3*time.Second)
 	}
@@ -165,7 +189,13 @@ type (
 	mailTick    struct{}
 	mailReadMsg struct{ path string }
 	mailBackMsg struct{ err error }
-	mailUnsub   struct {
+	mailTxDone  struct{}
+	mailRender  struct {
+		key, file string
+		rows      int
+		err       error
+	}
+	mailUnsub struct {
 		who, how string
 		err      error
 	}
@@ -346,10 +376,41 @@ func (m *mailModel) push(accts map[string]bool, folders ...string) tea.Cmd {
 func (m *mailModel) setFlash(s string, err bool) { m.flash, m.flashErr = s, err }
 
 func (m *mailModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	model, cmd := m.update(msg)
+	if rc := m.renderCmd(); rc != nil {
+		cmd = tea.Batch(cmd, rc)
+	}
+	return model, cmd
+}
+
+func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case mailRender:
+		r := m.renders[msg.key]
+		if r == nil {
+			os.Remove(msg.file)
+			return m, nil
+		}
+		r.busy, r.err = false, msg.err
+		if msg.err == nil {
+			m.nextID++
+			r.id, r.rows = m.nextID, msg.rows
+			m.pendingTx += kittyimg.Transmit(r.id, msg.file, r.cols, r.rows)
+			return m, tea.Tick(300*time.Millisecond, func(time.Time) tea.Msg { return mailTxDone{} })
+		}
+		return m, nil
+	case mailTxDone:
+		m.pendingTx = ""
+		return m, nil
 	case tea.WindowSizeMsg:
 		if msg.Width > 0 && msg.Height > 0 {
 			m.width, m.height = msg.Width, msg.Height
+		}
+		if m.rich {
+			if w, h := kittyimg.CellSize(); w > 0 && (w != m.cellW || h != m.cellH) {
+				m.cellW, m.cellH = w, h // font size changed
+				m.dropRenders()
+			}
 		}
 		m.move(0)
 	case mailTick:
@@ -469,13 +530,28 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 	case "e":
 		return m, m.archive()
 	case "h":
-		m.htmlView = !m.htmlView
 		m.preview = map[string][]string{}
-		if m.htmlView {
-			m.setFlash("showing the HTML version of mail (h: plain text)", false)
+		if m.renderer != "" && m.cellW > 0 {
+			if m.rich = !m.rich; m.rich {
+				m.setFlash("HTML mail shown rendered (h: as text)", false)
+			} else {
+				m.setFlash("HTML mail shown as text (h: rendered)", false)
+			}
+			break
+		}
+		if m.htmlView = !m.htmlView; m.htmlView {
+			m.setFlash("showing the HTML version of mail as text (h: plain text)", false)
 		} else {
 			m.setFlash("showing the plain text version when there is one", false)
 		}
+	case "I":
+		s := m.selected()
+		if s == nil || !m.rich {
+			break
+		}
+		m.remote[s.Path] = true
+		m.preview = map[string][]string{}
+		m.setFlash("loading remote images: the sender can see you opened this mail", false)
 	case "U":
 		s := m.selected()
 		if s == nil {
@@ -640,6 +716,7 @@ func (m *mailModel) View() string {
 	}
 	title := ansi.Truncate(muBar.Render("───[")+muBarHi.Render(info+" ")+muBar.Render("]"), m.width, "")
 	var b strings.Builder
+	b.WriteString(m.pendingTx)
 	b.WriteString(title + muBar.Render(strings.Repeat("─", max(0, m.width-ansi.StringWidth(title)))) + "\n")
 
 	var right []string
@@ -664,7 +741,7 @@ func (m *mailModel) View() string {
 		}
 		b.WriteString(left + muBase.Render(" ") + sep + muBase.Render(" ") + fill(line, m.width-lw-3, muBase) + "\n")
 	}
-	foot, fst := "q:Quit  j/k:Move  N/P:Page  enter:neomutt  e:Archive  m:Read  A:Bulk read  i/b:Sender  v:Attachm.  h:HTML/text  o:Browser  U:Unsubscribe  u:Unread", muBar
+	foot, fst := "q:Quit  j/k:Move  N/P:Page  enter:neomutt  e:Archive  m:Read  A:Bulk read  i/b:Sender  v:Attachm.  h:Rendered/text  I:Images  o:Browser  U:Unsubscribe  u:Unread", muBar
 	if m.attMode {
 		foot = "v/q:Back  j/k:Move  enter:Open  s:Save to ~/Downloads"
 	}
@@ -776,6 +853,26 @@ func (m *mailModel) previewLines(it *mailItem, w int) []string {
 		field("Attach", strings.Join(names, ", "), muSubj)
 	}
 	out = append(out, "")
+	if m.rich {
+		if h, _ := msginfo.HTML(data); h != "" {
+			r := m.renders[m.renderKey(it, w)]
+			switch {
+			case r == nil || r.busy:
+				return append(out, muRead.Render("rendering…")) // not cached: redrawn when done
+			case r.err == nil:
+				for i := 0; i < r.rows; i++ {
+					out = append(out, kittyimg.Row(r.id, i, r.cols))
+				}
+				if !m.remote[it.Path] {
+					out = append(out, muRead.Render("remote images are off · I loads them for this mail"))
+				}
+				m.preview[it.Path] = out
+				return out
+			default:
+				out = append(out, muErr.Render(ansi.Truncate("render: "+clean(r.err.Error()), w, "…")))
+			}
+		}
+	}
 	body := strings.ReplaceAll(d.Body, "\r", "")
 	if h, main := msginfo.HTML(data); (main || m.htmlView) && h != "" && m.w3m != "" {
 		if t, err := w3mDump(m.w3m, h, w); err == nil && strings.TrimSpace(t) != "" {
@@ -953,4 +1050,129 @@ func w3mDump(w3m, html string, w int) (string, error) {
 	cmd.Stdin = strings.NewReader(html)
 	out, err := cmd.Output()
 	return string(out), err
+}
+
+// --- inline HTML rendering ---
+
+type rendered struct {
+	id         uint32
+	cols, rows int
+	busy       bool
+	err        error
+}
+
+// findRenderer finds mailsync-html next to this binary or in PATH.
+func findRenderer() string {
+	if exe, err := os.Executable(); err == nil {
+		p := filepath.Join(filepath.Dir(exe), "mailsync-html")
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	p, _ := exec.LookPath("mailsync-html")
+	return p
+}
+
+func (m *mailModel) renderKey(it *mailItem, w int) string {
+	return fmt.Sprintf("%s|%d|%v", it.ID+"\x00"+it.Account, w, m.remote[it.Path])
+}
+
+// dropRenders forgets every rendered image (and frees it in the terminal).
+func (m *mailModel) dropRenders() {
+	for k, r := range m.renders {
+		if r.id != 0 {
+			m.pendingTx += kittyimg.Delete(r.id)
+		}
+		delete(m.renders, k)
+	}
+	m.preview = map[string][]string{}
+}
+
+// renderCmd starts rendering the selected message's HTML if needed.
+func (m *mailModel) renderCmd() tea.Cmd {
+	s := m.selected()
+	if !m.rich || m.attMode || s == nil {
+		return nil
+	}
+	w := m.previewWidth()
+	key := m.renderKey(s, w)
+	if m.renders[key] != nil {
+		return nil
+	}
+	data, err := os.ReadFile(s.Path)
+	if err != nil {
+		return nil
+	}
+	h, _ := msginfo.HTML(data)
+	if h == "" {
+		return nil
+	}
+	if len(m.renders) > 40 {
+		m.dropRenders()
+	}
+	m.renders[key] = &rendered{cols: w, busy: true}
+	h = inlineCIDs(h, msginfo.Attachments(data))
+	renderer, remote := m.renderer, m.remote[s.Path]
+	cellW, cellH := m.cellW, m.cellH
+	return func() tea.Msg {
+		file, rows, err := renderHTML(renderer, h, w, cellW, cellH, remote)
+		return mailRender{key: key, file: file, rows: rows, err: err}
+	}
+}
+
+// inlineCIDs turns cid: links to attached images into data: URLs.
+func inlineCIDs(h string, atts []msginfo.Attachment) string {
+	for _, a := range atts {
+		if a.CID == "" || !strings.HasPrefix(a.Type, "image/") {
+			continue
+		}
+		h = strings.ReplaceAll(h, "cid:"+a.CID, "data:"+a.Type+";base64,"+base64.StdEncoding.EncodeToString(a.Data))
+	}
+	return h
+}
+
+// renderHTML renders h to a PNG cols cells wide, returning the file (named
+// for kitty's t=t transfer, which deletes it) and its height in cells.
+func renderHTML(renderer, h string, cols, cellW, cellH int, remote bool) (string, int, error) {
+	scale := 1.0
+	if cellW >= 14 { // a HiDPI screen
+		scale = 2
+	}
+	args := []string{"--width", fmt.Sprint(cols * cellW), "--scale", fmt.Sprint(scale),
+		"--max-height", fmt.Sprint(kittyimg.MaxRows * cellH)}
+	if remote {
+		args = append(args, "--remote")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, renderer, args...)
+	cmd.Stdin = strings.NewReader(h)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	f, err := os.CreateTemp("", "mailsync-tty-graphics-protocol-*.png")
+	if err != nil {
+		return "", 0, err
+	}
+	cmd.Stdout = f
+	err = cmd.Run()
+	f.Close()
+	if err != nil {
+		os.Remove(f.Name())
+		if s := strings.TrimSpace(stderr.String()); s != "" {
+			err = errors.New(s)
+		}
+		return "", 0, err
+	}
+	pf, err := os.Open(f.Name())
+	if err != nil {
+		return "", 0, err
+	}
+	cfg, err := png.DecodeConfig(pf)
+	pf.Close()
+	if err != nil {
+		os.Remove(f.Name())
+		return "", 0, err
+	}
+	rows := min(kittyimg.MaxRows, (cfg.Height+cellH-1)/cellH)
+	return f.Name(), rows, nil
 }

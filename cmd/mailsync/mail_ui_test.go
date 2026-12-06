@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/drselump14/mailsync/internal/config"
+	"github.com/drselump14/mailsync/internal/msginfo"
 	"github.com/drselump14/mailsync/internal/newsletter"
 )
 
@@ -21,6 +22,7 @@ func writeRaw(t *testing.T, dir, sub, name, raw string) {
 }
 
 func TestMailUI(t *testing.T) {
+	t.Setenv("MAILSYNC_NO_IMAGES", "1")
 	root := t.TempDir()
 	cfg := &config.Config{General: config.General{StateDir: root},
 		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
@@ -100,6 +102,7 @@ func TestMailUI(t *testing.T) {
 }
 
 func TestMailUIAttachments(t *testing.T) {
+	t.Setenv("MAILSYNC_NO_IMAGES", "1")
 	root := t.TempDir()
 	cfg := &config.Config{General: config.General{StateDir: root},
 		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
@@ -145,5 +148,12 @@ func TestMailUIAttachments(t *testing.T) {
 	m.key("o")
 	if len(opened) != 2 || !strings.HasSuffix(opened[1], ".html") {
 		t.Fatalf("html open %v (%s)", opened, m.flash)
+	}
+}
+
+func TestInlineCIDs(t *testing.T) {
+	h := inlineCIDs(`<img src="cid:logo@x">`, []msginfo.Attachment{{CID: "logo@x", Type: "image/png", Data: []byte("PNG")}})
+	if h != `<img src="data:image/png;base64,UE5H">` {
+		t.Fatalf("got %s", h)
 	}
 }

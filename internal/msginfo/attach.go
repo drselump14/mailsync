@@ -17,6 +17,7 @@ type Attachment struct {
 	Name   string // file name ("" if the part has none)
 	Type   string // media type, e.g. application/pdf
 	Inline bool   // shown inside the message (e.g. a signature logo)
+	CID    string // Content-ID without <>, for cid: links in the HTML
 	Data   []byte
 }
 
@@ -66,6 +67,7 @@ func attachments(h textproto.MIMEHeader, body []byte, depth int, out *[]Attachme
 		return // body text, or an unnamed inline part
 	}
 	*out = append(*out, Attachment{Name: name, Type: ctype, Inline: disp == "inline" || (disp == "" && h.Get("Content-Id") != ""),
+		CID:  strings.Trim(h.Get("Content-Id"), "<> \t"),
 		Data: decodeRaw(h.Get("Content-Transfer-Encoding"), body)})
 }
 
