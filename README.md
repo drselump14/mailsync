@@ -244,6 +244,24 @@ With `command`, the CLI owns the model and its key (e.g. aichat's DeepSeek clien
 
 With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local model on an M1 Pro ~1–5 s (~20 s while the model loads).
 
+## Mail reader (`mailsync mail`)
+
+`mailsync mail` is a terminal inbox: every account's INBOX in one list, important mail on top (same classification as [triage](#triage-important-vs-bulk), sender overrides included), the selected message shown on the right. A message shown for 2 seconds is marked read; changes are pushed to the server through the daemon at once.
+
+| key | |
+|---|---|
+| `j`/`k`, `g`/`G` | move, first/last |
+| `N`/`P`, `J`/`K` | page / scroll the message |
+| `enter` | open in neomutt (to reply, save attachments, ...); back here when you quit it |
+| `e` | archive |
+| `m` | read / unread |
+| `A` | mark all unread bulk mail read |
+| `i` / `b` | sender always important / always bulk (press again: automatic) |
+| `u` | unread only |
+| `q` | quit |
+
+`-u` starts with unread mail only.
+
 ## Triage (important vs bulk)
 
 With `views: {triage: true}` your one inbox sorts important mail (read one by one) above bulk mail (newsletters, notifications, automated mail: mark read in a batch). The daemon classifies every INBOX message and writes `triage.muttrc` in the state directory: neomutt scores (important 10, bulk 0; never negative, since neomutt deletes mail scored at or below `$score_threshold_delete`, default -1) and an index label (`%@triage@`: `imp` / `bulk`) and an `A` macro that marks the unread bulk mail read.

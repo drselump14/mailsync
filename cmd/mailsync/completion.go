@@ -113,6 +113,7 @@ _mailsync() {
     'ctl:control the running daemon'
     'tui:live view of the daemon'
     'search:full-text search (any language, substrings)'
+    'mail:inbox reader (list + message, important first)'
     'triage:INBOX split into important and bulk; per-sender overrides'
     'newsletters:senders you can unsubscribe from (-i: interactive)'
     'ask:find mail from a question (LLM writes the searches)'
