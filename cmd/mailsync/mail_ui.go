@@ -137,7 +137,7 @@ type mailModel struct {
 	width       int
 	height      int
 	confirm     *newsletter.Sender // waiting for y/n to unsubscribe
-	htmlView    bool // preview the HTML part even when there is a plain one
+	htmlView    bool               // preview the HTML part even when there is a plain one
 	attMode     bool
 	atts        []msginfo.Attachment
 	attCur      int
