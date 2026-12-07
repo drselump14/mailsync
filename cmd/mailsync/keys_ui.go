@@ -1,9 +1,9 @@
 package main
 
 import (
-	"fmt"
 	"strings"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
@@ -120,15 +120,18 @@ type hint struct {
 }
 
 var (
-	muKey      = lipgloss.NewStyle().Foreground(c("0")).Background(c("3")).Bold(true)
-	muKeyLabel = lipgloss.NewStyle().Foreground(c("250")).Background(c("0"))
-	muKeyGap   = lipgloss.NewStyle().Background(c("0"))
-	muKeyBadge = lipgloss.NewStyle().Foreground(c("0")).Background(c("6")).Bold(true)
-	muKeyOff   = lipgloss.NewStyle().Foreground(c("240")).Background(c("235"))
-	muHelpHead = lipgloss.NewStyle().Foreground(c("6")).Background(c("233")).Bold(true)
-	muHelpText = lipgloss.NewStyle().Foreground(c("251")).Background(c("233"))
-	muHelpDim  = lipgloss.NewStyle().Foreground(c("240")).Background(c("233"))
-	muHelpBox  = lipgloss.NewStyle().Foreground(c("238")).Background(c("233"))
+	muKey        = lipgloss.NewStyle().Foreground(c("0")).Background(c("3")).Bold(true)
+	muKeyLabel   = lipgloss.NewStyle().Foreground(c("250")).Background(c("0"))
+	muKeyGap     = lipgloss.NewStyle().Background(c("0"))
+	muKeyBadge   = lipgloss.NewStyle().Foreground(c("0")).Background(c("6")).Bold(true)
+	muKeyOff     = lipgloss.NewStyle().Foreground(c("240")).Background(c("235"))
+	muHelpHead   = lipgloss.NewStyle().Foreground(c("6")).Background(c("233")).Bold(true)
+	muHelpText   = lipgloss.NewStyle().Foreground(c("251")).Background(c("233"))
+	muHelpDim    = lipgloss.NewStyle().Foreground(c("240")).Background(c("233"))
+	muHelpBox    = lipgloss.NewStyle().Foreground(c("238")).Background(c("233"))
+	muHelpSel    = lipgloss.NewStyle().Foreground(c("231")).Background(c("24")).Bold(true)
+	muHelpPrompt = lipgloss.NewStyle().Foreground(c("12")).Background(c("233")).Bold(true)
+	muHelpCursor = lipgloss.NewStyle().Background(c("250"))
 )
 
 func chip(k, label string) string {
@@ -166,7 +169,7 @@ func (m *mailModel) footHints() (string, []hint) {
 	case m.sumOn() && m.sumFocus:
 		return "SUMMARY", keep([]hint{{"y", "Take", false}, {"space", "Check", false}, {"←/→", "Change", false}, {"Y", "Take checked", false},
 			{"a", "All", false}, {"j/k", "Move", false}, {"enter", "Open", false},
-			{"e", "Archive", false}, {"t", "Todo", false}, {"U", "Unsubscribe", false}, {"X", "Spam", false},
+			{"e", "Step: archive", false}, {"t", "Step: todo", false}, {"o", "Step: open", false}, {"U", "Step: unsubscribe", false}, {"X", "Step: spam", false},
 			{"N/P", "Scroll", false}, {"tab", "List", false}, {"S", "Hide", false}, {"q", "Quit", false}})
 	}
 	hs := []hint{{"enter", "Open", false}, {"e", "Archive", false}, {"m", "Read", false}, {"t", "Todo", false}, {"F", "Star", false},
@@ -196,32 +199,17 @@ func (m *mailModel) footHints() (string, []hint) {
 	return name, n
 }
 
-// footBar draws the keys as chips that fit in w, the help key last.
+// footBar is the panel's name and the help key: the keys themselves are
+// in the help (?), searchable.
 func (m *mailModel) footBar(w int) string {
-	name, hs := m.footHints()
-	var b strings.Builder
-	used := 0
+	name, _ := m.footHints()
+	left := ""
 	if name != "" {
-		s := muKeyBadge.Render(" "+name+" ") + muKeyGap.Render(" ")
-		b.WriteString(s)
-		used += lipgloss.Width(s)
+		left = muKeyBadge.Render(" "+name+" ") + muKeyGap.Render(" ")
 	}
-	more := muKeyGap.Render(" ") + chip("?", "Keys")
-	room := w - used - lipgloss.Width(more)
-	for i, h := range hs {
-		s := chip(h.key, h.label)
-		if i > 0 {
-			s = muKeyGap.Render("  ") + s
-		}
-		if lipgloss.Width(s) > room {
-			break
-		}
-		b.WriteString(s)
-		room -= lipgloss.Width(s)
-	}
-	b.WriteString(muKeyGap.Render(strings.Repeat(" ", max(0, room))))
-	b.WriteString(more)
-	return ansi.Truncate(b.String(), w, "")
+	more := chip("?", "Keys")
+	gap := muKeyGap.Render(strings.Repeat(" ", max(0, w-lipgloss.Width(left)-lipgloss.Width(more))))
+	return ansi.Truncate(left+gap+more, w, "")
 }
 
 // ---- help (?) ----
@@ -232,6 +220,15 @@ type helpGroup struct {
 }
 
 func (m *mailModel) helpGroups() []helpGroup {
+	gs := m.keyGroups()
+	switch name, hs := m.footHints(); name {
+	case "FOLDERS", "ATTACHMENTS", "MAIL": // what the panel in front takes
+		gs = append([]helpGroup{{"Here (" + strings.ToLower(name) + ")", hs}}, gs...)
+	}
+	return gs
+}
+
+func (m *mailModel) keyGroups() []helpGroup {
 	it := m.selected()
 	pane := m.sumOn() && m.sumFocus && !m.reading
 	off := func(k string) bool { return pane || m.keyOff(k, it) != "" }
@@ -240,11 +237,11 @@ func (m *mailModel) helpGroups() []helpGroup {
 			{"Summary (it has the keys)", []hint{{"j/k ↓/↑", "next / previous suggestion (round)", false}, {"y", "take the step suggested", false},
 				{"space", "check / uncheck a suggestion", false}, {"←/→ h/l", "change a suggestion's step", false},
 				{"a", "check / uncheck all", false}, {"Y", "take the checked steps (asks)", false},
-				{"e / t / U / X", "archive / todo / unsubscribe / spam instead", false}, {"enter", "open the mail", false},
+				{"e / t / o / U / X", "set the step: archive / todo / open / unsubscribe / spam (the mail untouched until y / Y)", false}, {"enter", "open the mail", false},
 				{"N/P", "scroll the pane", false}, {"tab / esc", "keys back to the list", false}, {"S", "hide the summary", false},
 				{"q", "quit", false}}},
 			{"List keys (tab first)", []hint{{"r / R / f / n", "reply, reply all, forward, new", off("r")},
-				{"m / F", "read / unread, star", off("m")}, {"/ · c · B", "search, folder, sidebar", off("/")},
+				{"m / F", "read / unread, star", off("m")}, {"/ \\ · c · B", "search here/all, folder, sidebar", off("/")},
 				{"v · h · o · M", "attachments, HTML, browser, neomutt", off("v")}, {"i / b · A · u", "sender, bulk read, unread only", off("i")}}},
 		}
 	}
@@ -259,64 +256,169 @@ func (m *mailModel) helpGroups() []helpGroup {
 		{"Write", []hint{{"n", "new mail", false}, {"r / R", "reply / reply to all", false}, {"f", "forward", false}}},
 		{"Look", []hint{{"v", "attachments", false}, {"h", "HTML rendered / as text", false}, {"I", "remote images on/off", false},
 			{"o", "open in the browser", false}, {"M", "open in neomutt", false}}},
-		{"Find", []hint{{"/", "search all mail (from: subject: is:unread after:)", false}, {"c", "change folder", false},
+		{"Find", []hint{{"/", "search this folder (live, preview, ctrl-s: AI)", false}, {"\\", "search all mail", false}, {"c", "change folder", false},
 			{"B", "folder sidebar", false}, {"u", "unread only", false}, {"esc", "back to the Inbox", false}, {"ctrl+r", "reload", false}}},
 		{"Summary (Inbox)", []hint{{"tab", "keys to the summary / the list", !m.inInbox()}, {"S", "show / hide the summary", !m.inInbox()},
 			{"y", "take the step suggested", !m.inInbox()}, {"space", "check / uncheck a suggestion", !m.inInbox()},
-			{"←/→ h/l", "change a suggestion's step", !m.inInbox()}, {"a", "check / uncheck all", !m.inInbox()},
+			{"←/→ h/l", "change a suggestion's step", !m.inInbox()},
+			{"e t o U X", "in the summary: set the step (y / Y take it)", !m.inInbox()}, {"a", "check / uncheck all", !m.inInbox()},
 			{"Y", "take the checked steps (asks)", !m.inInbox()}}},
 	}
 }
 
-// helpView is the keys, in groups (two columns when there is room);
-// those that do nothing for the selected mail are dimmed.
-func (m *mailModel) helpView() string {
-	w, h := m.width, m.height
-	cols := 1
-	if w >= 110 {
-		cols = 2
-	}
-	colW := (w - 4) / cols
-	keyW := 12
-	var blocks [][]string
+// helpRow is one line of the help: a group's title or a key.
+type helpRow struct {
+	head string
+	h    hint
+}
+
+// helpRows lists the keys matching the help's search: every word typed
+// is in the key, its description or its group's title.
+func (m *mailModel) helpRows() (rows []helpRow, keys []int) {
+	words := strings.Fields(strings.ToLower(string(m.helpQuery)))
 	for _, g := range m.helpGroups() {
-		bl := []string{muHelpHead.Render(g.title)}
+		head := false
 		for _, k := range g.keys {
-			kst, tst := muKey, muHelpText
-			label := k.label
-			if k.off {
-				kst, tst = muKeyOff, muHelpDim
-				if pane := m.sumOn() && m.sumFocus && !m.reading; pane {
-					label += " · tab first"
-				} else {
-					label += " · not here"
+			text := strings.ToLower(g.title + " " + k.key + " " + k.label)
+			ok := true
+			for _, w := range words {
+				if !strings.Contains(text, w) {
+					ok = false
+					break
 				}
 			}
-			key := kst.Render(" " + k.key + " ")
-			pad := muHelpText.Render(strings.Repeat(" ", max(1, keyW-lipgloss.Width(key))))
-			bl = append(bl, key+pad+tst.Render(ansi.Truncate(label, colW-keyW-2, "…")))
+			if !ok {
+				continue
+			}
+			if !head {
+				rows = append(rows, helpRow{head: g.title})
+				head = true
+			}
+			keys = append(keys, len(rows))
+			rows = append(rows, helpRow{h: k})
 		}
-		blocks = append(blocks, append(bl, ""))
 	}
-	// lay the groups out top to bottom, column after column
-	var colLines [][]string
-	per := 0
-	for _, b := range blocks {
-		per += len(b)
+	return rows, keys
+}
+
+// runKey is the key a help line stands for, when it is one key ("" for
+// lines like "j/k" or "r / R" that name several).
+func runKey(k string) string {
+	if strings.ContainsAny(k, " ·") || (k != "/" && strings.Contains(k, "/")) {
+		return ""
 	}
-	per = (per + cols - 1) / cols
-	cur := []string{}
-	for _, b := range blocks {
-		if len(cur) > 0 && len(cur)+len(b) > per+2 && len(colLines) < cols-1 {
-			colLines = append(colLines, cur)
-			cur = []string{}
+	return k
+}
+
+// helpKey is the help's keys: type to search, ↑/↓ choose, enter runs the
+// key chosen, esc clears the search, then closes.
+func (m *mailModel) helpKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	_, keys := m.helpRows()
+	switch msg.Type {
+	case tea.KeyCtrlC:
+		return m, tea.Quit
+	case tea.KeyEsc:
+		if len(m.helpQuery) > 0 {
+			m.helpQuery, m.helpSel = nil, 0
+			return m, nil
 		}
-		cur = append(cur, b...)
+		m.helpOn = false
+	case tea.KeyEnter:
+		m.helpOn = false
+		if m.helpSel < len(keys) {
+			rows, _ := m.helpRows()
+			if k := runKey(rows[keys[m.helpSel]].h.key); k != "" {
+				m.helpQuery, m.helpSel = nil, 0
+				return m.key(k)
+			}
+		}
+	case tea.KeyUp, tea.KeyCtrlP, tea.KeyCtrlK:
+		if m.helpSel > 0 {
+			m.helpSel--
+		}
+	case tea.KeyDown, tea.KeyCtrlN, tea.KeyCtrlJ, tea.KeyTab:
+		if m.helpSel < len(keys)-1 {
+			m.helpSel++
+		}
+	case tea.KeyBackspace:
+		if len(m.helpQuery) > 0 {
+			m.helpQuery = m.helpQuery[:len(m.helpQuery)-1]
+			m.helpSel = 0
+		}
+	case tea.KeyCtrlU:
+		m.helpQuery, m.helpSel = nil, 0
+	case tea.KeySpace:
+		m.helpQuery = append(m.helpQuery, ' ')
+		m.helpSel = 0
+	case tea.KeyRunes:
+		if string(msg.Runes) == "?" && len(m.helpQuery) == 0 {
+			m.helpOn = false // ? again closes
+			return m, nil
+		}
+		m.helpQuery = append(m.helpQuery, msg.Runes...)
+		m.helpSel = 0
 	}
-	colLines = append(colLines, cur)
-	rows := 0
-	for _, c := range colLines {
-		rows = max(rows, len(c))
+	if !m.helpOn {
+		m.helpQuery, m.helpSel = nil, 0
+	}
+	return m, nil
+}
+
+// helpModal is the keys in a box over the screen: a search line, then the
+// keys matching it in their groups; those that do nothing for the
+// selected mail dimmed.
+func (m *mailModel) helpModal() []string {
+	w := min(m.width-4, 78)
+	inner := w - 4
+	keyW := 14
+	rows, keys := m.helpRows()
+	sel := -1
+	if m.helpSel < len(keys) {
+		sel = keys[m.helpSel]
+	}
+	pane := m.sumOn() && m.sumFocus && !m.reading
+	var body []string
+	selLine := 0
+	for i, r := range rows {
+		if r.head != "" {
+			if len(body) > 0 {
+				body = append(body, muHelpText.Render(strings.Repeat(" ", inner)))
+			}
+			body = append(body, muHelpHead.Render(ansi.Truncate(r.head, inner, "…"))+muHelpText.Render(strings.Repeat(" ", max(0, inner-lipgloss.Width(r.head)))))
+			continue
+		}
+		k := r.h
+		kst, tst := muKey, muHelpText
+		label := k.label
+		if k.off {
+			kst, tst = muKeyOff, muHelpDim
+			if pane {
+				label += " · tab first"
+			} else {
+				label += " · not here"
+			}
+		}
+		mark := muHelpText.Render("  ")
+		if i == sel {
+			tst = muHelpSel
+			mark = muHelpSel.Render("▌ ")
+			selLine = len(body)
+		}
+		key := kst.Render(" " + k.key + " ")
+		pad := tst.Render(strings.Repeat(" ", max(1, keyW-lipgloss.Width(key))))
+		text := ansi.Truncate(label, inner-keyW-2, "…")
+		line := mark + key + pad + tst.Render(text)
+		body = append(body, line+tst.Render(strings.Repeat(" ", max(0, inner-lipgloss.Width(line)))))
+	}
+	if len(rows) == 0 {
+		body = append(body, muHelpDim.Render(ansi.Truncate("no key matches", inner, "")+strings.Repeat(" ", max(0, inner-14))))
+	}
+	// the box: as tall as the keys, at most the screen less a margin
+	room := max(3, m.height-6)
+	top := 0
+	if len(body) > room {
+		top = min(max(0, selLine-room/2), len(body)-room)
+		body = body[top : top+room]
 	}
 	title := " Keys "
 	if it := m.selected(); it != nil {
@@ -324,30 +426,46 @@ func (m *mailModel) helpView() string {
 			title += "· in " + k + " "
 		}
 	}
-	var out []string
-	top := muHelpBox.Render("┌─") + muHelpHead.Render(title) + muHelpBox.Render(strings.Repeat("─", max(0, w-4-lipgloss.Width(title)))+"┐")
-	out = append(out, top)
-	for r := 0; r < rows && len(out) < h-2; r++ {
-		line := ""
-		for ci, c := range colLines {
-			cell := ""
-			if r < len(c) {
-				cell = c[r]
-			}
-			cell = ansi.Truncate(cell, colW-1, "")
-			if ci < len(colLines)-1 {
-				cell += muHelpText.Render(strings.Repeat(" ", max(0, colW-lipgloss.Width(cell))))
-			}
-			line += cell
+	line := func(s string) string {
+		return muHelpBox.Render("│ ") + ansi.Truncate(s, inner, "") + muHelpText.Render(strings.Repeat(" ", max(0, inner-lipgloss.Width(s)))) + muHelpBox.Render(" │")
+	}
+	out := []string{muHelpBox.Render("┌─") + muHelpHead.Render(title) + muHelpBox.Render(strings.Repeat("─", max(0, w-3-lipgloss.Width(title)))+"┐")}
+	q := muHelpPrompt.Render("› ") + muHelpText.Render(string(m.helpQuery)) + muHelpCursor.Render(" ")
+	if len(m.helpQuery) == 0 {
+		q = muHelpPrompt.Render("› ") + muHelpCursor.Render(" ") + muHelpDim.Render(" search the keys: archive, reply, summary…")
+	}
+	out = append(out, line(q), line(muHelpBox.Render(strings.Repeat("─", inner))))
+	for _, b := range body {
+		out = append(out, line(b))
+	}
+	hint := " ↑/↓ choose · enter runs it · esc closes "
+	if len(m.helpQuery) > 0 {
+		hint = " ↑/↓ choose · enter runs it · esc clears "
+	}
+	out = append(out, muHelpBox.Render("└─")+muHelpDim.Render(hint)+muHelpBox.Render(strings.Repeat("─", max(0, w-3-lipgloss.Width(hint)))+"┘"))
+	return out
+}
+
+// overlay draws box over the middle of the screen s.
+func overlay(s string, box []string, w, h int) string {
+	lines := strings.Split(s, "\n")
+	for len(lines) < h {
+		lines = append(lines, "")
+	}
+	bw := 0
+	for _, b := range box {
+		bw = max(bw, lipgloss.Width(b))
+	}
+	x, y := max(0, (w-bw)/2), max(0, (h-len(box))/2)
+	for i, b := range box {
+		if y+i >= len(lines) {
+			break
 		}
-		line = ansi.Truncate(line, w-4, "")
-		out = append(out, muHelpBox.Render("│ ")+line+muHelpText.Render(strings.Repeat(" ", max(0, w-4-lipgloss.Width(line))))+muHelpBox.Render(" │"))
+		l := lines[y+i]
+		left := ansi.Truncate(l, x, "")
+		left += strings.Repeat(" ", max(0, x-lipgloss.Width(left)))
+		right := ansi.TruncateLeft(l, x+bw, "")
+		lines[y+i] = left + "\x1b[0m" + b + "\x1b[0m" + right
 	}
-	for len(out) < h-1 {
-		out = append(out, muHelpBox.Render("│")+muHelpText.Render(strings.Repeat(" ", max(0, w-2)))+muHelpBox.Render("│"))
-	}
-	out = append(out, muHelpBox.Render("└"+strings.Repeat("─", max(0, w-2))+"┘"))
-	hint := fmt.Sprintf(" any key closes · %s ", "dimmed: does nothing for the selected mail")
-	out[len(out)-1] = muHelpBox.Render("└─") + muHelpDim.Render(hint) + muHelpBox.Render(strings.Repeat("─", max(0, w-4-lipgloss.Width(hint)))+"┘")
-	return strings.Join(out, "\n")
+	return strings.Join(lines, "\n")
 }

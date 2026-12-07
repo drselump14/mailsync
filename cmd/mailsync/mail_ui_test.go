@@ -1105,9 +1105,6 @@ func TestMailUIArchiveInboxOnly(t *testing.T) {
 	m := newMailModel(cfg)
 	m.width, m.height = 140, 30
 	m.reload()
-	if !strings.Contains(ansi.Strip(m.View()), " e  Archive") {
-		t.Fatal("the Inbox footer offers e")
-	}
 	path := filepath.Join(sent, "cur", "1,U=1:2,S")
 	m.query, m.queryTitle = `account:w folder:Sent`, "Sent"
 	m.results = []mailItem{{Message: inbox.Message{ID: "s@x", Subject: "Sent one", Account: "w", Path: path}, folder: "Sent"}}
@@ -1263,7 +1260,7 @@ func TestMailUISummaryKeysOnly(t *testing.T) {
 	path := m.selected().Path
 	for _, k := range []string{"r", "R", "f", "n", "m", "F", "/", "c", "B", "v", "M", "i", "b", "A", "u", "g", "G"} {
 		_, cmd := m.key(k)
-		if m.comp != nil || m.pick || m.typing || m.sideOn || m.attMode || m.selected().Path != path || !m.sumFocus {
+		if m.comp != nil || m.pick || m.sideOn || m.attMode || m.selected().Path != path || !m.sumFocus {
 			t.Fatalf("%s acted with the summary focused", k)
 		}
 		if cmd != nil {
@@ -1282,6 +1279,7 @@ func TestMailUISummaryKeysOnly(t *testing.T) {
 			t.Fatalf("%s does not quit", k)
 		}
 	}
+	m.height = 60
 	m.key("?")
 	if h := ansi.Strip(m.View()); !strings.Contains(h, "Summary (it has the keys)") || !strings.Contains(h, "tab first") {
 		t.Fatalf("help in the summary:\n%s", h)
@@ -1291,5 +1289,76 @@ func TestMailUISummaryKeysOnly(t *testing.T) {
 	run(m.key("F"))
 	if !flagged(m.selected()) {
 		t.Fatal("F in the list stars")
+	}
+}
+
+func TestMailUISummaryQuickStepHiddenPane(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": "Action: archive\nSummary: A note."}}}})
+	}))
+	defer srv.Close()
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Summary: config.Summary{Endpoint: srv.URL + "/v1", Model: "m"},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: ".",
+			ArchiveFolder: "Archive", PushDeletes: true, PushNew: true}}}
+	in := filepath.Join(root, "w", "INBOX")
+	writeRaw(t, in, "new", "1,U=1", "Message-ID: <a@x>\nFrom: A <a@x>\nSubject: One\nDate: Fri, 04 Dec 2026 10:00:00 +0900\n\none\n")
+	writeRaw(t, in, "new", "2,U=2", "Message-ID: <b@x>\nFrom: B <b@x>\nSubject: Two\nDate: Thu, 03 Dec 2026 10:00:00 +0900\n\ntwo\n")
+	m := newMailModel(cfg)
+	m.width, m.height = 140, 30
+	m.sumWant = true
+	m.reload()
+	run := func(_ tea.Model, cmd tea.Cmd) {
+		for cmd != nil {
+			_, cmd = m.Update(cmd())
+		}
+	}
+	run(m, m.sumAuto())
+	run(m.key("tab"))
+
+	// e/t/o/U/X in the pane set the step, not touching the mail, and move on.
+	first := m.selected().Subject
+	run(m.key("t"))
+	if _, r := m.sumRowIn(&m.items[0]); r == nil || r.action() != summary.Todo || !r.changed() {
+		t.Fatalf("t: todo: %+v", r)
+	}
+	if m.selected().Subject == first {
+		t.Fatal("t stays on the mail")
+	}
+	run(m.key("e")) // the step suggested: no change
+	if _, r := m.sumRowIn(&m.items[1]); r == nil || r.changed() {
+		t.Fatalf("e: archive, as suggested: %+v", r)
+	}
+	if len(m.all) != 2 || strings.Contains(m.all[0].Path, ",F") {
+		t.Fatalf("the pane changed the mail: %d left, %s", len(m.all), m.all[0].Path)
+	}
+
+	// Pane hidden: an open mail still has its summary, and y takes it.
+	run(m.key("S"))
+	if m.sum != nil {
+		t.Fatal("S hides the pane")
+	}
+	m.move(-len(m.items))
+	run(m.key("enter"))
+	if !m.reading || !m.sumSide() {
+		t.Fatal("open mail without the pane: no summary beside it")
+	}
+	run(m, m.sumAuto())
+	if v := m.View(); !strings.Contains(v, "suggested: ARCHIVE") {
+		t.Fatalf("no step under the preview:\n%s", v)
+	}
+	run(m.key("y"))
+	if len(m.all) != 1 || !strings.Contains(m.flash, "rchiv") {
+		t.Fatalf("y did not archive: %d left, %q", len(m.all), m.flash)
+	}
+
+	// S from an open mail: back to the list, the pane shown and focused.
+	if !m.reading {
+		run(m.key("enter"))
+	}
+	run(m.key("S"))
+	if m.reading || !m.sumOn() || !m.sumFocus {
+		t.Fatalf("S from a mail: reading=%v on=%v focus=%v", m.reading, m.sumOn(), m.sumFocus)
 	}
 }

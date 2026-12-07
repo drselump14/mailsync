@@ -31,6 +31,7 @@ import (
 	"github.com/drselump14/mailsync/internal/maildir"
 	"github.com/drselump14/mailsync/internal/msginfo"
 	"github.com/drselump14/mailsync/internal/newsletter"
+	"github.com/drselump14/mailsync/internal/searchui"
 	"github.com/drselump14/mailsync/internal/summary"
 	"github.com/drselump14/mailsync/internal/todoist"
 	"github.com/drselump14/mailsync/internal/views"
@@ -56,10 +57,14 @@ marked read); enter opens it.
               a local model (Osaurus) sums up the unread mail: an overview
               and the next steps; focused, j/k move, y takes the selected
               mail's step (arch/open/todo/unsb/spam), space checks/unchecks it,
-              ←/→ (h/l) changes its step, a checks/unchecks all, Y takes the
+              ←/→ (h/l) changes its step, e/t/o/U/X set it at once (archive,
+              todo, open, unsubscribe, spam), a checks/unchecks all, Y takes the
               checked steps at once (asks; Y again: yes); while focused the
-              list's mail keys do nothing (q quits), e archive, t todo (flag + read), enter open (its summary
-              under the preview), U unsubscribe, X spam; S hides it;
+              list's mail keys do nothing (q quits); in the pane only y/Y touch
+              the mail, enter opens it (its summary under the preview, where
+              e archive, t todo, U unsubscribe, X spam act at once); S hides it; an open
+              Inbox mail shows its summary, pane hidden or not (y takes the
+              step), and S there goes back to the list with the pane;
               Inbox only: other folders and searches have no summary
   X           mark as spam: moved to the spam folder on the server (asks)
 Keys that make no sense where the mail is do nothing and are not offered:
@@ -71,11 +76,15 @@ archive outside the Inbox, unsubscribe/spam/sender (i, b) on your own mail
   h           HTML mail rendered (kitty) or as text
 A mail is marked read when it is opened (or moved to while one is open).
   I           remote images on/off for this mail (default: mail.remote_images)
-  /           search all mail (from: subject: is:unread after:...); esc: back
+  /           search this folder (the INBOX from the Inbox) on neomutt's search
+              screen (live results, preview, ctrl-s: AI mode); enter lists
+              the results; esc: back
+  \           the same, all mail
   c / C       change folder: a picker (j/k, enter; i or / filters), unread first;
               B shows/hides the folder sidebar
   tab         switch the keys between the list and the summary pane
-  ?           every key, grouped; the footer shows the ones that fit
+  ?           the keys in a box: type to search, ↑/↓ choose, enter runs it,
+              esc clears the search, then closes
   n           new mail         r/R  reply / reply to all
   f           forward          ctrl+r reload
   u           unread only      q    quit
@@ -209,8 +218,6 @@ type mailModel struct {
 	nextID       uint32
 	pendingTx    string // kitty escapes to send with the next frame
 	// Search (/): results from the full-text index replace the list.
-	typing  bool   // the search prompt is open
-	input   []rune // what is typed
 	query   string // the search shown ("" = the inbox)
 	results []mailItem
 	idx     *index.Index
@@ -225,9 +232,18 @@ type mailModel struct {
 	sideTop    int
 	sideOpen   int    // entry shown in the list (0 = Inbox, -1 = a search)
 	queryTitle string // the open folder's name ("" = a typed search)
-	ticks      int
-	total      int  // the open folder's size (-1: unknown)
-	loading    bool // a further page is on its way
+
+	searchNewest bool           // the search is sorted newest first (the search UI's toggle)
+	searchAI     bool           // the list is AI mode's pick: not searched again
+	pickPath     string         // select this mail when the search comes back
+	searchTyped  string         // the search as typed (query adds its scope)
+	searchScope  string         // the folder's query the search is limited to ("" = all mail)
+	searchLabel  string         // that folder's name
+	asker        searchui.Asker // AI mode of the search UI (nil: none)
+	askOnce      bool           // asker was set up
+	ticks        int
+	total        int  // the open folder's size (-1: unknown)
+	loading      bool // a further page is on its way
 	// Folder picker (C), like wtui's chat search: a centred list, unread
 	// first, that opens in normal mode (j/k) and filters after i, a or /.
 	pick          bool
@@ -245,7 +261,9 @@ type mailModel struct {
 	sumTried      string             // the list a summary was last tried for (nothing to sum up: not again)
 	sumScroll     int                // the inbox summary pane, scrolled (N/P)
 	sumCurLine    int                // the steps line of the selected mail (-1: none), to keep it in sight
-	helpOn        bool               // ? : the keys, full screen (any key closes)
+	helpOn        bool               // ? : the keys in a searchable box
+	helpQuery     []rune             // what is typed in it
+	helpSel       int                // the key chosen (of those matching)
 	sumFocus      bool               // the pane has the keys (S), as the sidebar with tab
 	sumFocusFirst bool               // focus the pane when it first shows (at launch)
 	confirmBatch  *sumBatch          // Y: waiting for which suggestions to take at once
@@ -620,6 +638,8 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.search(m.query, m.queryTitle != ""))
 		}
 		return m, tea.Batch(cmds...)
+	case mailSearched:
+		return m, m.searched(msg)
 	case mailFound:
 		if msg.query != m.query {
 			return m, nil // an older search
@@ -651,6 +671,10 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.cur, m.top = 0, 0
 		m.filter()
+		if m.pickPath != "" {
+			m.selectPath(m.pickPath)
+			m.pickPath = ""
+		}
 		return m, m.readLater()
 	case mailTxDone:
 		m.pendingTx = ""
@@ -803,11 +827,7 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		if m.helpOn {
-			m.helpOn = false
-			return m, nil
-		}
-		if m.typing {
-			return m.typeKey(msg)
+			return m.helpKey(msg)
 		}
 		if m.pick {
 			return m.pickKey(msg)
@@ -858,9 +878,10 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 	switch k {
 	case "q", "ctrl+c":
 		return m, tea.Quit
-	case "/":
-		m.typing, m.input = true, []rune(m.query)
-		return m, nil
+	case "/": // the search UI neomutt has (mailsync search -i), in this folder
+		return m, m.openSearch(true)
+	case "\\": // the same, all mail
+		return m, m.openSearch(false)
 	case "esc":
 		if m.query != "" {
 			m.backToInbox()
@@ -882,6 +903,17 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		if !m.inInbox() {
 			m.setFlash("the summary is for the Inbox only", false)
 			return m, nil
+		}
+		if m.reading { // from an open mail: back to the list with the pane, not hidden
+			m.reading, m.preview, m.scroll = false, map[string][]string{}, 0
+			m.sumWant = true
+			if m.sum != nil {
+				m.sumFocus = true
+				return m, nil
+			}
+			cmd := m.startSummary(false)
+			m.sumFocus = m.sum != nil
+			return m, cmd
 		}
 		if m.sum != nil {
 			m.sum, m.sumScroll, m.sumWant, m.sumFocus = nil, 0, false, false
@@ -1228,9 +1260,14 @@ func (m *mailModel) override(cat newsletter.Category) tea.Cmd {
 // --- view ---
 
 func (m *mailModel) View() string {
+	v := m.view()
 	if m.helpOn {
-		return m.helpView()
+		v = overlay(v, m.helpModal(), m.width, m.height)
 	}
+	return v
+}
+
+func (m *mailModel) view() string {
 	if m.pick {
 		return m.pickTx() + m.pickView()
 	}
@@ -1246,7 +1283,14 @@ func (m *mailModel) View() string {
 	}
 	info := fmt.Sprintf(" Inbox: %d messages (%d unread, %d important)", len(m.all), nUnread, nImp)
 	if m.query != "" {
-		info = fmt.Sprintf(" Search: %s · %d found", m.query, len(m.results))
+		shown := m.query
+		if m.searchTyped != "" {
+			shown = m.searchTyped
+			if m.searchLabel != "" {
+				shown += " in " + m.searchLabel
+			}
+		}
+		info = fmt.Sprintf(" Search: %s · %d found", shown, len(m.results))
 		if m.queryTitle != "" {
 			n := m.total
 			if n < len(m.results) {
@@ -1355,7 +1399,7 @@ func (m *mailModel) View() string {
 			b.WriteString(l + "\n")
 		}
 		if m.sumFocus {
-			foot = "SUMMARY ▸ y:Take  space:Check  ←/→:Change  Y:Take checked  e:Archive  t:Todo  U:Unsubscribe  X:Spam  enter:Open  j/k:Move  N/P:Scroll  tab/esc:List  S:Hide  q:Quit"
+			foot = "SUMMARY ▸ y:Take  space:Check  e/t/o/U/X:Set step  ←/→:Change  Y:Take checked  enter:Open  j/k:Move  N/P:Scroll  tab/esc:List  S:Hide  q:Quit"
 		} else {
 			foot = "LIST ▸ " + foot
 		}
@@ -1375,9 +1419,6 @@ func (m *mailModel) View() string {
 	if m.sideFocus {
 		foot = "folders: j/k:Move  enter:Open  tab/esc:Back to the list  B:Hide"
 	}
-	if m.typing {
-		m.flash, m.flashErr = "/"+string(m.input)+"█   enter: search all mail · esc: cancel · from: subject: is:unread after:2026-01-01", false
-	}
 	if b := m.confirmRead; b != nil {
 		m.flash, m.flashErr = fmt.Sprintf("Mark all %d unread mails in %s read? (changes Gmail/the server too) y/n", len(b.paths), b.title), false
 	}
@@ -1394,7 +1435,7 @@ func (m *mailModel) View() string {
 	if m.comp != nil {
 		m.flash, m.flashErr = m.composeFoot()
 	}
-	if m.flash == "" && !m.typing {
+	if m.flash == "" {
 		_ = foot
 		b.WriteString(m.footBar(m.width))
 		return b.String()
@@ -1858,45 +1899,13 @@ func (m *mailModel) remoteOn(path string) bool {
 
 // --- search ---
 
-func (m *mailModel) typeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	m.flash = ""
-	switch msg.Type {
-	case tea.KeyEsc, tea.KeyCtrlC:
-		m.typing = false
-	case tea.KeyEnter:
-		m.typing = false
-		q := strings.TrimSpace(string(m.input))
-		if q == "" {
-			m.backToInbox()
-			return m, nil
-		}
-		m.query, m.queryTitle, m.sideOpen = q, "", -1
-		m.setFlash("searching…", false)
-		return m, m.search(q, false)
-	case tea.KeyBackspace:
-		if len(m.input) > 0 {
-			m.input = m.input[:len(m.input)-1]
-		}
-	case tea.KeyCtrlU:
-		m.input = nil
-	case tea.KeyCtrlW:
-		t := strings.TrimRight(string(m.input), " ")
-		if i := strings.LastIndex(t, " "); i >= 0 {
-			m.input = []rune(t[:i+1])
-		} else {
-			m.input = nil
-		}
-	case tea.KeySpace:
-		m.input = append(m.input, ' ')
-	case tea.KeyRunes:
-		m.input = append(m.input, msg.Runes...)
-	}
-	return m, nil
-}
-
 // search queries the full-text index (with semantic search when it is set
 // up, as mailsync search does).
 func (m *mailModel) search(q string, newest bool) tea.Cmd {
+	if !newest && m.searchAI {
+		return nil // AI mode's list: the question is no search
+	}
+	sortNew := m.searchNewest
 	return func() tea.Msg {
 		x, err := m.openIndex()
 		if err == nil && !newest {
@@ -1921,7 +1930,7 @@ func (m *mailModel) search(q string, newest bool) tea.Cmd {
 				total = n
 			}
 		} else {
-			rs, err = x.SearchSorted(ctx, q, 300, false)
+			rs, err = x.SearchSorted(ctx, q, 300, sortNew)
 		}
 		if err != nil {
 			return mailFound{query: q, err: err}
@@ -2061,6 +2070,8 @@ func folderLabel(f string) string {
 
 func (m *mailModel) backToInbox() {
 	m.query, m.queryTitle, m.results, m.sideOpen = "", "", nil, 0
+	m.searchNewest, m.searchAI = false, false
+	m.searchTyped, m.searchScope, m.searchLabel = "", "", ""
 	m.cur, m.top = 0, 0
 	m.filter()
 }
@@ -2077,6 +2088,8 @@ func (m *mailModel) openSide(i int) tea.Cmd {
 		return m.readLater()
 	}
 	m.query, m.queryTitle, m.results = e.query, e.label, nil
+	m.searchNewest, m.searchAI = false, false
+	m.searchTyped, m.searchScope, m.searchLabel = "", "", ""
 	m.cur, m.top = 0, 0
 	m.filter()
 	m.setFlash("loading "+e.label+"…", false)

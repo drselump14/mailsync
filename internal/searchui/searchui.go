@@ -43,6 +43,9 @@ type Options struct {
 	// KeepOpen: ctrl-o opens the message and keeps searching (when the UI
 	// runs beside the mail client rather than in place of it).
 	KeepOpen bool
+	// Scope names what is searched when it is not all mail (e.g. a
+	// folder); shown in the prompt. Search and Ask apply it.
+	Scope string
 }
 
 var (
@@ -577,9 +580,13 @@ func (m *model) View() string {
 	default:
 		line.WriteString(sCursor.Render(" "))
 	}
-	prompt := sPrompt.Render("search›")
+	in := ""
+	if m.opt.Scope != "" {
+		in = " in " + m.opt.Scope
+	}
+	prompt := sPrompt.Render("search" + in + "›")
 	if m.ai {
-		prompt = sAIPrompt.Render("ask AI›")
+		prompt = sAIPrompt.Render("ask AI" + in + "›")
 	}
 	b.WriteString(ansi.Truncate(mode+" "+prompt+" "+line.String(), w, "…") + "\n")
 

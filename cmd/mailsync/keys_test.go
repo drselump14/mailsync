@@ -49,10 +49,8 @@ func TestMailUIKeysByFolder(t *testing.T) {
 		return lines[len(lines)-1]
 	}
 	f := foot()
-	for _, want := range []string{" e  Archive", " U  Unsubscribe", " X  Spam", " i/b  Sender", " t  Todo", " ?  Keys"} {
-		if !strings.Contains(f, want) {
-			t.Errorf("Inbox footer lacks %q: %s", want, f)
-		}
+	if !strings.Contains(f, " ?  Keys") || strings.Contains(f, "Archive") || strings.Contains(f, "Reply") {
+		t.Errorf("the footer is the help key only: %s", f)
 	}
 	if w := ansi.StringWidth(strings.Split(m.View(), "\n")[len(strings.Split(m.View(), "\n"))-1]); w > m.width {
 		t.Fatalf("footer wider than the screen: %d", w)
@@ -63,15 +61,6 @@ func TestMailUIKeysByFolder(t *testing.T) {
 	m.query, m.queryTitle = `account:w folder:Sent`, "Sent"
 	m.results = []mailItem{{Message: inbox.Message{ID: "s@x", Subject: "Mine", Account: "w", Path: path}, folder: "Sent"}}
 	m.filter()
-	f = foot()
-	for _, not := range []string{"Archive", "Unsubscribe", "Spam", "Sender"} {
-		if strings.Contains(f, not) {
-			t.Errorf("Sent footer offers %q: %s", not, f)
-		}
-	}
-	if !strings.Contains(f, " t  Todo") || !strings.Contains(f, " F  Star") || !strings.Contains(f, " r  Reply") {
-		t.Errorf("Sent footer lost keys that work there: %s", f)
-	}
 	for _, k := range []string{"U", "X", "i", "b", "e"} {
 		m.key(k)
 		if m.flash == "" || m.confirm != nil || m.confirmSpam != nil {
@@ -101,10 +90,20 @@ func TestMailUIKeysByFolder(t *testing.T) {
 		t.Fatalf("m in a folder pushed %v", pushed)
 	}
 
-	// ? : every key, those that do nothing here dimmed; any key closes
+	// ? : the keys in a box, searchable; those that do nothing here dimmed
+	m.height = 60
+	typ := func(s string) {
+		for _, r := range s {
+			if r == ' ' {
+				m.Update(tea.KeyMsg{Type: tea.KeySpace})
+			} else {
+				m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+			}
+		}
+	}
 	m.key("?")
 	h := ansi.Strip(m.View())
-	for _, want := range []string{"Keys · in sent", "Move", "Mail", "Write", "Find", "unsubscribe (asks) · not here", "star / unstar"} {
+	for _, want := range []string{"Keys · in sent", "Move", "Mail", "Write", "Find", "unsubscribe (asks) · not here", "star / unstar", "Mine"} {
 		if !strings.Contains(h, want) {
 			t.Errorf("help lacks %q:\n%s", want, h)
 		}
@@ -114,8 +113,39 @@ func TestMailUIKeysByFolder(t *testing.T) {
 			t.Fatalf("help line wider than the screen: %q", ansi.Strip(l))
 		}
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	typ("unsub")
+	h = ansi.Strip(m.View())
+	if !strings.Contains(h, "unsubscribe (asks)") || strings.Contains(h, "reply / reply to all") || !strings.Contains(h, "› unsub") {
+		t.Fatalf("search unsub:\n%s", h)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc}) // clears the search
+	if !m.helpOn || len(m.helpQuery) != 0 {
+		t.Fatal("esc clears the search first")
+	}
+	typ("nothing like this")
+	if !strings.Contains(ansi.Strip(m.View()), "no key matches") {
+		t.Fatal("no match not said")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if m.helpOn {
-		t.Fatal("any key closes the help")
+		t.Fatal("esc closes the help")
+	}
+
+	// enter runs the key chosen: star / unstar
+	m.key("?")
+	typ("star unstar")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.helpOn || !strings.Contains(m.selected().Path, "F") {
+		t.Fatalf("enter on F did not star: help %v, %s", m.helpOn, m.selected().Path)
+	}
+}
+
+func TestRunKey(t *testing.T) {
+	for k, want := range map[string]string{"F": "F", "/": "/", "\\": "\\", "enter": "enter", "ctrl+r": "ctrl+r",
+		"j/k ↓/↑": "", "g/G": "", "r / R": "", "N/P · J/K": "", "ctrl+d/u": ""} {
+		if got := runKey(k); got != want {
+			t.Errorf("runKey(%q) = %q, want %q", k, got, want)
+		}
 	}
 }

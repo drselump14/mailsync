@@ -149,25 +149,7 @@ func isearchLoop(ctx context.Context, cfg *config.Config, muttrc string, o isear
 		defer m.Close()
 		x.Embedder = m
 	}
-	// AI mode (ctrl-s): the LLM is set up once; its key command (if any)
-	// runs when the UI starts, not on every question.
-	var asker searchui.Asker
-	if llm, _, err := askLLM(ctx, cfg, "", ""); err == nil {
-		accounts := accountNames(cfg)
-		asker = func(ctx context.Context, question string) ([]string, []index.Result, int, error) {
-			f, err := ask.Find(ctx, llm, x, question, accounts, 100, time.Now())
-			if err != nil {
-				return nil, nil, 0, err
-			}
-			searches := f.Searches
-			if f.Fallback {
-				searches = []string{"(as typed) " + question}
-			}
-			return searches, f.Results, f.Core, nil
-		}
-	} else {
-		isearchLog(cfg, "ai mode off: %v", err)
-	}
+	asker := searchAsker(ctx, cfg, x)
 	target, to := os.Getenv("MAILSYNC_NEOMUTT_WINDOW"), os.Getenv("MAILSYNC_KITTY_TO")
 	terminal := !o.inner && !o.fromMutt // from a shell: open neomutt ourselves
 	var chosenID string
@@ -372,4 +354,27 @@ func showCmd(args []string) error {
 	fmt.Println()
 	fmt.Println(mark(d.Body))
 	return nil
+}
+
+// searchAsker is AI mode (ctrl-s) of the search UI: the LLM (mailsync ask,
+// which sees the question only, no mail) writes the searches. It is set
+// up once; nil when no LLM is configured.
+func searchAsker(ctx context.Context, cfg *config.Config, x *index.Index) searchui.Asker {
+	llm, _, err := askLLM(ctx, cfg, "", "")
+	if err != nil {
+		isearchLog(cfg, "ai mode off: %v", err)
+		return nil
+	}
+	accounts := accountNames(cfg)
+	return func(ctx context.Context, question string) ([]string, []index.Result, int, error) {
+		f, err := ask.Find(ctx, llm, x, question, accounts, 100, time.Now())
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		searches := f.Searches
+		if f.Fallback {
+			searches = []string{"(as typed) " + question}
+		}
+		return searches, f.Results, f.Core, nil
+	}
 }
