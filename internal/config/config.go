@@ -595,7 +595,8 @@ func expand(p string) string {
 
 // Summary is the S key of mailsync tui: a local LLM sums up unread mail.
 // The mail's text goes to Endpoint, so keep it a model on this machine.
-// SummaryEndpoint is another model to sum up with (summary.fallback).
+// SummaryEndpoint is another model to sum up with (summary.fallback,
+// summary.fallbacks).
 type SummaryEndpoint struct {
 	Endpoint string `toml:"endpoint" yaml:"endpoint"`
 	Model    string `toml:"model" yaml:"model"`
@@ -626,6 +627,9 @@ type Summary struct {
 	// that is off, asleep or gaming), e.g. Osaurus on this Mac. Its
 	// summaries are kept apart (by model), so they are not asked again.
 	Fallback SummaryEndpoint `toml:"fallback" yaml:"fallback"`
+	// Fallbacks: more endpoints, tried in order after Fallback (e.g. the
+	// PC's CPU-only model while a game has the GPU, then the Mac).
+	Fallbacks []SummaryEndpoint `toml:"fallbacks" yaml:"fallbacks"`
 	// Auto: the daemon sums up new unread INBOX mail after each sync, so
 	// S opens with the lines ready; default true. It does nothing while
 	// the endpoint is not running.

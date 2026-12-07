@@ -62,8 +62,10 @@ func New(cfg config.Summary, cachePath string) *Summer {
 		ep = DefaultEndpoint
 	}
 	s.ends = append(s.ends, &backend{endpoint: ep, model: cfg.Model, parallel: cfg.Parallel, reasoning: cfg.Reasoning})
-	if f := cfg.Fallback; f.Endpoint != "" {
-		s.ends = append(s.ends, &backend{endpoint: f.Endpoint, model: f.Model, parallel: f.Parallel, reasoning: f.Reasoning})
+	for _, f := range append([]config.SummaryEndpoint{cfg.Fallback}, cfg.Fallbacks...) {
+		if f.Endpoint != "" {
+			s.ends = append(s.ends, &backend{endpoint: f.Endpoint, model: f.Model, parallel: f.Parallel, reasoning: f.Reasoning})
+		}
 	}
 	return s
 }

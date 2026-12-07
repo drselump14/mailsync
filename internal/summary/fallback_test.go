@@ -133,3 +133,37 @@ func TestSummerReasoning(t *testing.T) {
 		t.Fatalf("reasoning_effort sent: %v", got)
 	}
 }
+
+// Fallbacks are tried in order: the PC's GPU model, its CPU model while a
+// game runs, then the Mac when the PC is off.
+func TestSummerFallbacks(t *testing.T) {
+	serve := func(name string, calls *atomic.Int32) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": "Action: archive\nSummary: From the " + name + "."}}}})
+		}))
+	}
+	var cpuCalls, macCalls atomic.Int32
+	gpu := httptest.NewServer(http.NotFoundHandler())
+	gpu.Close() // gaming: the GPU model is stopped
+	cpu := serve("CPU", &cpuCalls)
+	defer cpu.Close()
+	mac := serve("Mac", &macCalls)
+	defer mac.Close()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "m")
+	os.WriteFile(p, []byte("From: A <a@x>\nSubject: S\n\nbody\n"), 0o644)
+	s := New(config.Summary{Endpoint: gpu.URL + "/v1", Model: "gpu-model",
+		Fallbacks: []config.SummaryEndpoint{{Endpoint: cpu.URL + "/v1", Model: "cpu-model"}, {Endpoint: mac.URL + "/v1", Model: "mac-model"}}},
+		filepath.Join(dir, "c.json"))
+	l, err := s.Mail(context.Background(), "m1", p)
+	if err != nil || l.Text != "From the CPU." || macCalls.Load() != 0 || s.Model() != "cpu-model" {
+		t.Fatalf("gaming: %+v %v, mac %d, model %s", l, err, macCalls.Load(), s.Model())
+	}
+	cpu.Close() // the PC off
+	os.WriteFile(p, []byte("From: A <a@x>\nSubject: T\n\nother\n"), 0o644)
+	l, err = s.Mail(context.Background(), "m2", p)
+	if err != nil || l.Text != "From the Mac." {
+		t.Fatalf("PC off: %+v %v", l, err)
+	}
+}
