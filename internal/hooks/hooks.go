@@ -39,7 +39,8 @@ type Change struct {
 type Runner struct {
 	nm       config.Notmuch
 	ps       config.Postsync
-	seenPath string // notified Message-IDs ("" = no dedupe)
+	seenPath string   // notified Message-IDs ("" = no dedupe)
+	ownApps  []string // mailsync's own notifier (notifier/build.sh): where to look
 	log      *slog.Logger
 	mu       sync.Mutex // one notmuch writer at a time
 	trig     chan Change
@@ -53,6 +54,10 @@ func New(nm config.Notmuch, ps config.Postsync, stateDir string, log *slog.Logge
 	r := &Runner{nm: nm, ps: ps, log: log, trig: make(chan Change, 64)}
 	if stateDir != "" {
 		r.seenPath = filepath.Join(stateDir, "notified.json")
+	}
+	r.ownApps = []string{filepath.Join("/Applications", OwnNotifier)}
+	if home, err := os.UserHomeDir(); err == nil {
+		r.ownApps = append(r.ownApps, filepath.Join(home, ".local/state/mailsync", OwnNotifier))
 	}
 	return r
 }
@@ -299,12 +304,30 @@ func orDash(s string) string {
 	return s
 }
 
+// OwnNotifier is mailsync's own terminal-notifier, with the mailsync name
+// and icon, built by notifier/build.sh into ~/.local/state/mailsync with a
+// symlink in /Applications (looked for there first).
+const OwnNotifier = "mailsync-notifier.app/Contents/MacOS/terminal-notifier"
+
+// notifier is the command to notify with: for the default
+// (terminal-notifier), mailsync's own build when there is one.
+func (r *Runner) notifier() string {
+	if r.ps.Notifier == "terminal-notifier" {
+		for _, p := range r.ownApps {
+			if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
+				return p
+			}
+		}
+	}
+	return r.ps.Notifier
+}
+
 // Note shows a notification with the configured notifier.
 func (r *Runner) Note(ctx context.Context, n Note) error {
 	if r == nil || r.ps.Notifier == "none" {
 		return nil
 	}
-	bin := r.ps.Notifier
+	bin := r.notifier()
 	if bin != "osascript" {
 		if _, err := exec.LookPath(bin); err != nil {
 			if bin != "terminal-notifier" {
@@ -379,7 +402,7 @@ func (r *Runner) exec(ctx context.Context, env []string, name string, args ...st
 func (r *Runner) Check(ctx context.Context, maildirs map[string]string) []string {
 	var warns []string
 	if r.ps.NotifyEnabled() && r.ps.Notifier != "osascript" {
-		if _, err := exec.LookPath(r.ps.Notifier); err != nil {
+		if _, err := exec.LookPath(r.notifier()); err != nil {
 			if r.ps.Notifier == "terminal-notifier" {
 				warns = append(warns, "terminal-notifier not found; falling back to osascript (brew install terminal-notifier)")
 			} else {

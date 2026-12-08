@@ -131,7 +131,9 @@ func (i Index) SemanticOn() bool { return i.On() && (i.Semantic == nil || *i.Sem
 type Postsync struct {
 	Commands []string `toml:"commands" yaml:"commands"` // sh -c, with MAILSYNC_ACCOUNTS / MAILSYNC_NEW
 	// New-mail notification (default on): unread messages arriving in
-	// NotifyFolders. Notifier: "terminal-notifier" (default; falls back to
+	// NotifyFolders. Notifier: "terminal-notifier" (default; mailsync's
+	// own build from notifier/build.sh when installed (/Applications or
+	// ~/.local/state/mailsync); falls back to
 	// osascript when missing), "osascript", "none", or a path to a
 	// terminal-notifier-compatible command.
 	Notify        *bool    `toml:"notify" yaml:"notify"`

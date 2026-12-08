@@ -201,3 +201,24 @@ func TestSeenPrune(t *testing.T) {
 		t.Fatalf("prune: %v", s.m)
 	}
 }
+
+// With the default notifier, mailsync's own app (notifier/build.sh) is used
+// when it is there.
+func TestOwnNotifier(t *testing.T) {
+	tn, logf := fakeNotifier(t)
+	state := t.TempDir()
+	own := filepath.Join(state, OwnNotifier)
+	os.MkdirAll(filepath.Dir(own), 0o755)
+	os.WriteFile(own, []byte("#!/bin/sh\necho own: \"$@\" >> "+logf+"\n"), 0o755)
+	r := New(config.Notmuch{}, config.Postsync{Notifier: "terminal-notifier", Sound: "none"}, state, slog.New(slog.DiscardHandler))
+	r.ownApps = []string{filepath.Join(t.TempDir(), "missing"), own}
+	if err := r.Note(context.Background(), Note{Title: "t", Message: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(logf); !strings.HasPrefix(string(b), "own:") {
+		t.Fatalf("own notifier not used: %q", b)
+	}
+	if r := New(config.Notmuch{}, config.Postsync{Notifier: tn}, state, slog.New(slog.DiscardHandler)); r.notifier() != tn {
+		t.Fatal("a notifier set in the config is not used")
+	}
+}
