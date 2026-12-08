@@ -70,9 +70,25 @@ mailsync inbox              # ✉️  3 in Inbox · 2 unread, then a numbered li
 mailsync inbox -i           # …then "open #:" opens the chosen message in neomutt
 mailsync inbox --unread     # only unread
 mailsync inbox --count      # just the number, e.g. for sketchybar
-mailsync inbox --json       # {count, unread, messages:[{id, subject, from, date, account, unread, path}]} (e.g. Übersicht)
+mailsync inbox --json       # {count, unread, overview, messages:[{id, subject, from, date, account, unread, path, summary, action}]} (e.g. Übersicht)
+                            # overview/summary/action: what the daemon summed up, from the cache (no model asked; empty until made)
 mailsync inbox --alfred     # Alfred Script Filter items (arg = Message-ID)
 mailsync open <message-id>  # neomutt on that message (INBOX mail opens in @Inbox, so `e` archives)
+mailsync act STEP <message-id>  # a step on an Inbox mail as mailsync tui does it: accept (the summary's suggestion), archive, todo, read, unsubscribe, spam
+```
+
+## Desktop widget
+
+`widget/build.sh` builds `mailsync-widget.app` (Swift, no Xcode project, no Übersicht) into `~/.local/state/mailsync` and starts it: a panel on the desktop of every display (displays plugged in later get one too), under every window and on every Space, with the unread count, the overview the local model made, and the Inbox grouped by the step suggested (TODO, READ, UNSUBSCRIBE, SPAM, ARCHIVE, then mail without one), newest first in each group, one line per mail (sender and subject; its summary shows on hover). At most `limit` mails are shown, the groups in that order, so what needs you gets the room; `+N more` says what is left out. The look of a classic Übersicht widget (monospace, red count, yellow subjects, grey senders) on a translucent panel that blurs the wallpaper behind it, as the cliptui popup does (kitty's background colour, blur radius 8); 360 pt wide, the width of a medium macOS widget. It grows and shrinks upward: its bottom edge stays where you put it. Click a mail to open it in neomutt (in kitty; Terminal without it). Hover a mail for its buttons: **✓ Todo / ✓ Archive / …** takes the step suggested, **Open**, and **⋯** for the rest (archive, todo, mark read, unsubscribe, spam; unsubscribe and spam ask first). They run `mailsync act`, so each does what mailsync tui does (Todoist task, sync, history with source `widget`). Drag it anywhere but a mail; each display's keeps its own place. It reads `mailsync inbox --json` (cache only, no model asked) every 20 s and after each action.
+
+```sh
+widget/build.sh              # build, install, start
+widget/build.sh login        # also start it at login (LaunchAgent local.mailsync.widget)
+widget/build.sh uninstall    # stop and remove it
+defaults write local.mailsync.widget config ~/.config/mailsync/other.yaml   # another config
+defaults write local.mailsync.widget limit -int 15                          # mails shown (10)
+defaults write local.mailsync.widget theme graphite                         # classic (mono, the default) or graphite (system font)
+defaults write local.mailsync.widget opacity 0.2                            # the panel's (0.5; 0 = none, 0.8 = cliptui's)
 ```
 
 ## HTTP API (Home Assistant, clocks, dashboards)
@@ -259,7 +275,7 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 | `i` / `b` | sender always important / always bulk (press again: automatic) |
 | `v` | attachments: `enter` opens one in its app (Preview, Numbers, ...), `s` saves it to ~/Downloads, `v`/`q` back |
 | `o` | open the HTML version in the browser (remote images load there) |
-| `h` | HTML mail rendered inline, or as text (without kitty/`mailsync-html`: the HTML part as text instead of the plain one) |
+| `H` | HTML mail rendered inline, or as text (without kitty/`mailsync-html`: the HTML part as text instead of the plain one) |
 | `I` | remote images and styles on/off for this mail (the sender can see it was opened) |
 | `U` | unsubscribe from the sender (asks first; one-click when the mail supports it, else opens the page or the unsubscribe mail) |
 | `/` | search the open folder (from the Inbox: the INBOX; from a folder's search results: that folder again) with the same search screen as neomutt (`mailsync search -i`, see [Interactive search](#interactive-search-kitty-overlay)): results as you type, vim-style editing, a preview, the sort toggle and AI mode (`ctrl-s`, keeping only the folder's mail). The prompt names the folder (`search in Inbox›`). `enter` brings the results back as the list (labelled with their folder, sorted as on the search screen) with the chosen mail selected; `esc` keeps the list as it was. Same query syntax as `mailsync search` (`from:` `subject:` `is:unread` `after:2026-01-01` ...), semantic matches too when set up. In the list, `esc` goes back to the Inbox |
@@ -269,12 +285,11 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 | `n` | new mail (from the selected mail's account) |
 | `r` / `R` | reply / reply to all (from the address the mail was sent to; the original is flagged replied once sent) |
 | `f` | forward (inline, with its attachments) |
-| `tab` | switch the keys between the list and the inbox summary under it (shown and focused at launch: `summary.pane`; see below). The part with the keys says so: a bold cyan border and a lighter background, the footer starts with `LIST` or `SUMMARY`, the list's cursor turns grey |
-| `S` | show/hide the inbox summary (shown: it gets the keys); from an open mail, back to the list with the summary shown and focused. Inbox only: other folders and searches show no summary and sum nothing up |
+| `L` | the summary view ⇄ the list view. The Inbox opens in the summary view (`summary.pane: false`: the list view); the list view is the plain list, as neomutt shows it. From an open mail, back to the summary view. Inbox only: other folders and searches are plain lists and sum nothing up |
 | `Y` | with the summary: take the checked steps at once (asks: `Y` again or `y`; `a`/`t`/`u`/`x` only archive/todo/unsubscribe/spam). In the summary `space` checks/unchecks a suggestion, `←`/`→` (`h`/`l`) changes its step, `e`/`t`/`o`/`U`/`X` set it at once (archive, todo, open, unsubscribe, spam; the mail is untouched until `y`/`Y`), `a` checks/unchecks all |
 | `t` | todo: starred, read (and a Todoist task, see below); on a todo: done (task closed, unstarred, archived) |
 | `F` | star / unstar, only that: the read state stays, no Todoist task, no archive; pushed to the server (Gmail Starred) |
-| `?` | the keys in a box over the screen, grouped (the panel in front first: the open mail, the folders, the attachments); keys that do nothing for the selected mail are dimmed. Type to search them (`unsub`, `reply all`, `summary`: every word must be in the key, its description or its group), `↑`/`↓` choose, `enter` runs the key chosen, `esc` clears the search, then closes. The footer shows only the panel with the keys (`LIST`, `SUMMARY`, `MAIL`…) and `? Keys` |
+| `?` | the keys in a box over the screen, grouped (the panel in front first: the open mail, the folders, the attachments); keys that do nothing for the selected mail are dimmed. Type to search them (`unsub`, `reply all`, `summary`: every word must be in the key, its description or its group), `↑`/`↓` choose, `enter` runs the key chosen, `esc` clears the search, then closes. The footer shows only the view or panel with the keys (`SUMMARY`, `LIST`, `MAIL`…) and `? Keys` |
 | `X` | mark as spam: moved to the account's spam folder on the server (asks first) |
 | `u` | unread only |
 | `ctrl+r` | reload |
@@ -288,9 +303,9 @@ Same from the shell: `mailsync read QUERY` marks every unread match read
 
 `-u` starts with unread mail only.
 
-**Summary of unread mail (`S`).** A model running on this Mac ([Osaurus](https://osaurus.ai), or Ollama: any OpenAI-compatible API) sums up the unread Inbox mail (at most `max`, default 40) in a pane under the list and the preview, shown from the start and kept up as mail comes in (`pane: false` starts hidden). It is for the Inbox only: other folders and searches show no summary and sum nothing up. It acts only when it has the keys: at launch, then with `tab`. While it has them only its own keys work (the ones below, `?`, `q` and `ctrl+c` to quit); the list's mail keys (`r`, `f`, `m`, `F`, `/`, `c`, ...) do nothing until `tab` hands the keys back; `tab` or `esc` hand them back to the list, `S` hides it (and shows it again), `q` quits as from the list. Focused, `j`/`k` go through the mail summed up (round: past the last back to the first) and the keys below act; the overview of all of it with what needs you, beside the selected mail's line and the next steps grouped (todo, open, unsubscribe, spam, archive) with the mail each is for. Every suggestion in Next steps has a check box, checked to start with: `space` unchecks (or checks) the selected one, `a` all of them, and `←`/`→` (`h`/`l`) change its step (archive → todo → open → unsubscribe → spam; it shows `✎ was ARCHIVE`, and the history records it as a change, not an accepted suggestion), or `e`/`t`/`o`/`U`/`X` set it at once (archive, todo, open, unsubscribe, spam) and move on to the next. In the pane only `y` and `Y` change mail; the letters only plan. `Y` takes the checked steps at once, each as changed: archive, todo, unsubscribe (the mail is archived once done; links open in the browser) and spam; it asks first (`Y` again or `y`), or `a`/`t`/`u`/`x` takes only that kind. Open suggestions are left to read one by one. An opened mail (`enter`) shows on the right with its summary and suggested step under the preview, and the same keys act on it, moving on to the next mail; this holds with the pane hidden too (`y` takes the step suggested), and `S` there goes back to the list with the pane. The list marks each mail with its suggestion (`arch`, `open`, `todo`, `unsb`, `spam`); `y` accepts the selected one's and moves to the next, or, in an open mail, choose yourself: `e` archive, `t` todo (flagged, so it shows in Starred, and marked read), `enter` open, `U` unsubscribe (asks; the mail is archived once done), `X` spam (asks; moved to the spam folder on the server, which the sync usually skips, so Gmail learns from it; `spam_folder` per account overrides the folder the server marks `\Junk`).
+**Summary view (the default; `L` toggles the list view).** A model running on your own machines ([Osaurus](https://osaurus.ai), or Ollama: any OpenAI-compatible API) sums up the unread Inbox mail (at most `max`, default 40), kept up as mail comes in. The summary view is the Inbox grouped by the step suggested: TODO, READ, UNSUBSCRIBE, SPAM, ARCHIVE, then mail still being summed up, mail dealt with (DONE) and the rest of the Inbox (OTHER). Each mail has its one-line summary under it, the overview of all of it (with what needs you) sits on top of the list, point by point under a bold header (at most half its height; left out on a very short screen), and the selected mail is previewed on the right. There is no focus to switch: the summary's keys and the list's work at once. `j`/`k` go through the mail in the view's order (round), `g`/`G` first/last. Every suggestion has a check box, checked to start with: `space` unchecks (or checks) the selected one, `a` all of them, `←`/`→` (`h`/`l`) change its step (archive → todo → read → unsubscribe → spam; it shows `✎todo`, and the history records it as a change, not an accepted suggestion), or `e`/`t`/`o`/`U`/`X` set it at once and move on. Those letters only plan; on mail without a suggestion (DONE, OTHER) they act as in the list. `y` takes the selected mail's step and moves on to the next; `Y` takes the checked steps at once (archive, todo, unsubscribe: archived once done; spam), asking first (`Y` again or `y`), or `a`/`t`/`u`/`x` takes only that kind. Read suggestions are left to read one by one. The title shows the model, progress and how many `Y` takes. An opened mail (`enter`) shows its summary and suggested step under the preview and the same keys act on it, in either view; `L` there goes back to the summary view. `H` switches HTML mail between rendered and text in both views. `t` todo flags the mail (Starred) and marks it read; `U` unsubscribe asks, then archives; `X` spam asks, then moves it to the spam folder on the server, so Gmail learns from it (`spam_folder` per account overrides the folder the server marks `\Junk`).
 
-The daemon sums up new unread Inbox mail after each sync (`auto`, on by default; it waits quietly while the model is not running), so `S` usually opens with every line ready and only the overview to make. Lines are kept by Message-ID in `summaries.json` next to the index, so a mail is only summed up once. The mail's text is sent to the endpoint: keep it local.
+The daemon sums up new unread Inbox mail after each sync (`auto`, on by default; it waits quietly while the model is not running), so the summary view usually opens with every line ready and only the overview to make. Lines are kept by Message-ID in `summaries.json` next to the index, so a mail is only summed up once. The mail's text is sent to the endpoint: keep it local.
 
 ```yaml
 summary:
@@ -298,7 +313,7 @@ summary:
   model: qwen3-4b-instruct-2507-4bit     # default: the first model listed
   language: English                      # default
   auto: true                             # default: the daemon sums up new mail as it comes
-  pane: true                             # default: mailsync tui opens with the summary pane
+  pane: true                             # default: mailsync tui opens in the summary view (false: the list view)
   history: true                          # default: keep what you do with mail, for smarter suggestions
   parallel: 1                            # default: mails sent to the model at once (Ollama: 4)
   reasoning: none                        # optional: sent as reasoning_effort; none for a thinking model (qwen3:8b)
@@ -600,6 +615,7 @@ postsync:
 ```
 
 **Notifications:**
+- **mailsync's own notifier (optional):** `notifier/build.sh` compiles [terminal-notifier](https://github.com/julienXX/terminal-notifier) from source (a checkout next to this repo, cloned when missing; needs Xcode and `rsvg-convert`) as `~/.local/state/mailsync/mailsync-notifier.app`. It gets its own name and bundle id, and the icon in `notifier/icon.svg`, so notifications show the mailsync icon and have their own entry in System Settings > Notifications. A symlink `/Applications/mailsync-notifier.app` points to it, since Notification Center shows the icon of an app it finds there. With `notifier` left at the default, mailsync uses it when it is there. `notifier/build.sh uninstall` removes it.
 - **One per account,** replacing the previous one for that account (`-group mailsync-<account>`).
 - **One new message:** title = sender · account, subtitle = subject, message = the first ~80 characters of the body. The body is decoded from quoted-printable or base64 in any charset; plain text is preferred over HTML, and quoted reply lines are dropped.
 - **Several:** "account: N new", the first 3 senders and subjects, then "+M more".
