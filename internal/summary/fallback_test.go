@@ -167,3 +167,12 @@ func TestSummerFallbacks(t *testing.T) {
 		t.Fatalf("PC off: %+v %v", l, err)
 	}
 }
+
+func TestNameEncodedWord(t *testing.T) {
+	if n := Name(`"=?UTF-8?B?UU5BUEtSIC0gU3lub2xvZ3kgRGlza1N0YXRpb24=?=" <a@x>`); n != "QNAPKR - Synology DiskStation" {
+		t.Fatalf("%q", n)
+	}
+	if n := Name("Tanaka <t@x>"); n != "Tanaka" {
+		t.Fatalf("%q", n)
+	}
+}

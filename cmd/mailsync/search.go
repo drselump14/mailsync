@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"mime"
 	"os"
 	"path/filepath"
 	"strings"
@@ -293,7 +294,12 @@ func writeResults(dir string, rs []index.Result, query string, took time.Duratio
 
 func fromName(s string) string {
 	if i := strings.Index(s, " <"); i > 0 {
-		return strings.Trim(s[:i], `"`)
+		s = strings.Trim(s[:i], `"`)
+	}
+	if strings.Contains(s, "=?") { // a quoted encoded word, left by the parser
+		if d, err := new(mime.WordDecoder).DecodeHeader(s); err == nil {
+			return d
+		}
 	}
 	return s
 }

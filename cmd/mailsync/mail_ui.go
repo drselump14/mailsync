@@ -57,7 +57,7 @@ marked read); enter opens it.
               a local model (Osaurus) sums up the unread mail: an overview
               and the next steps; focused, j/k move, y takes the selected
               mail's step (arch/open/todo/unsb/spam), space checks/unchecks it,
-              ←/→ (h/l) changes its step, e/t/o/U/X set it at once (archive,
+              l (→) opens a menu to pick its step and take it, h (←) changes it, e/t/o/U/X set it at once (archive,
               todo, open, unsubscribe, spam), a checks/unchecks all, Y takes the
               checked steps at once (asks; Y again: yes); while focused the
               list's mail keys do nothing (q quits); in the pane only y/Y touch
@@ -73,7 +73,7 @@ archive outside the Inbox, unsubscribe/spam/sender (i, b) on your own mail
   F           star / unstar (only that: no Todoist, no archive)
   t           todo: starred and read (a Todoist task with todoist.enabled);
               on a todo: done (task closed, unstarred, archived)
-  h           HTML mail rendered (kitty) or as text
+  H           HTML mail rendered (kitty) or as text
 A mail is marked read when it is opened (or moved to while one is open).
   I           remote images on/off for this mail (default: mail.remote_images)
   /           search this folder (the INBOX from the Inbox) on neomutt's search
@@ -158,7 +158,7 @@ func mailCmd(cfgPath string, args []string) error {
 	m := newMailModel(cfg)
 	m.unreadOnly = *unread
 	m.sumWant = cfg.Summary.PaneOn()
-	m.sumFocusFirst = m.sumWant // the suggestions have the keys at launch
+	m.listView = !m.sumWant // the summary view, unless summaries are off
 	m.reload()
 	_, err = tea.NewProgram(m, tea.WithAltScreen()).Run()
 	if m.idx != nil {
@@ -246,36 +246,37 @@ type mailModel struct {
 	loading      bool // a further page is on its way
 	// Folder picker (C), like wtui's chat search: a centred list, unread
 	// first, that opens in normal mode (j/k) and filters after i, a or /.
-	pick          bool
-	pickTyping    bool
-	pickInput     []rune
-	pickSel       int
-	attMode       bool
-	atts          []msginfo.Attachment
-	attCur        int
-	comp          *composeState // a mail being written (c, r, R, f)
-	sum           *sumState     // S: unread mail summed up by a local model, under the list
-	sumGen        int
-	summer        *summary.Summer
-	sumWant       bool               // the pane is wanted: shown on its own, kept up with the list (S toggles)
-	sumTried      string             // the list a summary was last tried for (nothing to sum up: not again)
-	sumScroll     int                // the inbox summary pane, scrolled (N/P)
-	sumCurLine    int                // the steps line of the selected mail (-1: none), to keep it in sight
-	helpOn        bool               // ? : the keys in a searchable box
-	helpQuery     []rune             // what is typed in it
-	helpSel       int                // the key chosen (of those matching)
-	sumFocus      bool               // the pane has the keys (S), as the sidebar with tab
-	sumFocusFirst bool               // focus the pane when it first shows (at launch)
-	confirmBatch  *sumBatch          // Y: waiting for which suggestions to take at once
-	sumExtra      map[string]*sumRow // lines of mail outside the summary's set, by account+ID
-	tdLinks       *todoist.Links
-	syncWaitFn    todoist.SyncWait // sync and wait (completing a todo: unstar before archiving)
-	unsubArchive  string           // archive this file once its sender is unsubscribed from
-	confirmSpam   *mailItem        // waiting for y/n to move a mail to spam
-	spamEv        actlog.Event
-	unsubEv       *actlog.Event // the unsubscribe asked for, logged once done
-	actLog        *actlog.Log
-	accepting     bool // the action under way is a suggestion taken with y
+	pick         bool
+	pickTyping   bool
+	pickInput    []rune
+	pickSel      int
+	attMode      bool
+	atts         []msginfo.Attachment
+	attCur       int
+	comp         *composeState // a mail being written (c, r, R, f)
+	sum          *sumState     // unread mail summed up by a local model: the summary view
+	sumGen       int
+	summer       *summary.Summer
+	sumWant      bool               // summaries wanted: made for the Inbox, kept up with it
+	listView     bool               // L: the plain list (as neomutt's), not the summary view
+	source       string             // mailsync act: where the step came from (history)
+	sumTried     string             // the list a summary was last tried for (nothing to sum up: not again)
+	sumScroll    int                // the summary view's list, scrolled (lines)
+	helpOn       bool               // ? : the keys in a searchable box
+	helpQuery    []rune             // what is typed in it
+	helpSel      int                // the key chosen (of those matching)
+	confirmBatch *sumBatch          // Y: waiting for which suggestions to take at once
+	actOn        bool               // l in the summary view: the action menu shown
+	actSel       int                // its selected step
+	sumExtra     map[string]*sumRow // lines of mail outside the summary's set, by account+ID
+	tdLinks      *todoist.Links
+	syncWaitFn   todoist.SyncWait // sync and wait (completing a todo: unstar before archiving)
+	unsubArchive string           // archive this file once its sender is unsubscribed from
+	confirmSpam  *mailItem        // waiting for y/n to move a mail to spam
+	spamEv       actlog.Event
+	unsubEv      *actlog.Event // the unsubscribe asked for, logged once done
+	actLog       *actlog.Log
+	accepting    bool // the action under way is a suggestion taken with y
 	// tests: no daemon, no browser, no editor, no sending
 	editFn  func(path string, line int) tea.Cmd
 	sendFn  func(cmd string, rcpt []string, msg []byte) error
@@ -448,9 +449,6 @@ func (m *mailModel) filter() {
 }
 
 func (m *mailModel) listHeight() int {
-	if m.sumOn() { // the summary pane, and the list's bottom border
-		return max(3, m.height-3-m.sumPaneHeight())
-	}
 	return max(3, m.height-2)
 }
 func (m *mailModel) sideWidth() int {
@@ -826,6 +824,9 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return mailUnsub{who: s.Addr, how: how, err: err}
 			}
 		}
+		if m.actOn {
+			return m.actMenuKey(msg.String())
+		}
 		if m.helpOn {
 			return m.helpKey(msg)
 		}
@@ -863,16 +864,9 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	}
-	if (m.sumOn() && m.sumFocus) || m.sumSide() { // the focused pane (S) or an open mail: y, Y, e, t, U, X
+	if m.sumOn() || m.sumSide() { // the summary view or an open mail: y, Y, e, t, U, X…; the rest as in the list
 		if cmd, ok := m.sumKey(k); ok {
 			return m, cmd
-		}
-		if !m.reading { // the pane has the keys: the list's do nothing
-			if k == "ctrl+c" {
-				return m, tea.Quit
-			}
-			m.setFlash(k+" is a list key · tab: back to the list (? lists the summary's keys)", false)
-			return m, nil
 		}
 	}
 	switch k {
@@ -899,42 +893,23 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 			return m, m.loadSide()
 		}
 		return m, nil
-	case "S": // show/hide the summary pane (shown: it gets the keys)
+	case "L": // the list view ⇄ the summary view (the Inbox)
 		if !m.inInbox() {
-			m.setFlash("the summary is for the Inbox only", false)
+			m.setFlash("the summary view is for the Inbox", false)
 			return m, nil
 		}
-		if m.reading { // from an open mail: back to the list with the pane, not hidden
+		switch {
+		case m.reading: // from an open mail: back to the summary view
 			m.reading, m.preview, m.scroll = false, map[string][]string{}, 0
+			m.listView = false
+		case m.listView || m.sum != nil:
+			m.listView = !m.listView
+		} // else the summary view without a summary yet: made now
+		m.move(0)
+		if !m.listView && m.sum == nil {
 			m.sumWant = true
-			if m.sum != nil {
-				m.sumFocus = true
-				return m, nil
-			}
-			cmd := m.startSummary(false)
-			m.sumFocus = m.sum != nil
-			return m, cmd
+			return m, m.startSummary(false)
 		}
-		if m.sum != nil {
-			m.sum, m.sumScroll, m.sumWant, m.sumFocus = nil, 0, false, false
-			return m, nil
-		}
-		m.sumWant = true
-		cmd := m.startSummary(false)
-		m.sumFocus = m.sum != nil
-		return m, cmd
-	case "tab": // the summary pane gets the keys (shown first if hidden)
-		if !m.inInbox() {
-			m.setFlash("the summary is for the Inbox only", false)
-			return m, nil
-		}
-		m.sumWant = true
-		if m.sum == nil {
-			cmd := m.startSummary(false)
-			m.sumFocus = m.sum != nil
-			return m, cmd
-		}
-		m.sumFocus = true
 		return m, nil
 	case "j", "down", "ctrl+n":
 		m.move(1)
@@ -1024,18 +999,18 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		if s := m.selected(); s != nil {
 			return m, m.toggleStar(s)
 		}
-	case "h":
+	case "H":
 		m.preview = map[string][]string{}
 		if m.renderer != "" && m.cellW > 0 {
 			if m.rich = !m.rich; m.rich {
-				m.setFlash("HTML mail shown rendered (h: as text)", false)
+				m.setFlash("HTML mail shown rendered (H: as text)", false)
 			} else {
-				m.setFlash("HTML mail shown as text (h: rendered)", false)
+				m.setFlash("HTML mail shown as text (H: rendered)", false)
 			}
 			break
 		}
 		if m.htmlView = !m.htmlView; m.htmlView {
-			m.setFlash("showing the HTML version of mail as text (h: plain text)", false)
+			m.setFlash("showing the HTML version of mail as text (H: plain text)", false)
 		} else {
 			m.setFlash("showing the plain text version when there is one", false)
 		}
@@ -1263,6 +1238,8 @@ func (m *mailModel) View() string {
 	v := m.view()
 	if m.helpOn {
 		v = overlay(v, m.helpModal(), m.width, m.height)
+	} else if m.actOn {
+		v = overlay(v, m.actMenu(), m.width, m.height)
 	}
 	return v
 }
@@ -1305,29 +1282,14 @@ func (m *mailModel) view() string {
 	if m.unreadOnly {
 		info += " · unread only"
 	}
+	sumView := m.sumOn()
+	if sumView {
+		info = m.sumTitle()
+	}
 	title := ansi.Truncate(muBar.Render("───[")+muBarHi.Render(info+" ")+muBar.Render("]"), m.width, "")
 	var b strings.Builder
 	b.WriteString(m.pendingTx)
-	listBox := m.sumOn() // the list boxed too, beside the summary's box
-	lb := boxOf(!m.sumFocus)
-	if listBox {
-		top := lb.top(info, m.mainWidth())
-		if m.peek() { // the box around the list; the preview beside it
-			top = lb.top(info, lw) + fill(muBase.Render(" "), pw+3, muBase)
-		}
-		if !m.sumFocus {
-			top = focusBg(top)
-		}
-		if sw := m.sideWidth(); sw > 0 {
-			top = muBar.Render(strings.Repeat(" ", sw+1)) + top
-		}
-		b.WriteString(top + "\n")
-	} else {
-		b.WriteString(title + muBar.Render(strings.Repeat("─", max(0, m.width-ansi.StringWidth(title)))) + "\n")
-	}
-	if listBox {
-		lw -= 2
-	}
+	b.WriteString(title + muBar.Render(strings.Repeat("─", max(0, m.width-ansi.StringWidth(title)))) + "\n")
 
 	var right []string
 	if m.comp != nil {
@@ -1340,6 +1302,11 @@ func (m *mailModel) view() string {
 		right = m.previewLines(s, pw)
 		m.scroll = min(m.scroll, max(0, len(right)-lh))
 		right = right[m.scroll:]
+	}
+	var sumLines []string
+	if sumView {
+		sumLines = m.sumPanel(lw, lh) // the overview on top of the list
+		sumLines = append(sumLines, m.sumListLines(lw, lh-len(sumLines))...)
 	}
 	split := m.comp == nil && (m.attMode || m.reading || m.peek())
 	sep := muSep.Render("│")
@@ -1356,69 +1323,21 @@ func (m *mailModel) view() string {
 			continue
 		}
 		left := muBase.Render(strings.Repeat(" ", lw))
-		if i := m.top + r; i < len(m.items) {
-			left = m.row(i, lw)
-		} else if len(m.items) == 0 && r == 0 {
+		switch {
+		case sumView:
+			left = sumLines[r]
+		case m.top+r < len(m.items):
+			left = m.row(m.top+r, lw)
+		case len(m.items) == 0 && r == 0:
 			left = muBase.Render(pad("  Inbox zero", lw))
-		}
-		if listBox {
-			left = lb.st.Render(lb.v) + left + lb.st.Render(lb.v)
-			if !m.sumFocus { // the list has the keys: its background lit
-				left = focusBg(left)
-			}
 		}
 		if !split {
 			b.WriteString(left + "\n")
 			continue
 		}
-		if listBox { // the box's border divides them already
-			b.WriteString(left + muBase.Render("  ") + fill(line, pw+1, muBase) + "\n")
-			continue
-		}
 		b.WriteString(left + muBase.Render(" ") + sep + muBase.Render(" ") + fill(line, pw, muBase) + "\n")
 	}
-	foot, fst := "q:Quit  j/k:Move  enter:Open  n:New mail  r/R:Reply/all  f:Forward  e:Archive  m:Read  A:Bulk read  i/b:Sender  U:Unsubscribe  F:Star  tab:Summary  S:Show/hide summary  /:Search  c:Change folder  B:Sidebar  u:Unread  M:neomutt", muBar
-	if listBox {
-		bot := lb.bottom(m.mainWidth())
-		if m.peek() {
-			bot = lb.bottom(lw+2) + fill(muBase.Render(" "), pw+3, muBase)
-		}
-		if !m.sumFocus {
-			bot = focusBg(bot)
-		}
-		if sw := m.sideWidth(); sw > 0 {
-			bot = muBase.Render(strings.Repeat(" ", sw+1)) + bot
-		}
-		b.WriteString(bot + "\n")
-	}
-	if m.sumOn() {
-		for _, l := range m.sumPane(m.width, m.sumPaneHeight()) {
-			if m.sumFocus { // the summary has the keys: its background lit
-				l = focusBg(l)
-			}
-			b.WriteString(l + "\n")
-		}
-		if m.sumFocus {
-			foot = "SUMMARY ▸ y:Take  space:Check  e/t/o/U/X:Set step  ←/→:Change  Y:Take checked  enter:Open  j/k:Move  N/P:Scroll  tab/esc:List  S:Hide  q:Quit"
-		} else {
-			foot = "LIST ▸ " + foot
-		}
-	}
-	if m.reading {
-		foot = "q:Close  j/k:Next/prev mail  N/P:Page  J/K:Line  r/R:Reply/all  f:Forward  e:Archive  m:Unread  v:Attachm.  h:Rendered/text  I:Images  o:Browser  U:Unsubscribe"
-		if m.sumSide() {
-			foot = "q:Close  y:Accept suggestion  e:Archive  t:Todo  U:Unsubscribe  X:Spam  j/k:Next/prev mail  N/P:Page  r/R:Reply/all  f:Forward  v:Attachm.  h:Rendered/text"
-		}
-	}
-	if !m.inInbox() { // a folder or a search: e is for Inbox mail only
-		foot = strings.Replace(foot, "  e:Archive", "", 1)
-	}
-	if m.attMode {
-		foot = "v/q:Back  j/k:Move  enter:Open  s:Save to ~/Downloads"
-	}
-	if m.sideFocus {
-		foot = "folders: j/k:Move  enter:Open  tab/esc:Back to the list  B:Hide"
-	}
+	foot, fst := "", muBar
 	if b := m.confirmRead; b != nil {
 		m.flash, m.flashErr = fmt.Sprintf("Mark all %d unread mails in %s read? (changes Gmail/the server too) y/n", len(b.paths), b.title), false
 	}
@@ -1436,7 +1355,6 @@ func (m *mailModel) view() string {
 		m.flash, m.flashErr = m.composeFoot()
 	}
 	if m.flash == "" {
-		_ = foot
 		b.WriteString(m.footBar(m.width))
 		return b.String()
 	}
@@ -1455,9 +1373,6 @@ func (m *mailModel) row(i, w int) string {
 	it := m.items[i]
 	sel := i == m.cur
 	selSt := muSel
-	if m.sumOn() && m.sumFocus { // the keys are in the summary: the cursor greyed
-		selSt = muSideCur
-	}
 	style := func(st lipgloss.Style) lipgloss.Style {
 		if sel {
 			return selSt
@@ -1487,6 +1402,9 @@ func (m *mailModel) row(i, w int) string {
 	}
 	if l, st, ok := m.sumLabel(&it); ok {
 		label, labelSt = l, st
+	}
+	if m.sumOn() { // room for a check box and a step changed (✎todo)
+		label = pad(label, 6)
 	}
 	when := it.Date.Format("01-02")
 	if y, mo, d := it.Date.Date(); time.Now().Year() == y && time.Now().Month() == mo && time.Now().Day() == d {

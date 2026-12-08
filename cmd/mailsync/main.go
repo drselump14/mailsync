@@ -53,6 +53,8 @@ Commands:
   ctl pause|resume [account]    pause/resume syncing
   ctl renew [account]           force oama token renewal, then sync
   ctl reload                    re-read config file
+  act STEP <msgid>              do a step on an Inbox mail as tui would: accept (the
+                                summary's suggestion), archive, todo, read, unsubscribe, spam
   archive [--id <msgid>]        archive message(s) piped from the mail client
                                 (Gmail: drop INBOX label; else move to archive_folder)
   rules test [FILE...]          show which on_new_mail rules match (stdin: piped message)
@@ -170,6 +172,8 @@ func main() {
 		err = rulesCmd(*cfgPath, args[1:])
 	case "plugin":
 		err = pluginCmd(ctx, *cfgPath, log, args[1:])
+	case "act":
+		err = actCmd(*cfgPath, args[1:])
 	case "archive":
 		err = archiveCmd(ctx, *cfgPath, log, *verbose, args[1:])
 	case "oauth":

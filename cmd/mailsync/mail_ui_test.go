@@ -504,15 +504,22 @@ func TestMailUISummary(t *testing.T) {
 			_, cmd = m.Update(cmd())
 		}
 	}
-	run(m.key("S"))
+	resum := func() { m.sum, m.listView = nil, true; run(m.key("L")) }
+	run(m.key("L")) // the summary view, its summary made
 	if m.sum == nil || len(m.sum.rows) != 2 || !m.sum.done || len(calls) != 3 {
 		t.Fatalf("summary: %+v, %d calls", m.sum, len(calls))
 	}
 	if m.selected().Subject != "Plan" || m.listWidth() != 56 {
-		t.Fatalf("selected %q, list %d wide (the preview beside it, the summary under both)", m.selected().Subject, m.listWidth())
+		t.Fatalf("selected %q, list %d wide (the preview beside it)", m.selected().Subject, m.listWidth())
+	}
+	// the overview on top of the list, in its column, the preview beside
+	for _, l := range strings.Split(ansi.Strip(m.View()), "\n") {
+		if strings.Contains(l, "✦ INBOX OVERVIEW") && !strings.Contains(l, "│ From:") {
+			t.Fatalf("overview not beside the preview: %q", l)
+		}
 	}
 	v := m.View()
-	for _, want := range []string{"Inbox summary · 2 unread · local-4b", "Needs you:", "Tanaka: Plan", "Asks you to review the plan by Friday.", "→ TODO", "TODO 1", "ARCHIVE 1", "Y: take the 2 checked", "todo ", "arch "} {
+	for _, want := range []string{"Summary · Inbox: 3 messages (2 unread) · local-4b", "✦ INBOX OVERVIEW", "• Two mails came in.", " Needs you:", "• review the plan", "Tanaka", "↳ Asks you to review the plan by", "TODO 1", "ARCHIVE 1", "OTHER 1", "Y: take 2 checked", "[x]   "} {
 		if !strings.Contains(v, want) {
 			t.Fatalf("view lacks %q:\n%s", want, v)
 		}
@@ -531,8 +538,8 @@ func TestMailUISummary(t *testing.T) {
 			t.Fatalf("line %d wide, want %d: %q", w, m.width, ansi.Strip(l))
 		}
 	}
-	if !m.sumFocus {
-		t.Fatal("the summary has the keys at launch")
+	if strings.Index(v, "TODO 1") > strings.Index(v, "ARCHIVE 1") || strings.Index(v, "ARCHIVE 1") > strings.Index(v, "OTHER 1") {
+		t.Fatalf("groups out of order:\n%s", v)
 	}
 	run(m.key("j")) // moving in the summary: the preview follows
 	if v := m.View(); m.selected().Subject != "Lunch" || !strings.Contains(v, "Lunch?") || strings.Contains(v, "Please review by Friday.") {
@@ -543,7 +550,7 @@ func TestMailUISummary(t *testing.T) {
 	}
 	run(m.key("k"))
 	run(m.key("enter")) // open: the preview, its summary and step under it
-	if v := m.View(); !strings.Contains(v, "Please review by Friday.") || !strings.Contains(v, "suggested: TODO") || strings.Contains(v, "Inbox summary") {
+	if v := m.View(); !strings.Contains(v, "Please review by Friday.") || !strings.Contains(v, "suggested: TODO") || strings.Contains(v, "Summary · Inbox") {
 		t.Fatalf("open mail:\n%s", v)
 	}
 	run(m.key("q"))
@@ -591,37 +598,35 @@ func TestMailUISummary(t *testing.T) {
 		t.Fatalf("archive event: %+v", e)
 	}
 
-	run(m.key("tab")) // back to the list: the pane stays, without the keys
-	if m.sum == nil || m.sumFocus {
-		t.Fatal("tab in the pane: back to the list")
+	run(m.key("L")) // the list view: the summary kept, its keys off
+	if m.sum == nil || m.sumOn() || strings.Contains(m.View(), "Summary · Inbox") {
+		t.Fatal("L: the list view")
 	}
 	if _, cmd := m.key("y"); cmd != nil || m.confirmBatch != nil {
-		t.Fatal("y acts with the pane out of focus")
+		t.Fatal("y acts in the list view")
 	}
-	run(m.key("tab"))
+	run(m.key("L"))
+	if !m.sumOn() {
+		t.Fatal("L again: the summary view")
+	}
 	if _, cmd := m.key("q"); cmd == nil {
-		t.Fatal("q in the pane quits")
+		t.Fatal("q in the summary view quits")
 	} else if _, ok := cmd().(tea.QuitMsg); !ok {
-		t.Fatal("q in the pane quits")
-	}
-	run(m.key("S")) // hidden
-	if m.sum != nil || m.sumFocus {
-		t.Fatal("S hides the pane")
+		t.Fatal("q in the summary view quits")
 	}
 
-	// Nothing unread: S sums up the mail shown instead.
-	run(m.key("S"))
-	if m.sum == nil || !m.sum.all || len(m.sum.rows) != 2 || !strings.Contains(m.View(), "Inbox summary · 2 mails (none unread)") {
+	// Nothing unread: the mail shown is summed up instead.
+	resum()
+	if m.sum == nil || !m.sum.all || len(m.sum.rows) != 2 || !strings.Contains(m.View(), "Summary · Inbox: 2 messages (0 unread)") {
 		t.Fatalf("none unread: %+v", m.sum)
 	}
-	run(m.key("S"))
 
 	// The daemon summed up a mail already: S takes it from the cache.
 	writeRaw(t, in, "new", "4,U=4", "Message-ID: <d@x>\nFrom: Ito <i@corp.jp>\nSubject: Report\nDate: Thu, 03 Dec 2026 10:00:00 +0900\n\nReport attached.\n")
 	summary.OpenCache(summary.CachePath(cfg)).Put("local-4b", "d@x", summary.Line{Action: summary.Open, Text: "Sends the monthly report."})
 	m.reload()
 	n := len(calls)
-	run(m.key("S"))
+	resum()
 	if len(calls) != n || !m.sum.done || m.sum.rows[0].line.Text != "Sends the monthly report." {
 		t.Fatalf("cache: %d new calls, %+v", len(calls)-n, m.sum.rows)
 	}
@@ -640,7 +645,7 @@ func TestMailUISummary(t *testing.T) {
 	m2 := newMailModel(cfg)
 	m2.reload()
 	m2.summer = summary.New(cfg.Summary, filepath.Join(root, "empty.json"))
-	_, cmd := m2.key("S")
+	_, cmd := m2.key("L")
 	for cmd != nil {
 		_, cmd = m2.Update(cmd())
 	}
@@ -671,13 +676,9 @@ func TestMailUISummaryAuto(t *testing.T) {
 			_, cmd = m.Update(cmd())
 		}
 	}
-	m.sumFocusFirst = true // as mailsync tui starts
 	run(m, m.sumAuto())
 	if !m.sumOn() || len(m.sum.rows) != 1 || !m.sum.done {
 		t.Fatalf("not shown on its own: %+v", m.sum)
-	}
-	if !m.sumFocus || m.sumFocusFirst {
-		t.Fatal("at launch the suggestions have the keys")
 	}
 	run(m.key("esc"))
 	if m.sumAuto() != nil {
@@ -696,12 +697,8 @@ func TestMailUISummaryAuto(t *testing.T) {
 		t.Fatal("what was done is lost")
 	}
 
-	// Out of focus, y does nothing; tab focuses, S hides it, and it stays
-	// hidden through new mail until S.
-	if m.sumFocus {
-		t.Fatal("shown on its own, the pane is not focused")
-	}
-	run(m.key("tab"))
+	// j/k go round the summary view; L: the list view, through new mail
+	// until L again.
 	start := m.selected().Subject
 	run(m.key("j")) // j/k in the pane: through the mail summed up, round
 	if m.selected().Subject == start {
@@ -715,14 +712,19 @@ func TestMailUISummaryAuto(t *testing.T) {
 	if m.selected().Subject == start {
 		t.Fatalf("k past the first stayed on %q", start)
 	}
-	run(m.key("S"))
-	if m.sum != nil || m.sumWant {
-		t.Fatal("S hides the pane")
+	run(m.key("L"))
+	if m.sumOn() || !m.listView {
+		t.Fatal("L: the list view")
 	}
 	writeRaw(t, in, "new", "3,U=3", "Message-ID: <c@x>\nFrom: C <c@x>\nSubject: Three\nDate: Fri, 04 Dec 2026 10:00:00 +0900\n\nthree\n")
 	m.reload()
-	if m.sumAuto() != nil || m.sum != nil {
-		t.Fatal("hidden pane came back")
+	run(m, m.sumAuto()) // still summed up, for the way back
+	if m.sumOn() || len(m.sum.rows) != 3 {
+		t.Fatalf("the list view left: %v, %d rows", m.sumOn(), len(m.sum.rows))
+	}
+	run(m.key("L"))
+	if !m.sumOn() {
+		t.Fatal("L again: the summary view")
 	}
 	if _, cmd := m.key("q"); cmd == nil {
 		t.Fatal("q without the pane quits")
@@ -768,10 +770,9 @@ func TestMailUISummarySpamUnsub(t *testing.T) {
 		}
 	}
 	run(m, m.sumAuto())
-	if v := m.View(); !strings.Contains(v, "→ SPAM") || !strings.Contains(v, "spam ") || !strings.Contains(v, "unsb ") {
+	if v := m.View(); !strings.Contains(v, "SPAM 1") || !strings.Contains(v, "UNSUBSCRIBE 1") {
 		t.Fatalf("view:\n%s", v)
 	}
-	run(m.key("tab")) // focus the pane
 	run(m.key("y"))
 	if m.confirmSpam == nil {
 		t.Fatal("spam asks first")
@@ -839,7 +840,6 @@ func TestMailUISummaryBatch(t *testing.T) {
 		}
 	}
 	run(m, m.sumAuto())
-	run(m.key("tab"))
 	run(m.key("Y"))
 	if m.confirmBatch == nil || len(m.confirmBatch.archive) != 2 || len(m.confirmBatch.todo) != 1 {
 		t.Fatalf("batch: %+v", m.confirmBatch)
@@ -967,7 +967,6 @@ func TestMailUITodoist(t *testing.T) {
 		}
 	}
 	run(m, m.sumAuto())
-	run(m.key("tab"))
 	run(m.key("y")) // accept: todo, and a Todoist task
 	if len(created) != 1 || created[0]["content"] != "Asks you to sign the lease by Friday." || created[0]["due_string"] != "friday" ||
 		!strings.Contains(created[0]["description"], "Message-ID: <a@x>") || !strings.Contains(created[0]["description"], "From: Landlord") {
@@ -977,7 +976,6 @@ func TestMailUITodoist(t *testing.T) {
 		t.Fatalf("not linked: %q", m.flash)
 	}
 	// t again: done: the task closed, unstarred then archived.
-	run(m.key("tab"))
 	run(m.key("t"))
 	if closed != "/tasks/t9/close" || len(m.all) != 0 || len(waited) < 1 || waited[0] != "INBOX" {
 		t.Fatalf("done: closed %q, %d in Inbox, waits %v, %q", closed, len(m.all), waited, m.flash)
@@ -1019,7 +1017,7 @@ func TestMailUISummaryInboxOnly(t *testing.T) {
 	before := calls
 
 	m.query, m.queryTitle = `account:w folder:"Sent Mail"`, "Sent Mail"
-	if m.sumOn() || m.sumPaneHeight() != 0 {
+	if m.sumOn() {
 		t.Fatal("another folder shows the pane")
 	}
 	if m.sumAuto() != nil {
@@ -1030,9 +1028,9 @@ func TestMailUISummaryInboxOnly(t *testing.T) {
 		t.Fatal("a mail opened from another folder is summed up")
 	}
 	m.reading = false
-	for _, k := range []string{"S", "tab"} {
+	for _, k := range []string{"L"} {
 		run(m.key(k))
-		if m.sumOn() || !strings.Contains(m.flash, "Inbox only") {
+		if m.sumOn() || !strings.Contains(m.flash, "for the Inbox") {
 			t.Fatalf("%s outside the Inbox: %q", k, m.flash)
 		}
 	}
@@ -1163,7 +1161,6 @@ func TestMailUISummaryCheckChange(t *testing.T) {
 		run(m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}))
 	}
 	run(m, m.sumAuto())
-	run(m.key("tab"))
 	// listed TODO first, then ARCHIVE; j/k go in that order
 	if m.selected().Subject != "Lease" {
 		t.Fatalf("starts on %q", m.selected().Subject)
@@ -1184,8 +1181,16 @@ func TestMailUISummaryCheckChange(t *testing.T) {
 	if m.selected().Subject != "News 2" {
 		t.Fatalf("space moves on: %q", m.selected().Subject)
 	}
-	key("l") // News 2: archive → todo
-	if v := ansi.Strip(m.View()); !strings.Contains(v, "TODO ✎ was ARCHIVE") || !strings.Contains(v, "[ ]  B") || !strings.Contains(v, "2 of 3 checked") {
+	key("H") // H: the HTML view, not the step
+	if _, r := m.sumRowIn(m.selected()); r == nil || r.changed() || !m.htmlView {
+		t.Fatalf("H in the summary view: html=%v row=%+v", m.htmlView, r)
+	}
+	key("t") // News 2: archive → todo, so into the TODO group
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "TODO 2") || !strings.Contains(v, "ARCHIVE 1") ||
+		strings.Index(v, "12-02 C") > strings.Index(v, "ARCHIVE 1") {
+		t.Fatalf("a changed step moves the mail to its group:\n%s", v)
+	}
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "✎todo 12-02 C") || !strings.Contains(v, "[ ]   12-03 B") || !strings.Contains(v, "Y: take 2 checked") {
 		t.Fatalf("view:\n%s", v)
 	}
 	key("Y")
@@ -1227,11 +1232,20 @@ func TestMailUISummaryCheckChange(t *testing.T) {
 			t.Fatal("a checks all")
 		}
 	}
+	// A short screen: the selected mail stays in sight, round and round.
+	m.width, m.height = 90, 7 // no preview; 4 lines of list
+	for i := 0; i < 7; i++ {
+		key("j")
+		v := ansi.Strip(m.View())
+		if n := strings.Count(v, "\n") + 1; n != 7 || !strings.Contains(v, m.selected().Subject) {
+			t.Fatalf("j %d: %q out of sight (%d lines):\n%s", i, m.selected().Subject, n, v)
+		}
+	}
 }
 
-// With the summary focused only its keys act: the list's mail keys do
-// nothing (the footer says tab first); q and ctrl+c still quit.
-func TestMailUISummaryKeysOnly(t *testing.T) {
+// The summary view has no focus to switch: its keys and the list's act
+// at once; q and ctrl+c quit.
+func TestMailUISummaryViewKeys(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": "Action: archive\nSummary: A note."}}}})
 	}))
@@ -1253,24 +1267,18 @@ func TestMailUISummaryKeysOnly(t *testing.T) {
 		}
 	}
 	run(m, m.sumAuto())
-	run(m.key("tab"))
-	if !m.sumFocus {
-		t.Fatal("tab focuses the summary")
+	if !m.sumOn() {
+		t.Fatal("the summary view by default")
 	}
-	path := m.selected().Path
-	for _, k := range []string{"r", "R", "f", "n", "m", "F", "/", "c", "B", "v", "M", "i", "b", "A", "u", "g", "G"} {
-		_, cmd := m.key(k)
-		if m.comp != nil || m.pick || m.sideOn || m.attMode || m.selected().Path != path || !m.sumFocus {
-			t.Fatalf("%s acted with the summary focused", k)
-		}
-		if cmd != nil {
-			if _, ok := cmd().(tea.QuitMsg); ok {
-				t.Fatalf("%s quit", k)
-			}
-		}
-		if !strings.Contains(m.flash, "tab: back to the list") {
-			t.Fatalf("%s: flash %q", k, m.flash)
-		}
+	m.height = 60
+	m.key("?")
+	if h := ansi.Strip(m.View()); !strings.Contains(h, "Summary view") || !strings.Contains(h, "the list view") {
+		t.Fatalf("help in the summary view:\n%s", h)
+	}
+	m.helpOn = false
+	run(m.key("F")) // the list's mail keys act in the summary view too
+	if !flagged(m.selected()) || !m.sumOn() {
+		t.Fatal("F in the summary view stars")
 	}
 	for _, k := range []string{"q", "ctrl+c"} {
 		if _, cmd := m.key(k); cmd == nil {
@@ -1278,17 +1286,6 @@ func TestMailUISummaryKeysOnly(t *testing.T) {
 		} else if _, ok := cmd().(tea.QuitMsg); !ok {
 			t.Fatalf("%s does not quit", k)
 		}
-	}
-	m.height = 60
-	m.key("?")
-	if h := ansi.Strip(m.View()); !strings.Contains(h, "Summary (it has the keys)") || !strings.Contains(h, "tab first") {
-		t.Fatalf("help in the summary:\n%s", h)
-	}
-	m.helpOn = false
-	run(m.key("tab")) // back to the list: its keys act again
-	run(m.key("F"))
-	if !flagged(m.selected()) {
-		t.Fatal("F in the list stars")
 	}
 }
 
@@ -1315,7 +1312,6 @@ func TestMailUISummaryQuickStepHiddenPane(t *testing.T) {
 		}
 	}
 	run(m, m.sumAuto())
-	run(m.key("tab"))
 
 	// e/t/o/U/X in the pane set the step, not touching the mail, and move on.
 	first := m.selected().Subject
@@ -1334,10 +1330,10 @@ func TestMailUISummaryQuickStepHiddenPane(t *testing.T) {
 		t.Fatalf("the pane changed the mail: %d left, %s", len(m.all), m.all[0].Path)
 	}
 
-	// Pane hidden: an open mail still has its summary, and y takes it.
-	run(m.key("S"))
-	if m.sum != nil {
-		t.Fatal("S hides the pane")
+	// The list view: an open mail still has its summary, and y takes it.
+	run(m.key("L"))
+	if m.sumOn() {
+		t.Fatal("L: the list view")
 	}
 	m.move(-len(m.items))
 	run(m.key("enter"))
@@ -1345,20 +1341,91 @@ func TestMailUISummaryQuickStepHiddenPane(t *testing.T) {
 		t.Fatal("open mail without the pane: no summary beside it")
 	}
 	run(m, m.sumAuto())
-	if v := m.View(); !strings.Contains(v, "suggested: ARCHIVE") {
+	if v := m.View(); !strings.Contains(v, "suggested: TODO") { // the step set with t, kept
 		t.Fatalf("no step under the preview:\n%s", v)
 	}
 	run(m.key("y"))
-	if len(m.all) != 1 || !strings.Contains(m.flash, "rchiv") {
-		t.Fatalf("y did not archive: %d left, %q", len(m.all), m.flash)
+	if len(m.all) != 2 || !strings.Contains(m.flash, "odo") {
+		t.Fatalf("y did not take the todo: %d left, %q", len(m.all), m.flash)
 	}
 
-	// S from an open mail: back to the list, the pane shown and focused.
+	// L from an open mail: back to the summary view.
 	if !m.reading {
 		run(m.key("enter"))
 	}
-	run(m.key("S"))
-	if m.reading || !m.sumOn() || !m.sumFocus {
-		t.Fatalf("S from a mail: reading=%v on=%v focus=%v", m.reading, m.sumOn(), m.sumFocus)
+	run(m.key("L"))
+	if m.reading || !m.sumOn() {
+		t.Fatalf("L from a mail: reading=%v on=%v", m.reading, m.sumOn())
+	}
+}
+
+func TestMailUIActMenu(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		reply := "Action: archive\nSummary: A newsletter."
+		if strings.Contains(string(b), "Sign by Friday.") {
+			reply = "Action: todo\nSummary: Asks you to sign by Friday."
+		}
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": reply}}}})
+	}))
+	defer srv.Close()
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Summary: config.Summary{Endpoint: srv.URL + "/v1", Model: "m"},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: ".",
+			ArchiveFolder: "Archive", PushDeletes: true, PushNew: true}}}
+	in := filepath.Join(root, "w", "INBOX")
+	writeRaw(t, in, "new", "1,U=1", "Message-ID: <a@x>\nFrom: A <a@x>\nSubject: Lease\nDate: Fri, 04 Dec 2026 10:00:00 +0900\n\nSign by Friday.\n")
+	writeRaw(t, in, "new", "2,U=2", "Message-ID: <b@x>\nFrom: B <b@x>\nSubject: News 1\nDate: Thu, 03 Dec 2026 10:00:00 +0900\n\nNews.\n")
+	writeRaw(t, in, "new", "3,U=3", "Message-ID: <c@x>\nFrom: C <c@x>\nSubject: News 2\nDate: Wed, 02 Dec 2026 10:00:00 +0900\n\nMore news.\n")
+	m := newMailModel(cfg)
+	m.width, m.height = 140, 44
+	m.sumWant = true
+	m.reload()
+	m.syncFn = func(string, string) {}
+	run := func(_ tea.Model, cmd tea.Cmd) {
+		for cmd != nil {
+			_, cmd = m.Update(cmd())
+		}
+	}
+	key := func(k string) {
+		if k == "space" {
+			run(m.Update(tea.KeyMsg{Type: tea.KeySpace, Runes: []rune(" ")}))
+			return
+		}
+		run(m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}))
+	}
+	run(m, m.sumAuto())
+	key("j") // News 1, archive suggested
+	key("l")
+	if v := ansi.Strip(m.View()); !m.actOn || !strings.Contains(v, "Take a step") || !strings.Contains(v, "Archive · suggested") {
+		t.Fatalf("l opens the menu: on=%v\n%s", m.actOn, v)
+	}
+	if actItems[m.actSel].step != summary.Archive {
+		t.Fatalf("the suggestion selected: %q", actItems[m.actSel].step)
+	}
+	key("j") // Todo
+	key("esc")
+	if m.actOn {
+		t.Fatal("esc closes it")
+	}
+	if _, r := m.sumRowIn(m.selected()); r == nil || r.changed() {
+		t.Fatalf("esc changes nothing: %+v", r)
+	}
+	key("l")
+	run(m.Update(tea.KeyMsg{Type: tea.KeyEsc}))
+	key("l")
+	key("j") // Todo
+	run(m.Update(tea.KeyMsg{Type: tea.KeyEnter}))
+	if m.actOn {
+		t.Fatal("enter closes it")
+	}
+	for i := range m.all {
+		if m.all[i].Subject != "News 1" {
+			continue
+		}
+		if _, r := m.sumRowIn(&m.all[i]); r == nil || r.acted == "" {
+			t.Fatalf("enter takes the step: %+v", r)
+		}
 	}
 }

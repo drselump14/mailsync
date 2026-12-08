@@ -65,21 +65,7 @@ func (z *summarizer) run(ctx context.Context) {
 // overview the reader will show, so it opens without waiting on the model
 // (which a local server unloads when idle: a cold start takes long).
 func (z *summarizer) pass(ctx context.Context) {
-	var msgs []inbox.Message
-	for _, m := range inbox.Messages(z.cfg) {
-		if m.ID != "" {
-			msgs = append(msgs, m)
-		}
-	}
-	sort.SliceStable(msgs, func(i, j int) bool {
-		if msgs[i].Unread != msgs[j].Unread {
-			return msgs[i].Unread
-		}
-		return msgs[i].Date.After(msgs[j].Date)
-	})
-	if len(msgs) > z.s.Max() {
-		msgs = msgs[:z.s.Max()]
-	}
+	msgs := inboxSet(z.cfg, z.s)
 	var todo []inbox.Message
 	for _, m := range msgs {
 		if _, ok := z.s.Cached(m.ID); !ok {
@@ -150,6 +136,22 @@ feed:
 // overview makes the overview of the mail the reader sums up: the unread,
 // or all of it when nothing is unread.
 func (z *summarizer) overview(ctx context.Context, msgs []inbox.Message) {
+	items, ok := overviewSet(z.cfg, z.s, msgs)
+	if !ok {
+		return
+	}
+	if _, ok := z.s.CachedOverview(items); ok {
+		return
+	}
+	if _, err := z.s.Overview(ctx, items); err != nil && ctx.Err() == nil {
+		z.d.log.Warn("summary: overview failed", "err", err)
+	}
+}
+
+// overviewSet is the set the overview is of: the unread mail of msgs, or
+// all of it when nothing is unread; false: not every one summed up yet,
+// or fewer than two.
+func overviewSet(cfg *config.Config, s *summary.Summer, msgs []inbox.Message) ([]summary.OvItem, bool) {
 	set := msgs[:0:0]
 	for _, m := range msgs {
 		if m.Unread {
@@ -159,27 +161,51 @@ func (z *summarizer) overview(ctx context.Context, msgs []inbox.Message) {
 	if len(set) == 0 {
 		set = msgs
 	}
-	senders, _ := newsletter.LoadSenders(filepath.Join(filepath.Dir(z.cfg.Index.Path), "senders.json"))
+	senders, _ := newsletter.LoadSenders(filepath.Join(filepath.Dir(cfg.Index.Path), "senders.json"))
 	var items []summary.OvItem
 	for _, m := range set {
-		l, ok := z.s.Cached(m.ID)
+		l, ok := s.Cached(m.ID)
 		if !ok {
-			return // not all summed up (the model went away): next pass
+			return nil, false // not all summed up (the model went away): next pass
 		}
 		data, err := os.ReadFile(m.Path)
 		if err != nil {
-			return
+			return nil, false
 		}
 		cat, _ := newsletter.Classify(data, senders)
 		items = append(items, summary.OvItem{ID: m.ID, From: summary.Name(m.From), Important: cat == newsletter.Important, Line: l})
 	}
-	if len(items) < 2 {
-		return
+	return items, len(items) >= 2
+}
+
+// inboxSet is the Inbox mail a pass sums up: with a Message-ID, unread
+// first, then newest, at most summary.max.
+func inboxSet(cfg *config.Config, s *summary.Summer) []inbox.Message {
+	var msgs []inbox.Message
+	for _, m := range inbox.Messages(cfg) {
+		if m.ID != "" {
+			msgs = append(msgs, m)
+		}
 	}
-	if _, ok := z.s.CachedOverview(items); ok {
-		return
+	sort.SliceStable(msgs, func(i, j int) bool {
+		if msgs[i].Unread != msgs[j].Unread {
+			return msgs[i].Unread
+		}
+		return msgs[i].Date.After(msgs[j].Date)
+	})
+	if len(msgs) > s.Max() {
+		msgs = msgs[:s.Max()]
 	}
-	if _, err := z.s.Overview(ctx, items); err != nil && ctx.Err() == nil {
-		z.d.log.Warn("summary: overview failed", "err", err)
+	return msgs
+}
+
+// CachedOverview is the Inbox overview the daemon made, from the cache
+// only (no model asked): "" when there is none yet.
+func CachedOverview(cfg *config.Config, s *summary.Summer) string {
+	items, ok := overviewSet(cfg, s, inboxSet(cfg, s))
+	if !ok {
+		return ""
 	}
+	t, _ := s.CachedOverview(items)
+	return t
 }

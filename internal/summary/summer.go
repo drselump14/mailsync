@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -314,7 +315,14 @@ func (s *Summer) Overview(ctx context.Context, items []OvItem) (string, error) {
 // Name is the display name of a From header ("Name <addr>": Name).
 func Name(from string) string {
 	if i := strings.Index(from, " <"); i > 0 {
-		return strings.Trim(from[:i], `"`)
+		from = strings.Trim(from[:i], `"`)
+	} else {
+		from = strings.Trim(from, "<>")
 	}
-	return strings.Trim(from, "<>")
+	if strings.Contains(from, "=?") { // a quoted encoded word, left by the parser
+		if d, err := new(mime.WordDecoder).DecodeHeader(from); err == nil {
+			return d
+		}
+	}
+	return from
 }

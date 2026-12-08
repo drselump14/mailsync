@@ -88,15 +88,8 @@ var (
 	muSumTodo = muBase.Foreground(c("208")).Bold(true)
 	muSumDone = muBase.Foreground(c("240"))
 	muSumSpam = muBase.Foreground(c("196")).Bold(true)
-	// The pane's bar: bright when it has the keys, grey when the list has.
-	muPaneOn   = lipgloss.NewStyle().Foreground(c("0")).Background(c("6"))
-	muPaneOnHi = muPaneOn.Bold(true)
-	muPaneOff  = lipgloss.NewStyle().Foreground(c("240")).Background(c("0"))
-	// Box borders: heavy cyan around the panel with the keys, thin grey
-	// around the other.
-	muBoxOn  = muBase.Foreground(c("6")).Bold(true)
-	muBoxOff = muBase.Foreground(c("240"))
-	muSumUns = muBase.Foreground(c("141"))
+	muSumUns  = muBase.Foreground(c("141"))
+	muSumGist = muBase.Foreground(c("245"))
 )
 
 func actStyle(a string) lipgloss.Style {
@@ -128,9 +121,10 @@ func (m *mailModel) inInbox() bool {
 	return q == "" || strings.HasSuffix(q, " folder:inbox") || strings.HasSuffix(q, ` folder:"inbox"`)
 }
 
-// sumOn: the inbox summary pane is shown under the full-width list.
+// sumOn: the summary view (the default; L: the list view), the Inbox
+// grouped by the step suggested, each mail with its line under it.
 func (m *mailModel) sumOn() bool {
-	return m.sum != nil && m.inInbox() && !m.reading && !m.attMode && m.comp == nil
+	return m.sum != nil && !m.listView && m.inInbox() && !m.reading && !m.attMode && m.comp == nil
 }
 
 // sumSide: an Inbox mail is open, its summary and next step under its
@@ -145,17 +139,6 @@ func (m *mailModel) sumErr() string {
 		return ""
 	}
 	return m.sum.err
-}
-
-// sumPaneHeight is the rows the inbox summary pane takes (bar included).
-func (m *mailModel) sumPaneHeight() int {
-	if !m.sumOn() {
-		return 0
-	}
-	if m.sum.err != "" { // the model is down: a line, not half the screen
-		return 3
-	}
-	return max(8, (m.height-2)*2/5)
 }
 
 // sumRowIn is the row of a list item in the summary's set (the mail the
@@ -254,11 +237,7 @@ func (m *mailModel) sumAuto() tea.Cmd {
 			return nil
 		}
 		m.sumTried = key
-		cmd := m.startSummary(true)
-		if m.sum != nil && m.sumFocusFirst {
-			m.sumFocus, m.sumFocusFirst = true, false
-		}
-		return cmd
+		return m.startSummary(true)
 	}
 	for i := range m.items {
 		if it := &m.items[i]; it.Unread {
@@ -424,25 +403,17 @@ func (m *mailModel) sumKey(k string) (cmd tea.Cmd, ok bool) {
 		}
 	}
 	switch k {
-	case "q": // quits, as from the list
-		return tea.Quit, true
-	case "S": // hidden until S
-		m.sum, m.sumScroll, m.sumWant, m.sumFocus = nil, 0, false, false
-		return nil, true
-	case "tab", "esc": // back to the list
-		m.sumFocus = false
-		return nil, true
 	case "j", "down", "ctrl+n":
 		m.sumMove(1)
 		return nil, true
 	case "k", "up", "ctrl+p":
 		m.sumMove(-1)
 		return nil, true
-	case "N":
-		m.sumScroll += max(1, m.sumPaneHeight()-3)
+	case "g", "home":
+		m.sumJump(0)
 		return nil, true
-	case "P":
-		m.sumScroll = max(0, m.sumScroll-max(1, m.sumPaneHeight()-3))
+	case "G", "end":
+		m.sumJump(-1)
 		return nil, true
 	case "Y":
 		m.confirmBatch = m.batch()
@@ -457,13 +428,19 @@ func (m *mailModel) sumKey(k string) (cmd tea.Cmd, ok bool) {
 		m.sumCheck(true)
 		return nil, true
 	case "l", "right":
-		m.sumChange(1)
+		if m.reading {
+			return nil, false
+		}
+		m.actMenuOpen()
 		return nil, true
 	case "h", "left":
 		m.sumChange(-1)
 		return nil, true
-	case "e", "t", "o", "U", "X": // the pane plans: the step, not the mail (y/Y take it)
+	case "e", "t", "o", "U", "X": // the summary view plans: the step, not the mail (y/Y take it)
 		if !m.reading {
+			if _, r := m.sumRowIn(m.selected()); r == nil || r.acted != "" || !sumRowReady(r) {
+				return nil, false // no step to plan (dealt with, the rest of the Inbox): as in the list
+			}
 			m.sumSet(map[string]string{"e": summary.Archive, "t": summary.Todo, "o": summary.Open, "U": summary.Unsub, "X": summary.Spam}[k])
 			return nil, true
 		}
@@ -560,54 +537,8 @@ func (m *mailModel) sumGoto(i int) bool {
 	return false
 }
 
-// sumMove selects the next (d 1) or previous (-1) mail of the summary,
-// going round at either end.
-func (m *mailModel) sumMove(d int) {
-	order := m.sumOrder()
-	i, _ := m.sumRowIn(m.selected())
-	at := -1
-	for k, j := range order {
-		if j == i {
-			at = k
-		}
-	}
-	n := len(order)
-	if at < 0 && d < 0 {
-		at = n
-	}
-	for step := 1; step <= n; step++ { // round: past the last back to the first
-		if m.sumGoto(order[((at+d*step)%n+n)%n]) {
-			return
-		}
-	}
-}
-
 // sumGroups is the order the steps are listed in.
 var sumGroups = []string{summary.Todo, summary.Open, summary.Unsub, summary.Spam, summary.Archive}
-
-// sumOrder is the rows as Next steps lists them: by step, then those
-// still being summed up, then those done.
-func (m *mailModel) sumOrder() []int {
-	var out, pending, done []int
-	for _, a := range sumGroups {
-		for i := range m.sum.rows {
-			r := &m.sum.rows[i]
-			if r.acted == "" && r.line.Text != "" && !r.failed && r.action() == a {
-				out = append(out, i)
-			}
-		}
-	}
-	for i := range m.sum.rows {
-		r := &m.sum.rows[i]
-		switch {
-		case r.acted != "":
-			done = append(done, i)
-		case r.line.Text == "" || r.failed:
-			pending = append(pending, i)
-		}
-	}
-	return append(append(out, pending...), done...)
-}
 
 // sumCheck checks or unchecks the selected row (space); all: every row
 // (a), checked unless all are checked already.
@@ -665,29 +596,24 @@ func (m *mailModel) sumSet(a string) {
 		m.setFlash("no suggestion to change here", false)
 		return
 	}
+	// on to the mail after it where it was: changed, it moves to its
+	// step's group
+	next := -1
+	if order := m.sumItems(); len(order) > 1 {
+		for k, i := range order {
+			if i == m.cur {
+				next = order[(k+1)%len(order)]
+			}
+		}
+	}
 	r.change = a
 	if !r.changed() {
 		r.change = ""
 	}
 	r.skip = false
-	m.sumMove(1)
-}
-
-// sumAdvance moves to the next mail summed up and not dealt with, after
-// row from (-1: from the start).
-func (m *mailModel) sumAdvance(from int) {
-	s := m.sum
-	if s == nil { // the pane hidden: the open mail only
-		return
+	if next >= 0 {
+		m.move(next - m.cur)
 	}
-	for k := 1; k <= len(s.rows); k++ {
-		i := (from + k + len(s.rows)) % len(s.rows)
-		if s.rows[i].acted == "" && m.sumGoto(i) {
-			m.scroll = 0
-			return
-		}
-	}
-	m.setFlash(m.flash+" · every mail of the summary dealt with (S closes it)", false)
 }
 
 // sumRight draws the right panel of an open mail: its preview, then the
@@ -785,34 +711,9 @@ func (m *mailModel) sumActions(w int) []string {
 	return append([]string{head}, sumWrap(keys, " ", w, muRead)...)
 }
 
-// sumOverviewLines: the overview of all of them, "Needs you" in bold.
-func (m *mailModel) sumOverviewLines(w int) []string {
-	s := m.sum
-	switch {
-	case s.overview != "":
-		var out []string
-		for _, p := range strings.Split(s.overview, "\n") {
-			if strings.TrimSpace(p) == "" {
-				continue
-			}
-			st := muBase
-			if strings.HasPrefix(strings.ToLower(p), "needs you") {
-				st = muUnread
-			}
-			out = append(out, sumWrap(p, " ", w, st)...)
-		}
-		return out
-	case s.err != "":
-		return nil
-	case len(s.rows) < 2:
-		return []string{muRead.Render(" (one mail: no overview)")}
-	}
-	return []string{muRead.Render(" overview once every mail is summed up…")}
-}
-
 // sumLabel is the list's label column for a mail of the summary.
 func (m *mailModel) sumLabel(it *mailItem) (string, lipgloss.Style, bool) {
-	if m.sum == nil { // the pane hidden: no labels
+	if m.sum == nil || m.listView { // no summary, or the list view: no labels
 		return "", lipgloss.Style{}, false
 	}
 	_, r := m.sumRowOf(it)
@@ -823,7 +724,20 @@ func (m *mailModel) sumLabel(it *mailItem) (string, lipgloss.Style, bool) {
 		return "done ", muSumDone, true
 	}
 	a := r.action()
-	return pad(map[string]string{summary.Archive: "arch", summary.Open: "open", summary.Todo: "todo", summary.Unsub: "unsb", summary.Spam: "spam"}[a], 5), actStyle(a), true
+	short := map[string]string{summary.Archive: "arch", summary.Open: "open", summary.Todo: "todo", summary.Unsub: "unsb", summary.Spam: "spam"}[a]
+	if m.sumOn() { // grouped by the step: a check box, or the step chosen instead
+		_, in := m.sumRowIn(it)
+		switch {
+		case in == nil:
+			return pad(short, 5), actStyle(a), true
+		case r.skip:
+			return "[ ]  ", muRead, true
+		case r.changed():
+			return "✎" + short, actStyle(a), true
+		}
+		return "[x]  ", actStyle(a), true
+	}
+	return pad(short, 5), actStyle(a), true
 }
 
 // askUnsubscribe asks y/n to unsubscribe from the mail's sender; false:
@@ -889,187 +803,6 @@ func (m *mailModel) sumDone(path, what string, do func(*mailItem) tea.Cmd) tea.C
 		}
 	}
 	return cmd
-}
-
-// sumPane draws the inbox summary under the list: the overview of all the
-// mail summed up beside the next steps, grouped (todo, open, unsubscribe,
-// spam, archive), with the selected mail's line.
-func (m *mailModel) sumPane(w, h int) []string {
-	info, body := m.sumPaneBody(w-2, h-2)
-	return boxed(info, body, w, m.sumFocus)
-}
-
-// sumPaneBody is the pane's title and its h lines, w wide.
-func (m *mailModel) sumPaneBody(w, h int) (string, []string) {
-	s := m.sum
-	n := 0
-	for _, r := range s.rows {
-		if r.line.Text != "" {
-			n++
-		}
-	}
-	info := fmt.Sprintf(" Inbox summary · %d unread", len(s.rows))
-	if s.all {
-		info = fmt.Sprintf(" Inbox summary · %d mails (none unread)", len(s.rows))
-	}
-	if model := m.summarizer().Model(); model != "" {
-		info += " · " + model
-	}
-	if !s.done && s.err == "" {
-		info += fmt.Sprintf(" · summing up %d/%d…", n, len(s.rows))
-	}
-	if m.sumFocus {
-		info = " SUMMARY ◀ keys here ·" + info + " · tab: list"
-	} else {
-		info += " · tab: focus"
-	}
-	var out []string
-	body := h
-	if s.err != "" {
-		for _, l := range sumWrap(s.err, " ", w, muErr) {
-			out = append(out, fill(l, w, muBase))
-		}
-		return info, padLines(out, h, w)
-	}
-	var left, right []string
-	lw, rw := w, w
-	if w >= 100 {
-		lw = w * 9 / 20
-		rw = w - lw - 3
-	}
-	left = append([]string{muSideHead.Render(" Overview")}, m.sumOverviewLines(lw)...)
-	right = m.sumSteps(rw)
-	if c := m.sumCurLine; c >= 0 && m.sumFocus { // the selected step in sight
-		if c >= m.sumScroll+body {
-			m.sumScroll = c - body + 1
-		} else if c < m.sumScroll {
-			m.sumScroll = c
-		}
-	}
-	if w < 100 { // stacked: the steps, then the overview
-		lines := append(right, "")
-		lines = append(lines, left...)
-		m.sumScroll = min(m.sumScroll, max(0, len(lines)-body))
-		for _, l := range lines[m.sumScroll:] {
-			out = append(out, fill(l, w, muBase))
-		}
-		return info, padLines(out, h, w)
-	}
-	m.sumScroll = min(m.sumScroll, max(0, max(len(left), len(right))-body))
-	sep := muSep.Render("│")
-	for i := m.sumScroll; i < m.sumScroll+body; i++ {
-		l, r := "", ""
-		if i < len(left) {
-			l = left[i]
-		}
-		if i < len(right) {
-			r = right[i]
-		}
-		out = append(out, fill(l, lw, muBase)+muBase.Render(" ")+sep+muBase.Render(" ")+fill(r, rw, muBase))
-	}
-	return info, out
-}
-
-func padLines(out []string, h, w int) []string {
-	for len(out) < h {
-		out = append(out, fill("", w, muBase))
-	}
-	return out[:h]
-}
-
-// sumSteps: the selected mail's line and step, then every step suggested,
-// grouped, with the mail it is for.
-func (m *mailModel) sumSteps(w int) []string {
-	var out []string
-	m.sumCurLine = -1
-	_, cur := m.sumRowIn(m.selected())
-	if _, r := m.sumRowOf(m.selected()); r != nil && r.line.Text != "" {
-		st := muUnread
-		if m.sumFocus {
-			st = muSel
-		}
-		out = append(out, fill(st.Render(ansi.Truncate(" ▶ "+clean(r.from)+": "+clean(r.subject), w, "…")), w, st))
-		out = append(out, sumWrap(r.line.Text, "   ", w, muBase)...)
-		switch {
-		case r.acted != "":
-			out = append(out, muSumDone.Render("   done: "+r.acted))
-		case !r.failed:
-			l := muBase.Render("   → ") + actStyle(r.action()).Render(strings.ToUpper(r.action()))
-			if r.changed() {
-				l += muRead.Render(" ✎ was " + strings.ToUpper(r.suggested()))
-			}
-			if r.skip {
-				l += muRead.Render("  (unchecked)")
-			}
-			l += muRead.Render("   y: take  e/t/o/U/X: set  space: check")
-			out = append(out, ansi.Truncate(l, w, "…"))
-		}
-		out = append(out, "")
-	}
-	var rows []*sumRow
-	pending, done, checked := 0, 0, 0
-	for _, i := range m.sumOrder() {
-		r := &m.sum.rows[i]
-		switch {
-		case r.acted != "":
-			done++
-		case r.line.Text == "" || r.failed:
-			pending++
-		default:
-			rows = append(rows, r)
-			if !r.skip {
-				checked++
-			}
-		}
-	}
-	head := muSideHead.Render(" Next steps")
-	if len(rows) > 0 {
-		head += muRead.Render(fmt.Sprintf("  · %d of %d checked", checked, len(rows)))
-	}
-	if done > 0 {
-		head += muSumDone.Render(fmt.Sprintf("  · %d done", done))
-	}
-	if pending > 0 {
-		head += muRead.Render(fmt.Sprintf("  · %d to sum up", pending))
-	}
-	out = append(out, ansi.Truncate(head, w, "…"))
-	if b := m.batch(); b != nil {
-		out = append(out, ansi.Truncate(muRead.Render(fmt.Sprintf(" Y: take the %d checked  ·  space: check  a: all  e/t/o/U/X: set step", b.n())), w, "…"))
-	}
-	last := ""
-	for _, r := range rows {
-		if a := r.action(); a != last {
-			n := 0
-			for _, x := range rows {
-				if x.action() == a {
-					n++
-				}
-			}
-			out = append(out, actStyle(a).Render(fmt.Sprintf(" %s %d", strings.ToUpper(a), n)))
-			last = a
-		}
-		box, st := "[x]", muBase
-		if r.skip {
-			box, st = "[ ]", muRead
-		}
-		mark := " "
-		if r.changed() {
-			mark = "✎"
-		}
-		text := fmt.Sprintf(" %s%s %s — %s", box, mark, clean(r.from), clean(r.line.Text))
-		lead := "  "
-		if r == cur {
-			lead = " ▌"
-			m.sumCurLine = len(out)
-			if m.sumFocus {
-				st = muSel
-			} else {
-				st = muUnread
-			}
-		}
-		out = append(out, fill(st.Render(ansi.Truncate(lead+text, w, "…")), w, st))
-	}
-	return out
 }
 
 // sumBatch is the suggestions not taken yet that can be taken at once:
@@ -1321,45 +1054,320 @@ func (m *mailModel) gotBatch(msg mailBatchDone) tea.Cmd {
 	return tea.Batch(m.pushArchived(res), m.push(accts, "INBOX"))
 }
 
-var focusRe = strings.NewReplacer("48;5;233m", "48;5;236m", "48;5;233;", "48;5;236;")
-
-// focusBg lights the background of a rendered line, to show the panel
-// that has the keys: the base background (233) becomes 236; cursors,
-// headers and bars keep theirs.
-func focusBg(s string) string {
-	return focusRe.Replace(s)
+// sumEntry is a line of the summary view's list: a group's title (head),
+// or a mail (item, an index in m.items) with its summary row, if any.
+type sumEntry struct {
+	head string
+	st   lipgloss.Style
+	n    int
+	item int
+	row  *sumRow
 }
 
-// box is a panel's border: heavy and bright with the keys, thin and grey
-// without.
-type box struct {
-	tl, tr, bl, br, h, v string
-	st, title            lipgloss.Style
-}
+// sumStepName is a step as the summary view titles its group.
+var sumStepName = map[string]string{summary.Todo: "TODO", summary.Open: "READ", summary.Unsub: "UNSUBSCRIBE", summary.Spam: "SPAM", summary.Archive: "ARCHIVE"}
 
-func boxOf(focused bool) box {
-	if focused {
-		return box{"┏", "┓", "┗", "┛", "━", "┃", muBoxOn, muPaneOnHi}
+// sumRowReady: the row has its line, and so a step suggested.
+func sumRowReady(r *sumRow) bool { return r.line.Text != "" && !r.failed }
+
+// sumRowOrder is the rows by their step (the one chosen, else the one
+// suggested; as the groups are listed), then those without one; what was
+// done with them does not move them, so going on to the next is the next
+// in the same order.
+func (m *mailModel) sumRowOrder() []int {
+	var out, rest []int
+	for _, a := range sumGroups {
+		for i := range m.sum.rows {
+			if r := &m.sum.rows[i]; sumRowReady(r) && r.action() == a {
+				out = append(out, i)
+			}
+		}
 	}
-	return box{"┌", "┐", "└", "┘", "─", "│", muBoxOff, muPaneOff}
-}
-
-// top is the border's top line, w wide, with a title in it.
-func (b box) top(title string, w int) string {
-	t := b.st.Render(b.tl+b.h+b.h) + b.title.Render(ansi.Truncate(title+" ", max(0, w-5), "…"))
-	return t + b.st.Render(strings.Repeat(b.h, max(0, w-1-ansi.StringWidth(t)))+b.tr)
-}
-
-func (b box) bottom(w int) string {
-	return b.st.Render(b.bl + strings.Repeat(b.h, max(0, w-2)) + b.br)
-}
-
-// boxed draws lines (w-2 wide) in a box w wide, title on top.
-func boxed(title string, lines []string, w int, focused bool) []string {
-	b := boxOf(focused)
-	out := []string{b.top(title, w)}
-	for _, l := range lines {
-		out = append(out, b.st.Render(b.v)+fill(l, w-2, muBase)+b.st.Render(b.v))
+	for i := range m.sum.rows {
+		if !sumRowReady(&m.sum.rows[i]) {
+			rest = append(rest, i)
+		}
 	}
-	return append(out, b.bottom(w))
+	return append(out, rest...)
+}
+
+// sumEntries is the summary view's list: the mail summed up grouped by its
+// step (todo, read, unsubscribe, spam, archive; a step changed moves the
+// mail to its group), then those
+// being summed up, those dealt with, and the rest of the Inbox.
+func (m *mailModel) sumEntries() []sumEntry {
+	at := map[string]int{}
+	for i := range m.items {
+		it := &m.items[i]
+		if it.ID != "" {
+			at[it.Account+"\x00"+it.ID] = i
+		}
+		at[it.Account+"\x00"+it.Path] = i
+	}
+	itemOf := func(r *sumRow) (int, bool) {
+		if r.id != "" {
+			if i, ok := at[r.account+"\x00"+r.id]; ok {
+				return i, true
+			}
+		}
+		i, ok := at[r.account+"\x00"+r.path]
+		return i, ok
+	}
+	var out []sumEntry
+	inSet := map[int]bool{}
+	group := func(head string, st lipgloss.Style, keep func(r *sumRow) bool) {
+		var es []sumEntry
+		for _, k := range m.sumRowOrder() {
+			r := &m.sum.rows[k]
+			if !keep(r) {
+				continue
+			}
+			if i, ok := itemOf(r); ok && !inSet[i] {
+				inSet[i] = true
+				es = append(es, sumEntry{item: i, row: r})
+			}
+		}
+		if len(es) > 0 {
+			out = append(out, sumEntry{head: head, st: st, n: len(es), item: -1})
+			out = append(out, es...)
+		}
+	}
+	for _, a := range sumGroups {
+		group(sumStepName[a], actStyle(a), func(r *sumRow) bool { return r.acted == "" && sumRowReady(r) && r.action() == a })
+	}
+	group("SUMMING UP…", muRead, func(r *sumRow) bool { return r.acted == "" && r.line.Text == "" })
+	group("NO SUGGESTION", muRead, func(r *sumRow) bool { return r.acted == "" && r.failed })
+	group("DONE", muSumDone, func(r *sumRow) bool { return r.acted != "" })
+	var rest []sumEntry
+	for i := range m.items {
+		if !inSet[i] {
+			_, r := m.sumRowOf(&m.items[i])
+			rest = append(rest, sumEntry{item: i, row: r})
+		}
+	}
+	if len(rest) > 0 {
+		out = append(out, sumEntry{head: "OTHER", st: muRead, n: len(rest), item: -1})
+		out = append(out, rest...)
+	}
+	return out
+}
+
+// sumItems is the summary view's mail, in its order (m.items indexes).
+func (m *mailModel) sumItems() []int {
+	var out []int
+	for _, e := range m.sumEntries() {
+		if e.item >= 0 {
+			out = append(out, e.item)
+		}
+	}
+	return out
+}
+
+// sumMove selects the next (d 1) or previous (-1) mail in the summary
+// view's order, going round at either end.
+func (m *mailModel) sumMove(d int) {
+	order := m.sumItems()
+	n := len(order)
+	if n == 0 {
+		return
+	}
+	at := -1
+	for k, i := range order {
+		if i == m.cur {
+			at = k
+		}
+	}
+	if at < 0 && d < 0 {
+		at = 0
+	}
+	m.move(order[((at+d)%n+n)%n] - m.cur)
+}
+
+// sumJump selects the first (0) or last (-1) mail of the summary view.
+func (m *mailModel) sumJump(k int) {
+	order := m.sumItems()
+	if len(order) == 0 {
+		return
+	}
+	if k < 0 {
+		k = len(order) - 1
+	}
+	m.move(order[k] - m.cur)
+}
+
+// sumAdvance moves to the next mail summed up and not dealt with, after
+// row from (-1: from the start).
+func (m *mailModel) sumAdvance(from int) {
+	s := m.sum
+	if s == nil { // no summary: the open mail only
+		return
+	}
+	order := m.sumRowOrder()
+	at := -1
+	for k, i := range order {
+		if i == from {
+			at = k
+		}
+	}
+	for k := 1; k <= len(order); k++ {
+		i := order[(at+k+len(order))%len(order)]
+		if s.rows[i].acted == "" && m.sumGoto(i) {
+			m.scroll = 0
+			return
+		}
+	}
+	m.setFlash(m.flash+" · every mail of the summary dealt with", false)
+}
+
+// sumTitle is the summary view's title: the Inbox, the model, progress
+// and what Y takes.
+func (m *mailModel) sumTitle() string {
+	s := m.sum
+	ready, unread := 0, 0
+	for _, r := range s.rows {
+		if r.line.Text != "" {
+			ready++
+		}
+	}
+	for _, it := range m.all {
+		if it.Unread {
+			unread++
+		}
+	}
+	info := fmt.Sprintf(" Summary · Inbox: %d messages (%d unread)", len(m.all), unread)
+	if model := m.summarizer().Model(); model != "" {
+		info += " · " + model
+	}
+	if !s.done && s.err == "" {
+		info += fmt.Sprintf(" · summing up %d/%d…", ready, len(s.rows))
+	}
+	if b := m.batch(); b != nil {
+		info += fmt.Sprintf(" · Y: take %d checked", b.n())
+	}
+	if m.unreadOnly {
+		info += " · unread only"
+	}
+	return info
+}
+
+// sumListLines is the summary view's list, h lines w wide: the groups'
+// titles, each mail's row, and its line under it, scrolled to keep the
+// selected mail in sight.
+func (m *mailModel) sumListLines(w, h int) []string {
+	var lines []string
+	head := map[int]bool{}
+	cur, curEnd := -1, -1
+	for _, e := range m.sumEntries() {
+		if e.item < 0 {
+			head[len(lines)] = true
+			t := e.st.Render(fmt.Sprintf(" %s %d ", e.head, e.n))
+			lines = append(lines, t+muSep.Render(strings.Repeat("─", max(0, w-ansi.StringWidth(t)))))
+			continue
+		}
+		sel := e.item == m.cur
+		if sel {
+			cur = len(lines)
+		}
+		lines = append(lines, m.row(e.item, w))
+		if r := e.row; r != nil && sumRowReady(r) {
+			st := muSumGist
+			if sel {
+				st = muSel
+			}
+			lines = append(lines, fill(st.Render(ansi.Truncate("       ↳ "+clean(r.line.Text), w, "…")), w, st))
+		}
+		if sel {
+			curEnd = len(lines) - 1
+		}
+	}
+	if len(m.items) == 0 {
+		lines = append(lines, muBase.Render(pad("  Inbox zero", w)))
+	}
+	if cur >= 0 {
+		top := cur
+		if head[cur-1] { // its group's title in sight too
+			top = cur - 1
+		}
+		if top < m.sumScroll {
+			m.sumScroll = top
+		}
+		if curEnd >= m.sumScroll+h {
+			m.sumScroll = curEnd - h + 1
+		}
+	}
+	m.sumScroll = max(0, min(m.sumScroll, len(lines)-h))
+	out := make([]string, 0, h)
+	for i := m.sumScroll; i < m.sumScroll+h; i++ {
+		l := ""
+		if i < len(lines) {
+			l = lines[i]
+		}
+		out = append(out, fill(l, w, muBase))
+	}
+	return out
+}
+
+var (
+	muPanHead = lipgloss.NewStyle().Foreground(c("0")).Background(c("214")).Bold(true)
+	muPanBg   = muBase.Background(c("236")) // the overview's own background
+	muPanText = muPanBg.Foreground(c("230"))
+	muPanSub  = muPanBg.Foreground(c("214")).Bold(true)
+	muPanDim  = muPanBg.Foreground(c("248"))
+	muPanErr  = muPanBg.Foreground(c("203"))
+)
+
+// sumPanel is the overview of the Inbox summed up, on top of the summary
+// view's list, w wide: its points one under the other, at most half of
+// the lh lines (none on a screen too short).
+func (m *mailModel) sumPanel(w, lh int) []string {
+	if lh < 12 { // too short a screen: the list only
+		return nil
+	}
+	s := m.sum
+	blank := muPanBg.Render(strings.Repeat(" ", w))
+	out := []string{fill(muPanHead.Render(ansi.Truncate(" ✦ INBOX OVERVIEW", w, "…")), w, muPanHead), blank}
+	switch {
+	case s.err != "":
+		out = append(out, sumWrap(s.err, " ", w, muPanErr)...)
+	case s.overview != "":
+		for _, p := range strings.Split(s.overview, "\n") {
+			p = strings.TrimLeft(strings.TrimSpace(p), "-•* ")
+			if p == "" {
+				continue
+			}
+			if strings.HasSuffix(p, ":") {
+				out = append(out, muPanSub.Render(ansi.Truncate(" "+clean(p), w, "…")))
+				continue
+			}
+			for i, l := range strings.Split(ansi.Wrap(clean(p), max(10, w-4), ""), "\n") {
+				lead := " • "
+				if i > 0 {
+					lead = "   "
+				}
+				out = append(out, muPanText.Render(ansi.Truncate(lead+l, w, "…")))
+			}
+		}
+	case !s.done:
+		ready := 0
+		for _, r := range s.rows {
+			if r.line.Text != "" {
+				ready++
+			}
+		}
+		out = append(out, muPanDim.Render(ansi.Truncate(fmt.Sprintf(" summing up %d/%d…", ready, len(s.rows)), w, "…")))
+		if len(s.rows) > 1 {
+			out = append(out, sumWrap("the overview comes once every mail is summed up", " ", w, muPanDim)...)
+		}
+	default:
+		out = append(out, muPanDim.Render(ansi.Truncate(" nothing to sum up", w, "…")))
+	}
+	if keep := max(4, lh/2-1); len(out) > keep {
+		out = out[:keep]
+		out[keep-1] = muPanDim.Render(" …")
+	}
+	out = append(out, blank)
+	for i := range out {
+		out[i] = fill(out[i], w, muPanBg)
+	}
+	return append(out, muBase.Render(strings.Repeat(" ", w))) // a gap before the list
 }

@@ -163,20 +163,20 @@ func (m *mailModel) footHints() (string, []hint) {
 		}
 		hs = append(hs, []hint{{"j/k", "Next/prev", false}, {"N/P", "Page", false}, {"r", "Reply", false}, {"R", "Reply all", false},
 			{"f", "Forward", false}, {"e", "Archive", false}, {"m", "Unread", false}, {"t", "Todo", false}, {"F", "Star", false},
-			{"v", "Attachments", false}, {"h", "Rendered/text", false}, {"I", "Images", false}, {"o", "Browser", false},
+			{"v", "Attachments", false}, {"H", "Rendered/text", false}, {"I", "Images", false}, {"o", "Browser", false},
 			{"U", "Unsubscribe", false}, {"X", "Spam", false}, {"J/K", "Line", false}}...)
 		return "MAIL", keep(hs)
-	case m.sumOn() && m.sumFocus:
-		return "SUMMARY", keep([]hint{{"y", "Take", false}, {"space", "Check", false}, {"←/→", "Change", false}, {"Y", "Take checked", false},
+	case m.sumOn():
+		return "SUMMARY", keep([]hint{{"y", "Take", false}, {"space", "Check", false}, {"l", "Act…", false}, {"Y", "Take checked", false},
 			{"a", "All", false}, {"j/k", "Move", false}, {"enter", "Open", false},
-			{"e", "Step: archive", false}, {"t", "Step: todo", false}, {"o", "Step: open", false}, {"U", "Step: unsubscribe", false}, {"X", "Step: spam", false},
-			{"N/P", "Scroll", false}, {"tab", "List", false}, {"S", "Hide", false}, {"q", "Quit", false}})
+			{"e", "Step: archive", false}, {"t", "Step: todo", false}, {"o", "Step: read", false}, {"U", "Step: unsubscribe", false}, {"X", "Step: spam", false},
+			{"L", "List view", false}, {"q", "Quit", false}})
 	}
 	hs := []hint{{"enter", "Open", false}, {"e", "Archive", false}, {"m", "Read", false}, {"t", "Todo", false}, {"F", "Star", false},
 		{"r", "Reply", false}, {"R", "Reply all", false}, {"f", "Forward", false}, {"n", "New", false}, {"/", "Search", false},
 		{"c", "Folder", false}}
 	if m.inInbox() {
-		hs = append(hs, hint{"tab", "Summary", false})
+		hs = append(hs, hint{"L", "Summary view", false})
 	}
 	hs = append(hs, []hint{{"U", "Unsubscribe", false}, {"X", "Spam", false}, {"i/b", "Sender", false}, {"A", "Bulk read", false},
 		{"u", "Unread only", false}, {"B", "Sidebar", false}, {"M", "neomutt", false}, {"q", "Quit", false}}...)
@@ -186,9 +186,9 @@ func (m *mailModel) footHints() (string, []hint) {
 		}
 	}
 	out := keep(hs)
-	name := "LIST"
-	if !m.sumOn() {
-		name = ""
+	name := ""
+	if m.inInbox() && m.sumWant {
+		name = "LIST"
 	}
 	n := out[:0]
 	for _, h := range out {
@@ -230,19 +230,19 @@ func (m *mailModel) helpGroups() []helpGroup {
 
 func (m *mailModel) keyGroups() []helpGroup {
 	it := m.selected()
-	pane := m.sumOn() && m.sumFocus && !m.reading
-	off := func(k string) bool { return pane || m.keyOff(k, it) != "" }
-	if pane { // the summary has the keys: only its own work
+	off := func(k string) bool { return m.keyOff(k, it) != "" }
+	if m.sumOn() { // the summary view: e t o U X plan the step, y / Y take it
 		return []helpGroup{
-			{"Summary (it has the keys)", []hint{{"j/k ↓/↑", "next / previous suggestion (round)", false}, {"y", "take the step suggested", false},
-				{"space", "check / uncheck a suggestion", false}, {"←/→ h/l", "change a suggestion's step", false},
+			{"Summary view", []hint{{"j/k ↓/↑", "next / previous mail (round)", false}, {"g/G", "first / last", false},
+				{"y", "take the step suggested", false},
+				{"space", "check / uncheck a suggestion", false}, {"l →", "menu: pick a step and take it", false}, {"h ←", "change a suggestion's step", false},
 				{"a", "check / uncheck all", false}, {"Y", "take the checked steps (asks)", false},
-				{"e / t / o / U / X", "set the step: archive / todo / open / unsubscribe / spam (the mail untouched until y / Y)", false}, {"enter", "open the mail", false},
-				{"N/P", "scroll the pane", false}, {"tab / esc", "keys back to the list", false}, {"S", "hide the summary", false},
-				{"q", "quit", false}}},
-			{"List keys (tab first)", []hint{{"r / R / f / n", "reply, reply all, forward, new", off("r")},
-				{"m / F", "read / unread, star", off("m")}, {"/ \\ · c · B", "search here/all, folder, sidebar", off("/")},
-				{"v · h · o · M", "attachments, HTML, browser, neomutt", off("v")}, {"i / b · A · u", "sender, bulk read, unread only", off("i")}}},
+				{"e / t / o / U / X", "set the step: archive / todo / read / unsubscribe / spam (the mail untouched until y / Y)", false}, {"enter", "open the mail", false},
+				{"L", "the list view (as neomutt's)", false}, {"q", "quit", false}}},
+			{"Mail", []hint{{"r / R / f / n", "reply, reply all, forward, new", off("r")},
+				{"m / F", "read / unread, star", off("m")}, {"N/P · J/K", "page / line through the mail on the right", false},
+				{"/ \\ · c · B", "search here/all, folder, sidebar", false},
+				{"H", "HTML mail: rendered / as text", false}, {"v · o · M", "attachments, browser, neomutt", false}, {"i / b · A · u", "sender, bulk read, unread only", off("i")}}},
 		}
 	}
 	return []helpGroup{
@@ -254,15 +254,11 @@ func (m *mailModel) keyGroups() []helpGroup {
 			{"U", "unsubscribe (asks)", off("U")}, {"X", "spam: to the spam folder (asks)", off("X")},
 			{"i / b", "sender always important / bulk", off("i")}, {"A", "mark bulk (or a folder's) unread mail read", false}}},
 		{"Write", []hint{{"n", "new mail", false}, {"r / R", "reply / reply to all", false}, {"f", "forward", false}}},
-		{"Look", []hint{{"v", "attachments", false}, {"h", "HTML rendered / as text", false}, {"I", "remote images on/off", false},
+		{"Look", []hint{{"v", "attachments", false}, {"H", "HTML rendered / as text", false}, {"I", "remote images on/off", false},
 			{"o", "open in the browser", false}, {"M", "open in neomutt", false}}},
 		{"Find", []hint{{"/", "search this folder (live, preview, ctrl-s: AI)", false}, {"\\", "search all mail", false}, {"c", "change folder", false},
 			{"B", "folder sidebar", false}, {"u", "unread only", false}, {"esc", "back to the Inbox", false}, {"ctrl+r", "reload", false}}},
-		{"Summary (Inbox)", []hint{{"tab", "keys to the summary / the list", !m.inInbox()}, {"S", "show / hide the summary", !m.inInbox()},
-			{"y", "take the step suggested", !m.inInbox()}, {"space", "check / uncheck a suggestion", !m.inInbox()},
-			{"←/→ h/l", "change a suggestion's step", !m.inInbox()},
-			{"e t o U X", "in the summary: set the step (y / Y take it)", !m.inInbox()}, {"a", "check / uncheck all", !m.inInbox()},
-			{"Y", "take the checked steps (asks)", !m.inInbox()}}},
+		{"Summary (Inbox)", []hint{{"L", "the summary view: the Inbox grouped by the step suggested", !m.inInbox()}}},
 	}
 }
 
@@ -376,7 +372,6 @@ func (m *mailModel) helpModal() []string {
 	if m.helpSel < len(keys) {
 		sel = keys[m.helpSel]
 	}
-	pane := m.sumOn() && m.sumFocus && !m.reading
 	var body []string
 	selLine := 0
 	for i, r := range rows {
@@ -392,11 +387,7 @@ func (m *mailModel) helpModal() []string {
 		label := k.label
 		if k.off {
 			kst, tst = muKeyOff, muHelpDim
-			if pane {
-				label += " · tab first"
-			} else {
-				label += " · not here"
-			}
+			label += " · not here"
 		}
 		mark := muHelpText.Render("  ")
 		if i == sel {

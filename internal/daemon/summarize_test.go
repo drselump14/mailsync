@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -64,6 +65,14 @@ func TestSummarizerPass(t *testing.T) {
 	l, ok := summary.OpenCache(summary.CachePath(cfg)).Get("m", "a@x")
 	if !ok || l.Action != summary.Todo || l.Text != "Asks for the invoice." {
 		t.Fatalf("cache: %+v %v", l, ok)
+	}
+
+	// The widget's overview: from the cache, a fresh Summer (the model
+	// named, as it is in a config), no call.
+	sc := cfg.Summary
+	sc.Model = "m"
+	if o := CachedOverview(cfg, summary.New(sc, summary.CachePath(cfg))); !strings.Contains(o, "Asks for the invoice.") || calls != 4 {
+		t.Fatalf("cached overview %q, %d calls", o, calls)
 	}
 
 	srv.Close() // down: logged once, no error

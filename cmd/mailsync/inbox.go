@@ -14,8 +14,10 @@ import (
 	"syscall"
 
 	"github.com/drselump14/mailsync/internal/config"
+	"github.com/drselump14/mailsync/internal/daemon"
 	"github.com/drselump14/mailsync/internal/inbox"
 	"github.com/drselump14/mailsync/internal/index"
+	"github.com/drselump14/mailsync/internal/summary"
 	"github.com/drselump14/mailsync/internal/views"
 )
 
@@ -24,7 +26,7 @@ func inboxCmd(cfgPath string, args []string) error {
 	fs := flag.NewFlagSet("inbox", flag.ContinueOnError)
 	unread := fs.Bool("unread", false, "only unread messages")
 	limit := fs.Int("limit", 0, "show at most N messages (0 = all)")
-	asJSON := fs.Bool("json", false, "JSON: {count, unread, messages[]} (e.g. Übersicht widget)")
+	asJSON := fs.Bool("json", false, "JSON: {count, unread, overview, messages[]} (e.g. Übersicht widget)")
 	alfred := fs.Bool("alfred", false, "Alfred Script Filter JSON (arg = Message-ID)")
 	count := fs.Bool("count", false, "print only the number of messages (e.g. sketchybar)")
 	interactive := fs.Bool("i", false, "then ask which message to open in neomutt")
@@ -58,10 +60,23 @@ func inboxCmd(cfgPath string, args []string) error {
 		fmt.Println(total)
 		return nil
 	case *asJSON:
-		if msgs == nil {
-			msgs = []inbox.Message{}
+		// The summaries the daemon made (cache only, no model asked).
+		type jsonMsg struct {
+			inbox.Message
+			Summary string `json:"summary,omitempty"`
+			Action  string `json:"action,omitempty"`
 		}
-		return json.NewEncoder(os.Stdout).Encode(map[string]any{"count": len(all), "unread": nUnread, "messages": msgs})
+		z := summary.New(cfg.Summary, summary.CachePath(cfg))
+		out := []jsonMsg{}
+		for _, m := range msgs {
+			j := jsonMsg{Message: m}
+			if l, ok := z.Cached(m.ID); ok && m.ID != "" {
+				j.Summary, j.Action = l.Text, l.Action
+			}
+			out = append(out, j)
+		}
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{"count": len(all), "unread": nUnread, "messages": out,
+			"overview": daemon.CachedOverview(cfg, z)})
 	case *alfred:
 		items := []map[string]string{}
 		for _, m := range msgs {

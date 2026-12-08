@@ -29,6 +29,9 @@ func (m *mailModel) event(it *mailItem, action string) actlog.Event {
 	case m.sumOn():
 		e.Source = "summary"
 	}
+	if m.source != "" { // mailsync act: the widget
+		e.Source = m.source
+	}
 	if !it.Date.IsZero() {
 		e.AgeHours = float64(time.Since(it.Date).Round(time.Minute)) / float64(time.Hour)
 	}
