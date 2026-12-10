@@ -301,8 +301,9 @@ func (m *mailModel) startSummary(quiet bool) tea.Cmd {
 		s.all = true
 		add(false)
 	}
-	if len(s.rows) == 0 {
-		m.sum = nil
+	if len(s.rows) == 0 { // an empty Inbox: the summary view all the same, saying so
+		s.done = true
+		m.sum, m.scroll = s, 0
 		if !quiet {
 			m.setFlash("no mail here to sum up", false)
 		}
@@ -415,12 +416,13 @@ func (m *mailModel) sumKey(k string) (cmd tea.Cmd, ok bool) {
 	case "G", "end":
 		m.sumJump(-1)
 		return nil, true
-	case "Y":
-		m.confirmBatch = m.batch()
-		if m.confirmBatch == nil {
+	case "Y": // the checked steps, at once, no asking
+		b := m.batch()
+		if b == nil {
 			m.setFlash("no checked suggestion to take at once (space checks one; open ones are read one by one)", false)
+			return nil, true
 		}
-		return nil, true
+		return m.applyBatch(b), true
 	case " ", "space":
 		m.sumCheck(false)
 		return nil, true
@@ -433,18 +435,30 @@ func (m *mailModel) sumKey(k string) (cmd tea.Cmd, ok bool) {
 		}
 		m.actMenuOpen()
 		return nil, true
-	case "h", "left":
+	case "h": // the HTML view, as H
+		if m.reading {
+			return nil, false
+		}
+		_, cmd := m.key("H")
+		return cmd, true
+	case "left":
 		m.sumChange(-1)
 		return nil, true
-	case "e", "t", "o", "U", "X": // the summary view plans: the step, not the mail (y/Y take it)
+	case "t", "o", "U", "X": // the summary view plans: the step, not the mail (y/Y take it); e archives
 		if !m.reading {
 			if _, r := m.sumRowIn(m.selected()); r == nil || r.acted != "" || !sumRowReady(r) {
 				return nil, false // no step to plan (dealt with, the rest of the Inbox): as in the list
 			}
-			m.sumSet(map[string]string{"e": summary.Archive, "t": summary.Todo, "o": summary.Open, "U": summary.Unsub, "X": summary.Spam}[k])
+			m.sumSet(map[string]string{"t": summary.Todo, "o": summary.Open, "U": summary.Unsub, "X": summary.Spam}[k])
 			return nil, true
 		}
 	case "y", "enter":
+	case "e": // archives at once, suggestion or not
+		if !m.reading {
+			if _, r := m.sumRowIn(m.selected()); r == nil || r.acted != "" {
+				return nil, false // the rest of the Inbox, or done: as in the list
+			}
+		}
 	default:
 		return nil, false
 	}
@@ -461,7 +475,7 @@ func (m *mailModel) sumKey(k string) (cmd tea.Cmd, ok bool) {
 	act := map[string]string{"e": summary.Archive, "t": summary.Todo, "enter": summary.Open, "U": summary.Unsub, "X": summary.Spam}[k]
 	if k == "y" {
 		if r == nil || r.line.Text == "" || r.failed {
-			m.setFlash("no suggestion for this mail yet (e/t/o/U/X set a step; enter opens it)", false)
+			m.setFlash("no suggestion for this mail yet (t/o/U/X set a step, e archives; enter opens it)", false)
 			return nil, true
 		}
 		act = r.action()
@@ -1329,6 +1343,8 @@ func (m *mailModel) sumPanel(w, lh int) []string {
 	switch {
 	case s.err != "":
 		out = append(out, sumWrap(s.err, " ", w, muPanErr)...)
+	case len(s.rows) == 0:
+		out = append(out, muPanText.Render(ansi.Truncate(" • Inbox zero: nothing to do.", w, "…")))
 	case s.overview != "":
 		for _, p := range strings.Split(s.overview, "\n") {
 			p = strings.TrimLeft(strings.TrimSpace(p), "-•* ")

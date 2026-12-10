@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -120,7 +121,7 @@ type hint struct {
 }
 
 var (
-	muKey        = lipgloss.NewStyle().Foreground(c("0")).Background(c("3")).Bold(true)
+	muKey        = lipgloss.NewStyle().Foreground(c("0")).Background(c("179")).Bold(true)
 	muKeyLabel   = lipgloss.NewStyle().Foreground(c("250")).Background(c("0"))
 	muKeyGap     = lipgloss.NewStyle().Background(c("0"))
 	muKeyBadge   = lipgloss.NewStyle().Foreground(c("0")).Background(c("6")).Bold(true)
@@ -167,9 +168,9 @@ func (m *mailModel) footHints() (string, []hint) {
 			{"U", "Unsubscribe", false}, {"X", "Spam", false}, {"J/K", "Line", false}}...)
 		return "MAIL", keep(hs)
 	case m.sumOn():
-		return "SUMMARY", keep([]hint{{"y", "Take", false}, {"space", "Check", false}, {"l", "Act…", false}, {"Y", "Take checked", false},
+		return "SUMMARY", keep([]hint{{"y", "Take", false}, {"space", "Check", false}, {"l", "Act…", false}, {"h", "HTML", false}, {"←", "Change", false}, {"Y", "Take checked", false},
 			{"a", "All", false}, {"j/k", "Move", false}, {"enter", "Open", false},
-			{"e", "Step: archive", false}, {"t", "Step: todo", false}, {"o", "Step: read", false}, {"U", "Step: unsubscribe", false}, {"X", "Step: spam", false},
+			{"e", "Archive", false}, {"t", "Step: todo", false}, {"o", "Step: read", false}, {"U", "Step: unsubscribe", false}, {"X", "Step: spam", false},
 			{"L", "List view", false}, {"q", "Quit", false}})
 	}
 	hs := []hint{{"enter", "Open", false}, {"e", "Archive", false}, {"m", "Read", false}, {"t", "Todo", false}, {"F", "Star", false},
@@ -199,17 +200,46 @@ func (m *mailModel) footHints() (string, []hint) {
 	return name, n
 }
 
-// footBar is the panel's name and the help key: the keys themselves are
-// in the help (?), searchable.
-func (m *mailModel) footBar(w int) string {
-	name, _ := m.footHints()
-	left := ""
+// footLines is the footer, n lines of it: the panel's name, its keys
+// (most used first, as many as fit) and, last, the help key, where all of
+// them are, searchable.
+func (m *mailModel) footLines(w, n int) []string {
+	name, hs := m.footHints()
+	lines := make([]string, n)
 	if name != "" {
-		left = muKeyBadge.Render(" "+name+" ") + muKeyGap.Render(" ")
+		lines[0] = muKeyBadge.Render(" "+name+" ") + muKeyGap.Render(" ")
 	}
 	more := chip("?", "Keys")
-	gap := muKeyGap.Render(strings.Repeat(" ", max(0, w-lipgloss.Width(left)-lipgloss.Width(more))))
-	return ansi.Truncate(left+gap+more, w, "")
+	l := 0
+	for _, h := range hs {
+		c := chip(h.key, h.label) + muKeyGap.Render("  ")
+		room := w
+		if l == n-1 {
+			room -= lipgloss.Width(more)
+		}
+		if lipgloss.Width(lines[l])+lipgloss.Width(c) > room {
+			if l++; l == n {
+				break
+			}
+			room = w
+			if l == n-1 {
+				room -= lipgloss.Width(more)
+			}
+			if lipgloss.Width(c) > room {
+				break
+			}
+		}
+		lines[l] += c
+	}
+	for i := range lines {
+		end := ""
+		if i == n-1 {
+			end = more
+		}
+		gap := muKeyGap.Render(strings.Repeat(" ", max(0, w-lipgloss.Width(lines[i])-lipgloss.Width(end))))
+		lines[i] = ansi.Truncate(lines[i]+gap+end, w, "")
+	}
+	return lines
 }
 
 // ---- help (?) ----
@@ -235,7 +265,7 @@ func (m *mailModel) keyGroups() []helpGroup {
 		return []helpGroup{
 			{"Summary view", []hint{{"j/k ↓/↑", "next / previous mail (round)", false}, {"g/G", "first / last", false},
 				{"y", "take the step suggested", false},
-				{"space", "check / uncheck a suggestion", false}, {"l →", "menu: pick a step and take it", false}, {"h ←", "change a suggestion's step", false},
+				{"space", "check / uncheck a suggestion", false}, {"l →", "menu: pick a step and take it", false}, {"←", "change a suggestion's step", false}, {"h", "HTML view (as H)", false},
 				{"a", "check / uncheck all", false}, {"Y", "take the checked steps (asks)", false},
 				{"e / t / o / U / X", "set the step: archive / todo / read / unsubscribe / spam (the mail untouched until y / Y)", false}, {"enter", "open the mail", false},
 				{"L", "the list view (as neomutt's)", false}, {"q", "quit", false}}},
@@ -459,4 +489,53 @@ func overlay(s string, box []string, w, h int) string {
 		lines[y+i] = left + "\x1b[0m" + b + "\x1b[0m" + right
 	}
 	return strings.Join(lines, "\n")
+}
+
+// confirmText is the question waiting for an answer, if any: its title,
+// what it does, and the keys that answer it.
+func (m *mailModel) confirmText() (title, body, keys string) {
+	switch {
+	case m.confirmRead != nil:
+		b := m.confirmRead
+		return "Mark all read?", fmt.Sprintf("All %d unread mails in %s are marked read (on Gmail/the server too).", len(b.paths), b.title), "y yes · n cancel"
+	case m.confirmBatch != nil:
+		return "Take the checked steps?", m.confirmBatch.prompt(), "y yes · n cancel"
+	case m.confirmSpam != nil:
+		c := m.confirmSpam
+		return "Move to spam?", fmt.Sprintf("%s: %s\nMoved to the spam folder on the server.", fromName(c.From), c.Subject), "y yes · n cancel"
+	case m.confirm != nil:
+		how := map[string]string{"one-click": "One-click: no page opens.", "link": "Opens the unsubscribe page in your browser.", "mailto": "Opens an unsubscribe mail for you to send."}[m.confirm.Info.Method()]
+		return "Unsubscribe?", fmt.Sprintf("%s <%s>\n%s", m.confirm.Name, m.confirm.Addr, how), "y yes · n cancel"
+	}
+	return "", "", ""
+}
+
+// confirmBox draws the question in a box, for the middle of the screen.
+func (m *mailModel) confirmBox(title, body, keys string) []string {
+	w := min(max(m.width-4, 20), 64)
+	inner := w - 4
+	t := " " + title + " "
+	out := []string{muHelpBox.Render("┌─") + muHelpHead.Render(t) + muHelpBox.Render(strings.Repeat("─", max(0, w-3-lipgloss.Width(t)))+"┐")}
+	line := func(s string, st lipgloss.Style) {
+		out = append(out, muHelpBox.Render("│ ")+st.Render(s+strings.Repeat(" ", max(0, inner-lipgloss.Width(s))))+muHelpBox.Render(" │"))
+	}
+	line("", muHelpText)
+	for _, p := range strings.Split(clean2(body), "\n") {
+		for _, l := range strings.Split(ansi.Wrap(p, inner, ""), "\n") {
+			line(ansi.Truncate(l, inner, "…"), muHelpText)
+		}
+	}
+	line("", muHelpText)
+	k := " " + keys + " "
+	out = append(out, muHelpBox.Render("└─")+muHelpDim.Render(k)+muHelpBox.Render(strings.Repeat("─", max(0, w-3-lipgloss.Width(k)))+"┘"))
+	return out
+}
+
+// clean2 is clean for each line, keeping the line breaks.
+func clean2(s string) string {
+	ls := strings.Split(s, "\n")
+	for i := range ls {
+		ls[i] = clean(ls[i])
+	}
+	return strings.Join(ls, "\n")
 }

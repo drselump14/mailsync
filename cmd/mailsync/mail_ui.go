@@ -57,9 +57,10 @@ marked read); enter opens it.
               a local model (Osaurus) sums up the unread mail: an overview
               and the next steps; focused, j/k move, y takes the selected
               mail's step (arch/open/todo/unsb/spam), space checks/unchecks it,
-              l (→) opens a menu to pick its step and take it, h (←) changes it, e/t/o/U/X set it at once (archive,
-              todo, open, unsubscribe, spam), a checks/unchecks all, Y takes the
-              checked steps at once (asks; Y again: yes); while focused the
+              l (→) opens a menu to pick its step and take it, ← changes it, h toggles HTML, t/o/U/X set it at once (todo, open,
+              unsubscribe, spam), e archives the mail at once, a checks/unchecks
+              all, Y takes the checked steps at once (no asking, unsubscribe and
+              spam included); questions come in a box in the middle; while focused the
               list's mail keys do nothing (q quits); in the pane only y/Y touch
               the mail, enter opens it (its summary under the preview, where
               e archive, t todo, U unsubscribe, X spam act at once); S hides it; an open
@@ -449,7 +450,7 @@ func (m *mailModel) filter() {
 }
 
 func (m *mailModel) listHeight() int {
-	return max(3, m.height-2)
+	return max(3, m.height-3) // the title, the footer's two lines
 }
 func (m *mailModel) sideWidth() int {
 	if !m.sideOn || m.width < 80 || m.comp != nil {
@@ -1240,6 +1241,8 @@ func (m *mailModel) View() string {
 		v = overlay(v, m.helpModal(), m.width, m.height)
 	} else if m.actOn {
 		v = overlay(v, m.actMenu(), m.width, m.height)
+	} else if title, body, keys := m.confirmText(); title != "" {
+		v = overlay(v, m.confirmBox(title, body, keys), m.width, m.height)
 	}
 	return v
 }
@@ -1338,24 +1341,11 @@ func (m *mailModel) view() string {
 		b.WriteString(left + muBase.Render(" ") + sep + muBase.Render(" ") + fill(line, pw, muBase) + "\n")
 	}
 	foot, fst := "", muBar
-	if b := m.confirmRead; b != nil {
-		m.flash, m.flashErr = fmt.Sprintf("Mark all %d unread mails in %s read? (changes Gmail/the server too) y/n", len(b.paths), b.title), false
-	}
-	if b := m.confirmBatch; b != nil {
-		m.flash, m.flashErr = b.prompt(), false
-	}
-	if c := m.confirmSpam; c != nil {
-		m.flash, m.flashErr = fmt.Sprintf("Mark as spam and move to the spam folder on the server? %s: %s · y/n", fromName(c.From), c.Subject), false
-	}
-	if m.confirm != nil {
-		how := map[string]string{"one-click": "one-click (no page opens)", "link": "opens the unsubscribe page in your browser", "mailto": "opens an unsubscribe mail for you to send"}[m.confirm.Info.Method()]
-		m.flash, m.flashErr = fmt.Sprintf("Unsubscribe from %s <%s>? %s · y/n", m.confirm.Name, m.confirm.Addr, how), false
-	}
 	if m.comp != nil {
 		m.flash, m.flashErr = m.composeFoot()
 	}
 	if m.flash == "" {
-		b.WriteString(m.footBar(m.width))
+		b.WriteString(strings.Join(m.footLines(m.width, 2), "\n"))
 		return b.String()
 	}
 	if m.flash != "" {
@@ -1365,7 +1355,7 @@ func (m *mailModel) view() string {
 		}
 	}
 	foot = ansi.Truncate(clean(foot), m.width, "…")
-	b.WriteString(fill(fst.Render(foot), m.width, fst))
+	b.WriteString(fill(fst.Render(foot), m.width, fst) + "\n" + m.footLines(m.width, 1)[0]) // the message over the keys
 	return b.String()
 }
 

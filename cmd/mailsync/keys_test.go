@@ -46,11 +46,11 @@ func TestMailUIKeysByFolder(t *testing.T) {
 	foot := func() string {
 		m.flash = ""
 		lines := strings.Split(ansi.Strip(m.View()), "\n")
-		return lines[len(lines)-1]
+		return lines[len(lines)-2] + "\n" + lines[len(lines)-1] // the footer's two lines
 	}
 	f := foot()
-	if !strings.Contains(f, " ?  Keys") || strings.Contains(f, "Archive") || strings.Contains(f, "Reply") {
-		t.Errorf("the footer is the help key only: %s", f)
+	if !strings.Contains(f, " ?  Keys") || !strings.Contains(f, "Archive") || !strings.Contains(f, "Reply") {
+		t.Errorf("the footer shows the keys, then the help key: %s", f)
 	}
 	if w := ansi.StringWidth(strings.Split(m.View(), "\n")[len(strings.Split(m.View(), "\n"))-1]); w > m.width {
 		t.Fatalf("footer wider than the screen: %d", w)
