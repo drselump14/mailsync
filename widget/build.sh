@@ -80,6 +80,11 @@ EOF
 	launchctl bootout "gui/$(id -u)/$ID" 2>/dev/null || true
 	launchctl bootstrap "gui/$(id -u)" "$AGENT"
 	echo "started; starts at login too ($AGENT)"
+elif launchctl print "gui/$(id -u)/$ID" >/dev/null 2>&1; then
+	# Its agent is loaded (by this script or another launcher) and keeps it
+	# alive: restart it there, or open would start a second one.
+	launchctl kickstart -k "gui/$(id -u)/$ID"
+	echo "restarted ($ID)"
 else
 	open "$APP"
 	echo "started (widget/build.sh login: start it at login too)"

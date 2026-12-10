@@ -499,6 +499,15 @@ final class App: NSObject, NSApplicationDelegate {
     let model = Model()
 
     static func main() {
+        // One widget only: two (one from its agent, one opened) each put a
+        // window on every display and both saved their places under the
+        // same names, each over the other's. Exit 0, so a KeepAlive agent
+        // does not start it again.
+        let me = NSRunningApplication.current
+        if let bid = Bundle.main.bundleIdentifier,
+           NSRunningApplication.runningApplications(withBundleIdentifier: bid).contains(where: { $0 != me && !$0.isTerminated }) {
+            exit(0)
+        }
         let app = NSApplication.shared
         let d = App()
         app.delegate = d
@@ -550,10 +559,22 @@ final class App: NSObject, NSApplicationDelegate {
         window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         window.isMovableByWindowBackground = true
-        let name = id == CGMainDisplayID() ? "mailsync-widget" : "mailsync-widget-\(id)"
-        window.setFrameAutosaveName(name)
+        let name = frameName(id)
+        // Its place is read back by hand: setFrameUsingName keeps a
+        // borderless (not resizable) window's height, 300 here, and its top
+        // edge, so the bottom edge came back 190 points low and fit pushed
+        // it up off the screen's bottom; on a second display it failed
+        // outright. The saved frame is "x y w h  screen x y w h".
+        let kept = UserDefaults.standard.string(forKey: "NSWindow Frame \(name)")?
+            .split(separator: " ").compactMap { Double($0) } ?? []
+        // The name first: setting it moves the window to the frame saved
+        // (onto the window's own screen, the main one, mangled), and the
+        // frame set next is the one kept.
+        window.setFrameAutosaveName(name) // saves each move from here on
         let v = screen.visibleFrame
-        if !window.setFrameUsingName(name) || !v.intersects(window.frame) {
+        if kept.count >= 4, case let f = NSRect(x: kept[0], y: kept[1], width: kept[2], height: kept[3]), v.intersects(f) {
+            window.setFrame(f, display: false)
+        } else {
             window.setFrameTopLeftPoint(NSPoint(x: v.maxX - 360 - 160, y: v.maxY - 40)) // left of the desktop icons
         }
         window.orderFront(nil)
@@ -564,6 +585,24 @@ final class App: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated { if let window { self?.fit(window) } }
         }
         return window
+    }
+
+    // frameName is where a display's widget keeps its place: by the
+    // display's UUID, which outlives a restart (its CGDirectDisplayID does
+    // not: a second display came back as 2, then 3, and its widget lost its
+    // place). A place kept under the old names (mailsync-widget for the
+    // main display, mailsync-widget-<id> for the others) is carried over.
+    func frameName(_ id: CGDirectDisplayID) -> String {
+        let old = id == CGMainDisplayID() ? "mailsync-widget" : "mailsync-widget-\(id)"
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue(),
+              let s = CFUUIDCreateString(nil, uuid) as String? else { return old }
+        let name = "mailsync-widget-\(s)"
+        let d = UserDefaults.standard
+        if d.string(forKey: "NSWindow Frame \(name)") == nil,
+           let kept = d.string(forKey: "NSWindow Frame \(old)") {
+            d.set(kept, forKey: "NSWindow Frame \(name)")
+        }
+        return name
     }
 
     // fit sizes the window to the panel, its bottom edge fixed, on its
