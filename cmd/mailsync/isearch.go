@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/drselump14/mailsync/internal/ask"
@@ -77,7 +76,7 @@ func launchedFromMutt() bool {
 }
 
 // isearch launches the UI: from neomutt in a kitty overlay (when possible)
-// or in place; from a terminal in place, then opens neomutt on the choice.
+// or in place; from a terminal in place, then opens the mail TUI on the choice.
 func isearch(ctx context.Context, cfg *config.Config, cfgPath string, o isearchOpts) error {
 	muttrc := stateFile(cfg, "search.muttrc")
 	if err := os.WriteFile(muttrc, nil, 0o600); err != nil { // nothing to do until a choice is made
@@ -151,8 +150,8 @@ func isearchLoop(ctx context.Context, cfg *config.Config, muttrc string, o isear
 	}
 	asker := searchAsker(ctx, cfg, x)
 	target, to := os.Getenv("MAILSYNC_NEOMUTT_WINDOW"), os.Getenv("MAILSYNC_KITTY_TO")
-	terminal := !o.inner && !o.fromMutt // from a shell: open neomutt ourselves
-	var chosenID string
+	terminal := !o.inner && !o.fromMutt // from a shell: open the mail TUI ourselves
+	var chosenID, chosenPath string
 	err = searchui.Run(searchui.Options{
 		Query: o.query,
 		Search: func(ctx context.Context, q string, newest bool) ([]index.Result, error) {
@@ -172,7 +171,7 @@ func isearchLoop(ctx context.Context, cfg *config.Config, muttrc string, o isear
 				}
 				for _, r := range rs {
 					if r.Path == path {
-						chosenID = strings.Trim(r.MessageID, "<> ")
+						chosenID, chosenPath = strings.Trim(r.MessageID, "<> "), path
 					}
 				}
 				return nil
@@ -191,17 +190,9 @@ func isearchLoop(ctx context.Context, cfg *config.Config, muttrc string, o isear
 	if err != nil || !terminal || chosenID == "" {
 		return err
 	}
-	// Replace this process with neomutt on the results, at the message.
-	nm, err := exec.LookPath("neomutt")
-	if err != nil {
-		return err
-	}
-	dir, _ := filepath.Abs(o.maildir)
-	pattern := regexMeta.ReplaceAllString(chosenID, `\$0`)
-	push := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `<`, `\<`).Replace(pattern)
+	// Open the mail TUI on the message chosen.
 	x.Close()
-	return syscall.Exec(nm, []string{"neomutt", "-R", "-f", dir, "-e",
-		fmt.Sprintf(`push "<first-entry><search>~i %s<enter><display-message>"`, push)}, os.Environ())
+	return openMessage(cfg, chosenID, chosenPath)
 }
 
 // chooseResult writes the result set as a maildir and a muttrc snippet

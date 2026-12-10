@@ -1451,7 +1451,7 @@ func TestMailUIActMenu(t *testing.T) {
 func TestMailUIEmptyInboxSummaryView(t *testing.T) {
 	root := t.TempDir()
 	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
-		Summary: config.Summary{Endpoint: "http://127.0.0.1:1/v1", Model: "m"},
+		Summary:  config.Summary{Endpoint: "http://127.0.0.1:1/v1", Model: "m"},
 		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
 	if err := os.MkdirAll(filepath.Join(root, "w", "INBOX", "cur"), 0o755); err != nil {
 		t.Fatal(err)
@@ -1463,5 +1463,56 @@ func TestMailUIEmptyInboxSummaryView(t *testing.T) {
 	m.sumAuto()
 	if v := ansi.Strip(m.View()); !m.sumOn() || !strings.Contains(v, "Inbox zero: nothing to do.") || !strings.Contains(v, " SUMMARY ") {
 		t.Fatalf("an empty Inbox opens in the summary view: on=%v\n%s", m.sumOn(), v)
+	}
+}
+
+// mailsync open: the TUI opens on the mail, being read (the Inbox's mail
+// in the Inbox; other mail on its own).
+func TestMailUIOpenOn(t *testing.T) {
+	t.Setenv("MAILSYNC_NO_IMAGES", "1")
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
+	in := filepath.Join(root, "w", "INBOX")
+	writeRaw(t, in, "new", "1,U=1", "Message-ID: <a@x>\nFrom: A <a@x.jp>\nSubject: First\nDate: Wed, 02 Dec 2026 10:00:00 +0900\n\none\n")
+	writeRaw(t, in, "new", "2,U=2", "Message-ID: <b@x>\nFrom: B <b@x.jp>\nSubject: Second\nDate: Tue, 01 Dec 2026 10:00:00 +0900\n\ntwo\n")
+	arch := filepath.Join(root, "w", "archive")
+	writeRaw(t, arch, "cur", "9:2,S", "Message-ID: <old@x>\nFrom: C <c@x.jp>\nSubject: Old one\nDate: Mon, 30 Nov 2026 10:00:00 +0900\n\nthe old body\n")
+
+	m := newMailModel(cfg)
+	m.width, m.height = 140, 20
+	m.listView = true
+	m.reload()
+	m.openOn("b@x", "")
+	if s := m.selected(); !m.reading || s == nil || s.ID != "b@x" || m.query != "" {
+		t.Fatalf("inbox mail: reading=%v selected=%+v query=%q", m.reading, s, m.query)
+	}
+
+	m = newMailModel(cfg)
+	m.width, m.height = 140, 20
+	m.reload()
+	m.openOn("old@x", filepath.Join(arch, "cur", "9:2,S"))
+	s := m.selected()
+	if !m.reading || s == nil || s.ID != "old@x" || s.Subject != "Old one" || s.Unread || !m.listView {
+		t.Fatalf("other mail: reading=%v listView=%v selected=%+v", m.reading, m.listView, s)
+	}
+	if v := m.View(); !strings.Contains(v, "the old body") {
+		t.Fatalf("the mail is shown:\n%s", v)
+	}
+}
+
+func TestRenderScale(t *testing.T) {
+	for _, c := range []struct {
+		width, cellH int
+		want         float64
+	}{
+		{1200, 24, 24.0 / 14},  // Retina, 10pt: as big as the terminal's text
+		{800, 24, 800.0 / 600}, // narrow: 600 CSS pixels still fit
+		{600, 13, 1},           // not Retina
+		{300, 24, 1},           // never below 1
+	} {
+		if got := renderScale(c.width, c.cellH); got != c.want {
+			t.Errorf("renderScale(%d, %d) = %v, want %v", c.width, c.cellH, got, c.want)
+		}
 	}
 }

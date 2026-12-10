@@ -180,7 +180,7 @@ func (m *mailModel) footHints() (string, []hint) {
 		hs = append(hs, hint{"L", "Summary view", false})
 	}
 	hs = append(hs, []hint{{"U", "Unsubscribe", false}, {"X", "Spam", false}, {"i/b", "Sender", false}, {"A", "Bulk read", false},
-		{"u", "Unread only", false}, {"B", "Sidebar", false}, {"M", "neomutt", false}, {"q", "Quit", false}}...)
+		{"u", "Unread only", false}, {"B", "Sidebar", false}, {"q", "Quit", false}}...)
 	for i := range hs { // i/b: one chip, one rule
 		if hs[i].key == "i/b" && m.keyOff("i", it) != "" {
 			hs[i].off = true
@@ -272,7 +272,7 @@ func (m *mailModel) keyGroups() []helpGroup {
 			{"Mail", []hint{{"r / R / f / n", "reply, reply all, forward, new", off("r")},
 				{"m / F", "read / unread, star", off("m")}, {"N/P · J/K", "page / line through the mail on the right", false},
 				{"/ \\ · c · B", "search here/all, folder, sidebar", false},
-				{"H", "HTML mail: rendered / as text", false}, {"v · o · M", "attachments, browser, neomutt", false}, {"i / b · A · u", "sender, bulk read, unread only", off("i")}}},
+				{"H", "HTML mail: rendered / as text", false}, {"v · o", "attachments, browser", false}, {"i / b · A · u", "sender, bulk read, unread only", off("i")}}},
 		}
 	}
 	return []helpGroup{
@@ -285,7 +285,7 @@ func (m *mailModel) keyGroups() []helpGroup {
 			{"i / b", "sender always important / bulk", off("i")}, {"A", "mark bulk (or a folder's) unread mail read", false}}},
 		{"Write", []hint{{"n", "new mail", false}, {"r / R", "reply / reply to all", false}, {"f", "forward", false}}},
 		{"Look", []hint{{"v", "attachments", false}, {"H", "HTML rendered / as text", false}, {"I", "remote images on/off", false},
-			{"o", "open in the browser", false}, {"M", "open in neomutt", false}}},
+			{"o", "open in the browser", false}}},
 		{"Find", []hint{{"/", "search this folder (live, preview, ctrl-s: AI)", false}, {"\\", "search all mail", false}, {"c", "change folder", false},
 			{"B", "folder sidebar", false}, {"u", "unread only", false}, {"esc", "back to the Inbox", false}, {"ctrl+r", "reload", false}}},
 		{"Summary (Inbox)", []hint{{"L", "the summary view: the Inbox grouped by the step suggested", !m.inInbox()}}},

@@ -46,15 +46,4 @@ func TestInboxMessages(t *testing.T) {
 		t.Fatalf("first = %+v", ms[0])
 	}
 
-	args := neomuttArgs(cfg, "a.b+c@x", filepath.Join(root, "w", "INBOX", "new", "1,U=1"))
-	if args[2] != filepath.Join(root, "@Inbox") {
-		t.Fatalf("folder = %s (want @Inbox view)", args[2])
-	}
-	if want := `push "<first-entry><search>~i a\\.b\\+c@x<enter><display-message>"`; args[4] != want {
-		t.Fatalf("push = %s\nwant   %s", args[4], want)
-	}
-	args = neomuttArgs(cfg, "x@y", filepath.Join(root, "w", "archive", "cur", "9:2,S"))
-	if args[2] != filepath.Join(root, "w", "archive") {
-		t.Fatalf("non-inbox folder = %s", args[2])
-	}
 }

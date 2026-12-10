@@ -45,7 +45,6 @@ marked read); enter opens it.
 
   j/k ↓/↑     move             enter open the mail on the right (q closes)
   g/G         first/last       N/P  page the open mail; J/K a line
-  M           open in neomutt
   e           archive (Inbox mail only: not in Sent, All Mail, Starred, ...)
   m           read/unread      A    Inbox: mark all unread bulk mail read;
                                     a folder/search: mark all its unread mail read (asks)
@@ -156,12 +155,21 @@ func mailCmd(cfgPath string, args []string) error {
 	if err != nil {
 		return err
 	}
+	return runMail(cfg, *unread, "", "")
+}
+
+// runMail runs the mail TUI; with a message (id, path) it opens on that
+// mail, being read: in the Inbox when it is there, else on its own.
+func runMail(cfg *config.Config, unread bool, id, path string) error {
 	m := newMailModel(cfg)
-	m.unreadOnly = *unread
+	m.unreadOnly = unread
 	m.sumWant = cfg.Summary.PaneOn()
 	m.listView = !m.sumWant // the summary view, unless summaries are off
 	m.reload()
-	_, err = tea.NewProgram(m, tea.WithAltScreen()).Run()
+	if id != "" {
+		m.openOn(id, path)
+	}
+	_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
 	if m.idx != nil {
 		if c, ok := m.idx.Embedder.(interface{ Close() error }); ok {
 			c.Close()
@@ -316,7 +324,6 @@ func newMailModel(cfg *config.Config) *mailModel {
 type (
 	mailTick    struct{}
 	mailReadMsg struct{ path string }
-	mailBackMsg struct{ err error }
 	mailTxDone  struct{}
 	mailSide    struct {
 		entries []sideEntry
@@ -413,6 +420,42 @@ func (m *mailModel) reload() {
 		return m.all[i].cat == newsletter.Important && m.all[j].cat != newsletter.Important
 	})
 	m.filter()
+}
+
+// maildirSeen: the file's maildir flags (after ":2,") include S.
+func maildirSeen(path string) bool {
+	_, flags, ok := strings.Cut(filepath.Base(path), ":2,")
+	return ok && strings.ContainsRune(flags, 'S')
+}
+
+// openOn opens the mail with Message-ID id (file path): selected in the
+// Inbox when it is there, else listed on its own; and being read.
+func (m *mailModel) openOn(id, path string) {
+	for _, it := range m.items {
+		if it.ID == id {
+			m.selectPath(it.Path)
+			m.reading, m.scroll = true, 0
+			return
+		}
+	}
+	if path == "" {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	d, _ := msginfo.Readable(data, 4<<10)
+	it := mailItem{Message: inbox.Message{ID: id, Subject: d.Subject, From: d.From, Path: path,
+		Unread: !maildirSeen(path)}}
+	if d.Date > 0 {
+		it.Date = time.Unix(d.Date, 0)
+	}
+	m.listView = true // the summary view is the Inbox's
+	m.query, m.queryTitle, m.results, m.total = "id:"+id, "Message", []mailItem{it}, 1
+	m.cur, m.top = 0, 0
+	m.filter()
+	m.reading, m.scroll = true, 0
 }
 
 func (m *mailModel) selected() *mailItem {
@@ -705,12 +748,6 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.side = msg.entries
 		m.sideCur = min(m.sideCur, max(0, len(m.side)-1))
 		return m, nil
-	case mailBackMsg:
-		if msg.err != nil {
-			m.setFlash("neomutt: "+msg.err.Error(), true)
-		}
-		m.reload()
-		return m, m.readLater()
 	case mailReadMsg:
 		s := m.selected()
 		if s == nil || s.Path != msg.path || !s.Unread {
@@ -1086,18 +1123,6 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		m.logAction(m.event(m.selected(), actlog.Open))
 		m.reading, m.scroll = true, 0
 		return m, m.readLater()
-	case "M":
-		s := m.selected()
-		if s == nil {
-			break
-		}
-		nm, err := exec.LookPath("neomutt")
-		if err != nil {
-			m.setFlash("neomutt not found in PATH", true)
-			break
-		}
-		args := neomuttArgs(m.cfg, s.ID, s.Path)
-		return m, tea.ExecProcess(exec.Command(nm, args[1:]...), func(err error) tea.Msg { return mailBackMsg{err} })
 	}
 	if m.cur != prev {
 		return m, m.readLater()
@@ -1750,14 +1775,22 @@ func inlineCIDs(h string, atts []msginfo.Attachment) string {
 	return h
 }
 
+// renderScale: device pixels per CSS pixel for a mail width px wide. Mail
+// text is drawn about as big as the terminal's (a row ≈ 14 CSS pixels:
+// ~1.7 for a 10pt font on a Retina screen), but the layout keeps at least
+// 600 CSS pixels, the width most HTML mail is made for.
+func renderScale(width, cellH int) float64 {
+	s := float64(cellH) / 14
+	if fit := float64(width) / 600; s > fit {
+		s = fit
+	}
+	return min(max(s, 1), 4)
+}
+
 // renderHTML renders h to a PNG cols cells wide, returning the file (named
 // for kitty's t=t transfer, which deletes it) and its height in cells.
 func renderHTML(renderer, h string, cols, cellW, cellH int, remote bool) (string, int, error) {
-	scale := 1.0
-	if cellW >= 14 { // a HiDPI screen
-		scale = 2
-	}
-	args := []string{"--width", fmt.Sprint(cols * cellW), "--scale", fmt.Sprint(scale),
+	args := []string{"--width", fmt.Sprint(cols * cellW), "--scale", fmt.Sprintf("%.2f", renderScale(cols*cellW, cellH)),
 		"--max-height", fmt.Sprint(kittyimg.MaxRows * cellH)}
 	if remote {
 		args = append(args, "--remote")

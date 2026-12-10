@@ -1,7 +1,7 @@
 // mailsync widget: the Inbox on the desktop of every display, under every
 // window: the overview the local model made, then the mail grouped by the
 // step suggested, one line each (its summary on hover). Click a mail to
-// open it in neomutt; hover for the step, Open and more. Drag it anywhere
+// open it in the mail TUI; hover for the step, Open and more. Drag it anywhere
 // but a mail; each display's stays where left.
 //
 // It reads `mailsync inbox --json` (cache only, no model asked) every
@@ -50,7 +50,7 @@ enum Settings {
         }
         return "/usr/local/bin/mailsync"
     }
-    // A GUI app's PATH is bare: neomutt, kitty and friends live here.
+    // A GUI app's PATH is bare: kitty and friends live here.
     static let path = ["/opt/homebrew/bin", "/opt/homebrew/sbin", NSHomeDirectory() + "/.nix-profile/bin",
                        NSHomeDirectory() + "/.local/bin", "/usr/local/bin", "/usr/bin", "/bin"].joined(separator: ":")
 }
@@ -140,7 +140,7 @@ final class Model: ObservableObject {
         }
     }
 
-    // open shows the mail in neomutt, in its own kitty window (Terminal
+    // open shows the mail in the mail TUI, in its own kitty window (Terminal
     // without kitty).
     func open(_ m: Mail) {
         let kitty = "/Applications/kitty.app/Contents/MacOS/kitty"

@@ -6,19 +6,15 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/daemon"
 	"github.com/drselump14/mailsync/internal/inbox"
 	"github.com/drselump14/mailsync/internal/index"
 	"github.com/drselump14/mailsync/internal/summary"
-	"github.com/drselump14/mailsync/internal/views"
 )
 
 // inboxCmd: mailsync inbox [--unread] [--limit N] [--json|--alfred|--count] [-i]
@@ -144,27 +140,7 @@ func openCmd(cfgPath string, args []string) error {
 
 var regexMeta = regexp.MustCompile(`[\\.^$|?*+()\[\]{}]`)
 
-// openMessage replaces this process with neomutt, opened on the message's
-// folder (the @Inbox view for INBOX mail) and positioned on the message.
+// openMessage opens the mail TUI on the message, being read.
 func openMessage(cfg *config.Config, id, path string) error {
-	nm, err := exec.LookPath("neomutt")
-	if err != nil {
-		return fmt.Errorf("neomutt not found in PATH")
-	}
-	return syscall.Exec(nm, neomuttArgs(cfg, id, path), os.Environ())
-}
-
-// neomuttArgs: open the message's folder (the @Inbox view for INBOX mail)
-// positioned on the message (~i = Message-ID regex).
-func neomuttArgs(cfg *config.Config, id, path string) []string {
-	folder := filepath.Dir(filepath.Dir(path))
-	for i := range cfg.Accounts {
-		if folder == inbox.Dir(cfg, &cfg.Accounts[i]) && cfg.Views.Enabled {
-			folder = views.Dir(cfg.Views.Root, views.Inbox)
-		}
-	}
-	pattern := regexMeta.ReplaceAllString(id, `\$0`)
-	push := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `<`, `\<`).Replace(pattern)
-	return []string{"neomutt", "-f", folder, "-e",
-		fmt.Sprintf(`push "<first-entry><search>~i %s<enter><display-message>"`, push)}
+	return runMail(cfg, false, id, path)
 }

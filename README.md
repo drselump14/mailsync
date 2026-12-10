@@ -67,19 +67,19 @@ Together with `mailsync search` and `mailsync address`, this replaces notmuch fo
 
 ```
 mailsync inbox              # ✉️  3 in Inbox · 2 unread, then a numbered list (newest first, all accounts)
-mailsync inbox -i           # …then "open #:" opens the chosen message in neomutt
+mailsync inbox -i           # …then "open #:" opens the chosen message in mailsync tui
 mailsync inbox --unread     # only unread
 mailsync inbox --count      # just the number, e.g. for sketchybar
 mailsync inbox --json       # {count, unread, overview, messages:[{id, subject, from, date, account, unread, path, summary, action}]} (e.g. Übersicht)
                             # overview/summary/action: what the daemon summed up, from the cache (no model asked; empty until made)
 mailsync inbox --alfred     # Alfred Script Filter items (arg = Message-ID)
-mailsync open <message-id>  # neomutt on that message (INBOX mail opens in @Inbox, so `e` archives)
+mailsync open <message-id>  # mailsync tui, reading that message (INBOX mail in the Inbox, so `e` archives)
 mailsync act STEP <message-id>  # a step on an Inbox mail as mailsync tui does it: accept (the summary's suggestion), archive, todo, read, unsubscribe, spam
 ```
 
 ## Desktop widget
 
-`widget/build.sh` builds `mailsync-widget.app` (Swift, no Xcode project, no Übersicht) into `~/.local/state/mailsync` and starts it: a panel on the desktop of every display (displays plugged in later get one too), under every window and on every Space, with the unread count, the overview the local model made, and the Inbox grouped by the step suggested (TODO, READ, UNSUBSCRIBE, SPAM, ARCHIVE, then mail without one), newest first in each group, one line per mail (sender and subject; its summary shows on hover). At most `limit` mails are shown, the groups in that order, so what needs you gets the room; `+N more` says what is left out. The look of a classic Übersicht widget (monospace, red count, yellow subjects, grey senders) on a translucent panel that blurs the wallpaper behind it, as the cliptui popup does (kitty's background colour, blur radius 8); 360 pt wide, the width of a medium macOS widget. It grows and shrinks upward: its bottom edge stays where you put it. Click a mail to open it in neomutt (in kitty; Terminal without it). Hover a mail for its buttons: **✓ Todo / ✓ Archive / …** takes the step suggested, **Open**, and **⋯** for the rest (archive, todo, mark read, unsubscribe, spam; unsubscribe and spam ask first). They run `mailsync act`, so each does what mailsync tui does (Todoist task, sync, history with source `widget`). Drag it anywhere but a mail; each display's keeps its own place. It reads `mailsync inbox --json` (cache only, no model asked) every 20 s and after each action.
+`widget/build.sh` builds `mailsync-widget.app` (Swift, no Xcode project, no Übersicht) into `~/.local/state/mailsync` and starts it: a panel on the desktop of every display (displays plugged in later get one too), under every window and on every Space, with the unread count, the overview the local model made, and the Inbox grouped by the step suggested (TODO, READ, UNSUBSCRIBE, SPAM, ARCHIVE, then mail without one), newest first in each group, one line per mail (sender and subject; its summary shows on hover). At most `limit` mails are shown, the groups in that order, so what needs you gets the room; `+N more` says what is left out. The look of a classic Übersicht widget (monospace, red count, yellow subjects, grey senders) on a translucent panel that blurs the wallpaper behind it, as the cliptui popup does (kitty's background colour, blur radius 8); 360 pt wide, the width of a medium macOS widget. It grows and shrinks upward: its bottom edge stays where you put it. Click a mail to read it in mailsync tui (in kitty; Terminal without it). Hover a mail for its buttons: **✓ Todo / ✓ Archive / …** takes the step suggested, **Open**, and **⋯** for the rest (archive, todo, mark read, unsubscribe, spam; unsubscribe and spam ask first). They run `mailsync act`, so each does what mailsync tui does (Todoist task, sync, history with source `widget`). Drag it anywhere but a mail; each display's keeps its own place. It reads `mailsync inbox --json` (cache only, no model asked) every 20 s and after each action.
 
 ```sh
 widget/build.sh              # build, install, start
@@ -171,7 +171,7 @@ Query syntax: words (all must match), `"phrase"`, `-exclude`, `a OR b`, `from:` 
   - **esc** or **q** closes the search.
 - Insert mode has readline keys (`ctrl-w ctrl-u ctrl-a ctrl-e`). Arrow keys and `ctrl-n`/`ctrl-p` move through the results.
 
-**From a terminal**, run `mailsync search -i [query]`: the UI runs in place, and on enter neomutt starts read-only on the results, opened at the chosen message.
+**From a terminal**, run `mailsync search -i [query]`: the UI runs in place, and on enter mailsync tui opens, reading the chosen message.
 
 **From neomutt** (detected automatically; `--mutt` forces it): inside [kitty](https://sw.kovidgoyal.net/kitty/) with `allow_remote_control yes`, the UI opens as an overlay on the focused window (where you pressed the key), so it also works when neomutt runs under tmux or dtach. On enter, mailsync types `:source ~/.local/state/mailsync/search.muttrc` into neomutt. Outside kitty, the UI runs in place of neomutt. `--pane overlay|vsplit|hsplit|none` picks where it opens.
 
@@ -268,7 +268,6 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 |---|---|
 | `j`/`k`, `g`/`G` | move, first/last |
 | `enter` | open the mail previewed on the right (marks it read; its summary and step under it); `j`/`k` open the next/previous mail; `N`/`P` page it, `J`/`K` a line; `q`/`esc` closes it |
-| `M` | open in neomutt; back here when you quit it |
 | `e` | archive. Inbox mail only: in a folder or a search it works on a mail still in the INBOX, and folders like Sent, All Mail or Starred do not offer it |
 | `m` | read / unread |
 | `A` | Inbox: mark all unread bulk mail read. In a folder or search: mark **all** its unread mail read (every match, not just the ones loaded; asks first, pushed to the server) |
