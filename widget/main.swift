@@ -11,11 +11,12 @@
 //   limit    mails shown (default: all), grouped by the step suggested
 //            (todo, read, unsubscribe, spam, archive, none), newest
 //            first in each: the more pressing groups get the room
-//   height   the widget's height in points (default 380, qkal's); what
+//   height   the widget's height in points (default 276, the wx widget's); what
 //            does not fit scrolls
 //   mailsync path of the mailsync binary (default: found in PATH dirs)
 //   theme    classic (default) or graphite: see Theme
 //   opacity  the panel's, 0 to 1 (default 0: none, the text on the wallpaper)
+//   blur     the blur radius of what is behind it (default 0: none; 8 is kitty's)
 import AppKit
 import SwiftUI
 
@@ -42,7 +43,8 @@ enum Settings {
     static let d = UserDefaults.standard // the app's own domain: local.mailsync.widget
     static var config: String? { d.string(forKey: "config").map { NSString(string: $0).expandingTildeInPath } }
     static var limit: Int { let n = d.integer(forKey: "limit"); return n > 0 ? n : Int.max }
-    static var height: CGFloat { let h = d.double(forKey: "height"); return h >= 120 ? h : 380 }
+    static var blur: Int { d.integer(forKey: "blur") } // 0: none
+    static var height: CGFloat { let h = d.double(forKey: "height"); return h >= 120 ? h : 276 }
     static var opacity: CGFloat? { d.object(forKey: "opacity") == nil ? nil : CGFloat(d.double(forKey: "opacity")) }
     static var mailsync: String {
         if let p = d.string(forKey: "mailsync") { return p }
@@ -470,6 +472,18 @@ struct DragHandle: NSViewRepresentable {
     func updateNSView(_ v: V, context: Context) { v.tint = tint }
 }
 
+// blurBehind blurs what is behind the window by radius points, as kitty's
+// background_blur does (the private CGS call kitty uses; nothing if gone).
+@MainActor func blurBehind(_ w: NSWindow, radius: Int) {
+    typealias Conn = @convention(c) () -> UInt32
+    typealias Blur = @convention(c) (UInt32, Int, Int32) -> Int32
+    guard let h = dlopen(nil, RTLD_NOW),
+          let c = dlsym(h, "CGSMainConnectionID") ?? dlsym(h, "SLSMainConnectionID"),
+          let b = dlsym(h, "CGSSetWindowBackgroundBlurRadius") ?? dlsym(h, "SLSSetWindowBackgroundBlurRadius")
+    else { return }
+    _ = unsafeBitCast(b, to: Blur.self)(unsafeBitCast(c, to: Conn.self)(), w.windowNumber, Int32(radius))
+}
+
 // MARK: window
 
 // Host takes the first click: the widget's app is never active, and a
@@ -482,6 +496,19 @@ final class Host<V: View>: NSHostingView<V> {
 // dragged by its background, it keeps its place across launches.
 final class DesktopWindow: NSWindow {
     override var canBecomeKey: Bool { true }
+    // Its rounded shape for the window server (the AppKit hook titled
+    // windows get theirs from): the blur behind follows it too.
+    @objc var _cornerMask: NSImage? {
+        let r = panelRadius, d = r * 2 + 1
+        let img = NSImage(size: NSSize(width: d, height: d), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r).fill()
+            return true
+        }
+        img.capInsets = NSEdgeInsets(top: r, left: r, bottom: r, right: r)
+        img.resizingMode = .stretch
+        return img
+    }
 }
 
 let panelRadius: CGFloat = 14
@@ -572,6 +599,7 @@ final class App: NSObject, NSApplicationDelegate {
             window.setFrameTopLeftPoint(NSPoint(x: v.maxX - 360 - 160, y: v.maxY - 40)) // left of the desktop icons
         }
         window.orderFront(nil)
+        blurBehind(window, radius: Settings.blur)
         return window
     }
 
