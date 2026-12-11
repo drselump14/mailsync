@@ -1493,10 +1493,10 @@ func (m *mailModel) previewLines(it *mailItem, w int) []string {
 		why += " · " + it.why
 	}
 	field("Triage", why, muOther)
-	if len(names) > 0 {
-		field("Attach", strings.Join(names, ", "), muSubj)
-	}
 	out = append(out, "")
+	if len(names) > 0 {
+		out = append(out, attPanel(msginfo.Attachments(data), w)...)
+	}
 	if m.rich {
 		if h, _ := msginfo.HTML(data); h != "" {
 			r := m.renders[m.renderKey(it, w)]
@@ -1599,24 +1599,49 @@ func (m *mailModel) attKey(k string) (tea.Model, tea.Cmd) {
 }
 
 func (m *mailModel) attLines(w int) []string {
-	head := fmt.Sprintf("%d attachments", len(m.atts))
-	if len(m.atts) == 1 {
-		head = "1 attachment"
-	}
-	out := []string{muAttach.Render(head), ""}
+	out := []string{attHead(len(m.atts), "j/k · enter: open · s: save · v: back", w), ""}
 	for i, a := range m.atts {
-		kind := a.Type
-		if a.Inline {
-			kind += " · inline"
-		}
-		line := pad(attName(a, i), max(10, w-34)) + " " + pad(humanSize(len(a.Data)), 8) + " " + kind
-		line = ansi.Truncate(clean(line), w, "…")
+		line := attRow(a, i, w)
 		if i == m.attCur {
-			line = muSel.Render(line + strings.Repeat(" ", max(0, w-ansi.StringWidth(line))))
+			line = muSel.Render(ansi.Strip(line) + strings.Repeat(" ", max(0, w-ansi.StringWidth(line))))
 		}
 		out = append(out, line)
 	}
 	return out
+}
+
+// attPanel: the mail's attachments as neomutt's attachment menu lists
+// them, drawn under the headers of an open mail.
+func attPanel(atts []msginfo.Attachment, w int) []string {
+	if len(atts) == 0 {
+		return nil
+	}
+	out := []string{attHead(len(atts), "v: open / save", w)}
+	for i, a := range atts {
+		out = append(out, attRow(a, i, w))
+	}
+	return append(out, muSep.Render(strings.Repeat("┄", w)), "")
+}
+
+func attHead(n int, keys string, w int) string {
+	head := fmt.Sprintf(" %d attachments", n)
+	if n == 1 {
+		head = " 1 attachment"
+	}
+	return fill(muAttach.Render(head)+muRead.Render("  "+keys), w, muBase)
+}
+
+// attRow: "A  1  name  [type, size]" (I: shown inside the mail, A: attached),
+// as neomutt's attachment menu.
+func attRow(a msginfo.Attachment, i, w int) string {
+	disp := "A"
+	if a.Inline {
+		disp = "I"
+	}
+	info := "[" + a.Type + ", " + humanSize(len(a.Data)) + "]"
+	nw := max(8, w-ansi.StringWidth(info)-10)
+	name := ansi.Truncate(clean(attName(a, i)), nw, "…")
+	return muRead.Render(fmt.Sprintf(" %s %2d  ", disp, i+1)) + muSubj.Render(pad(name, nw)) + " " + muRead.Render(ansi.Truncate(info, max(0, w-nw-8), "…"))
 }
 
 // attName is a safe file name for attachment i.
