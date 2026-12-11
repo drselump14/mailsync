@@ -8,12 +8,14 @@
 // 20 s and after each action. Settings (defaults write
 // local.mailsync.widget KEY VALUE):
 //   config   mailsync config file (default: mailsync's own)
-//   limit    mails shown (default 10), grouped by the step suggested
+//   limit    mails shown (default: all), grouped by the step suggested
 //            (todo, read, unsubscribe, spam, archive, none), newest
 //            first in each: the more pressing groups get the room
+//   height   the widget's height in points (default 380, qkal's); what
+//            does not fit scrolls
 //   mailsync path of the mailsync binary (default: found in PATH dirs)
 //   theme    classic (default) or graphite: see Theme
-//   opacity  the panel's, 0 to 1 (default 0.5; cliptui's is 0.8)
+//   opacity  the panel's, 0 to 1 (default 0: none, the text on the wallpaper)
 import AppKit
 import SwiftUI
 
@@ -39,7 +41,8 @@ struct Inbox: Decodable {
 enum Settings {
     static let d = UserDefaults.standard // the app's own domain: local.mailsync.widget
     static var config: String? { d.string(forKey: "config").map { NSString(string: $0).expandingTildeInPath } }
-    static var limit: Int { let n = d.integer(forKey: "limit"); return n > 0 ? n : 10 }
+    static var limit: Int { let n = d.integer(forKey: "limit"); return n > 0 ? n : Int.max }
+    static var height: CGFloat { let h = d.double(forKey: "height"); return h >= 120 ? h : 380 }
     static var opacity: CGFloat? { d.object(forKey: "opacity") == nil ? nil : CGFloat(d.double(forKey: "opacity")) }
     static var mailsync: String {
         if let p = d.string(forKey: "mailsync") { return p }
@@ -189,20 +192,18 @@ func overviewText(_ t: String?) -> String {
 //   classic   the Übersicht widget it replaces: monospace, a red
 //             count, yellow subjects, grey senders (the default)
 //   graphite  the system font, white subjects
-// Both on a translucent, blurred panel like the cliptui popup (kitty's
-// background_opacity 0.8 and background_blur 8).
+// Both straight on the wallpaper: no panel (opacity sets one), no blur.
 struct Theme {
     let monospaced: Bool
-    let blur: Int // the blur radius of what is behind (0: none)
     let tint: CGFloat // the panel's opacity (#393939, kitty's background)
     let count, icon, dot, label, sec, ter, overview, from, subject: Color
     func font(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
         .system(size: size, weight: weight, design: monospaced ? .monospaced : .default)
     }
-    static let classic = Theme(monospaced: true, blur: 8, tint: 0.5,
+    static let classic = Theme(monospaced: true, tint: 0,
         count: hex(0xef4444), icon: hex(0xef4444), dot: hex(0xef4444), label: .white, sec: hex(0x9ca3af),
         ter: hex(0x9ca3af), overview: hex(0xd4d4d4), from: hex(0x9ca3af), subject: hex(0xfacc15))
-    static let graphite = Theme(monospaced: false, blur: 8, tint: 0.5,
+    static let graphite = Theme(monospaced: false, tint: 0,
         count: hex(0xf4f4f5), icon: hex(0xfb923c), dot: hex(0xfacc15), label: hex(0xa1a1aa), sec: hex(0xa1a1aa),
         ter: hex(0x8b8b93), overview: hex(0xe4e4e7), from: hex(0xa1a1aa), subject: hex(0xf4f4f5))
 }
@@ -342,6 +343,26 @@ struct WidgetView: View {
     @ObservedObject var model: Model
 
     var body: some View {
+        SwiftUI.Group {
+            if model.inbox?.messages.isEmpty == true { // nothing to scroll: Inbox zero fills the room
+                content
+                    .padding(.horizontal, 14).padding(.vertical, 20)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    content
+                        .padding(.horizontal, 14).padding(.vertical, 20)
+                        .frame(maxWidth: .infinity, minHeight: Settings.height, alignment: .topLeading)
+                        .background(DragHandle()) // drags from anywhere but a mail, scrolled or not
+                }
+            }
+        }
+        .frame(width: 360, height: Settings.height, alignment: .top) // a medium macOS desktop widget (Weather) is 360
+        .background(DragHandle(tint: Settings.opacity ?? theme.tint))
+        .clipShape(RoundedRectangle(cornerRadius: panelRadius))
+        .environment(\.colorScheme, .dark)
+    }
+
+    var content: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: "envelope.fill").foregroundStyle(theme.icon)
@@ -368,7 +389,9 @@ struct WidgetView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if ib.messages.isEmpty {
-                    Text("Inbox zero 🎉").font(mono(12)).foregroundStyle(theme.ter).padding(.vertical, 8)
+                    Text("Inbox zero 🎉").font(mono(16, .semibold)).foregroundStyle(theme.ter)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity) // centred in what is left
+                        .allowsHitTesting(false) // dragged by, like the space around it
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(groups(ib.messages, limit: Settings.limit), id: \.key) { g in
@@ -382,12 +405,7 @@ struct WidgetView: View {
                 }
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 20)
-        .frame(width: 360, alignment: .topLeading) // a medium macOS desktop widget (Weather) is 360
         .shadow(color: .black.opacity(0.9), radius: 2, x: 0, y: 1) // readable on any wallpaper
-        .background(DragHandle(tint: Settings.opacity ?? theme.tint))
-        .environment(\.colorScheme, .dark)
-        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -437,7 +455,7 @@ struct HoverArea: NSViewRepresentable {
 // buttons. It is filled, barely: the window server lets clicks on fully
 // transparent pixels through to the desktop.
 struct DragHandle: NSViewRepresentable {
-    var tint: CGFloat = 0 // the theme's panel (its tint; the window blurs behind it), drawn here so it drags too
+    var tint: CGFloat = 0 // the theme's panel (its tint), drawn here so it drags too
     final class V: NSView {
         var tint: CGFloat = 0 { didSet { if tint != oldValue { needsDisplay = true } } }
         override func draw(_ r: NSRect) {
@@ -452,18 +470,6 @@ struct DragHandle: NSViewRepresentable {
     func updateNSView(_ v: V, context: Context) { v.tint = tint }
 }
 
-// blurBehind blurs what is behind the window by radius points, as kitty's
-// background_blur does (the private CGS call kitty uses; nothing if gone).
-@MainActor func blurBehind(_ w: NSWindow, radius: Int) {
-    typealias Conn = @convention(c) () -> UInt32
-    typealias Blur = @convention(c) (UInt32, Int, Int32) -> Int32
-    guard let h = dlopen(nil, RTLD_NOW),
-          let c = dlsym(h, "CGSMainConnectionID") ?? dlsym(h, "SLSMainConnectionID"),
-          let b = dlsym(h, "CGSSetWindowBackgroundBlurRadius") ?? dlsym(h, "SLSSetWindowBackgroundBlurRadius")
-    else { return }
-    _ = unsafeBitCast(b, to: Blur.self)(unsafeBitCast(c, to: Conn.self)(), w.windowNumber, Int32(radius))
-}
-
 // MARK: window
 
 // Host takes the first click: the widget's app is never active, and a
@@ -476,19 +482,6 @@ final class Host<V: View>: NSHostingView<V> {
 // dragged by its background, it keeps its place across launches.
 final class DesktopWindow: NSWindow {
     override var canBecomeKey: Bool { true }
-    // Its rounded shape for the window server (the AppKit hook titled
-    // windows get theirs from): the blur behind follows it too.
-    @objc var _cornerMask: NSImage? {
-        let r = panelRadius, d = r * 2 + 1
-        let img = NSImage(size: NSSize(width: d, height: d), flipped: false) { rect in
-            NSColor.black.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r).fill()
-            return true
-        }
-        img.capInsets = NSEdgeInsets(top: r, left: r, bottom: r, right: r)
-        img.resizingMode = .stretch
-        return img
-    }
 }
 
 let panelRadius: CGFloat = 14
@@ -522,9 +515,6 @@ final class App: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated { self?.layout() }
         }
         model.start()
-        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.windows.values.forEach { self?.fit($0) } }
-        }
     }
 
     // layout puts a widget on every display, and takes it off displays
@@ -547,10 +537,9 @@ final class App: NSObject, NSApplicationDelegate {
 
     func makeWindow(on screen: NSScreen, id: CGDirectDisplayID) -> DesktopWindow {
         let host = Host(rootView: WidgetView(model: model))
-        // Only fit sizes the window: left to itself the hosting view resizes
-        // it with the top-left corner fixed, so it grew downward, off screen.
-        host.sizingOptions = [.intrinsicContentSize] // measured (fittingSize), not .preferredContentSize
-        let window = DesktopWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 300),
+        host.sizingOptions = [] // a fixed size: the mails scroll inside
+        let size = NSSize(width: 360, height: Settings.height)
+        let window = DesktopWindow(contentRect: NSRect(origin: .zero, size: size),
                                    styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
         window.isOpaque = false
@@ -573,17 +562,16 @@ final class App: NSObject, NSApplicationDelegate {
         window.setFrameAutosaveName(name) // saves each move from here on
         let v = screen.visibleFrame
         if kept.count >= 4, case let f = NSRect(x: kept[0], y: kept[1], width: kept[2], height: kept[3]), v.intersects(f) {
-            window.setFrame(f, display: false)
+            // Its bottom edge where it was (it used to grow upward from
+            // there), kept on the screen.
+            var g = NSRect(origin: f.origin, size: size)
+            g.origin.x = min(max(g.origin.x, v.minX), v.maxX - g.width)
+            g.origin.y = max(min(g.origin.y, v.maxY - g.height), v.minY)
+            window.setFrame(g, display: false)
         } else {
             window.setFrameTopLeftPoint(NSPoint(x: v.maxX - 360 - 160, y: v.maxY - 40)) // left of the desktop icons
         }
         window.orderFront(nil)
-        blurBehind(window, radius: theme.blur)
-        // Keep the bottom edge where it is as the content grows.
-        host.postsFrameChangedNotifications = true
-        NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: host, queue: .main) { [weak self, weak window] _ in
-            MainActor.assumeIsolated { if let window { self?.fit(window) } }
-        }
         return window
     }
 
@@ -603,20 +591,5 @@ final class App: NSObject, NSApplicationDelegate {
             d.set(kept, forKey: "NSWindow Frame \(name)")
         }
         return name
-    }
-
-    // fit sizes the window to the panel, its bottom edge fixed, on its
-    // screen.
-    func fit(_ window: NSWindow) {
-        guard let host = window.contentView else { return }
-        let want = host.fittingSize
-        var f = window.frame
-        if abs(f.height - want.height) < 1 && abs(f.width - want.width) < 1 { return }
-        f.size = want // the bottom edge stays put: it grows and shrinks upward
-        if let v = (window.screen ?? NSScreen.main)?.visibleFrame { // kept on the screen as it grows
-            f.origin.x = min(max(f.origin.x, v.minX), v.maxX - f.width)
-            f.origin.y = max(min(f.origin.y, v.maxY - f.height), v.minY)
-        }
-        window.setFrame(f, display: true)
     }
 }

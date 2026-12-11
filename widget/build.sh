@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build mailsync's desktop widget: the Inbox on the desktop, under every
 # window (overview, latest mail with the step suggested and its summary;
-# click to open in neomutt, hover to archive). No Übersicht needed.
+# click to read it in mailsync tui, hover to archive). No Übersicht needed.
 #
 #   widget/build.sh              build, install and start it
 #   widget/build.sh login        also start it at login (a LaunchAgent)
