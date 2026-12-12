@@ -139,6 +139,9 @@ func chip(k, label string) string {
 	return muKey.Render(" "+k+" ") + muKeyLabel.Render(" "+label)
 }
 
+// sepHint parts the footer's keys into groups (a thin rule).
+var sepHint = hint{key: "|"}
+
 // footHints is the panel's name and its keys, most used first, those
 // that do nothing for the selected mail left out.
 func (m *mailModel) footHints() (string, []hint) {
@@ -146,7 +149,7 @@ func (m *mailModel) footHints() (string, []hint) {
 	keep := func(hs []hint) []hint {
 		out := hs[:0]
 		for _, h := range hs {
-			if m.keyOff(h.key, it) == "" {
+			if h.key == "|" || m.keyOff(h.key, it) == "" {
 				out = append(out, h)
 			}
 		}
@@ -156,22 +159,37 @@ func (m *mailModel) footHints() (string, []hint) {
 	case m.sideFocus:
 		return "FOLDERS", []hint{{"j/k", "Move", false}, {"enter", "Open", false}, {"tab", "List", false}, {"B", "Hide", false}}
 	case m.attMode:
-		return "ATTACHMENTS", []hint{{"j/k", "Move", false}, {"enter", "Open", false}, {"s", "Save to ~/Downloads", false}, {"v", "Back", false}}
+		return "ATTACHMENTS", []hint{{"j/k", "Move", false}, {"enter", "Open", false}, {"s", "Save to ~/Downloads", false}, {"a", "Back", false}}
 	case m.reading:
-		hs := []hint{{"q", "Close", false}}
+		var hs []hint // act │ answer │ see │ go
 		if m.sumSide() {
 			hs = append(hs, hint{"y", "Accept", false})
 		}
-		hs = append(hs, []hint{{"j/k", "Next/prev", false}, {"N/P", "Page", false}, {"r", "Reply", false}, {"R", "Reply all", false},
-			{"f", "Forward", false}, {"e", "Archive", false}, {"m", "Unread", false}, {"t", "Todo", false}, {"F", "Star", false},
-			{"v", "Attachments", false}, {"H", "Rendered/text", false}, {"I", "Images", false}, {"o", "Browser", false},
-			{"U", "Unsubscribe", false}, {"X", "Spam", false}, {"J/K", "Line", false}}...)
+		hs = append(hs, hint{"e", "Archive", false}, hint{"t", "Todo", false})
+		if m.triage {
+			hs = append(hs, hint{"s", "Skip", false})
+		}
+		if m.pending != nil {
+			hs = append(hs, hint{"u", "Undo", false})
+		}
+		hs = append(hs, sepHint, hint{"r", "Reply", false}, hint{"f", "Forward", false},
+			sepHint, hint{"a", "Attachments", false}, hint{"O", "Browser", false},
+			sepHint, hint{"j/k", "Next/prev", false}, hint{"z", map[bool]string{true: "Beside list", false: "Alone"}[m.focus], false}, hint{"q", "Close", false})
 		return "MAIL", keep(hs)
+	case m.sumOn() && m.sumHead != "":
+		hs := []hint{{"Y", "Take all", false}, {"space", "Fold/show", false}}
+		if m.pending != nil {
+			hs = append(hs, hint{"u", "Undo", false})
+		}
+		return "GROUP", keep(append(hs, sepHint, hint{"[ ]", "Groups", false}, hint{"j/k", "Mail", false}, hint{"T", "Triage", false}, hint{"q", "Quit", false}))
 	case m.sumOn():
-		return "SUMMARY", keep([]hint{{"y", "Take", false}, {"space", "Check", false}, {"l", "Act…", false}, {"h", "HTML", false}, {"←", "Change", false}, {"Y", "Take checked", false},
-			{"a", "All", false}, {"j/k", "Move", false}, {"enter", "Open", false},
-			{"e", "Archive", false}, {"t", "Step: todo", false}, {"o", "Step: read", false}, {"U", "Step: unsubscribe", false}, {"X", "Step: spam", false},
-			{"L", "List view", false}, {"q", "Quit", false}})
+		hs := []hint{{"y", "Take", false}, {"Y", "Take checked", false}}
+		if m.pending != nil {
+			hs = append(hs, hint{"u", "Undo", false})
+		}
+		return "SUMMARY", keep(append(hs, sepHint, hint{"space", "Check", false}, hint{"←", "Change", false},
+			sepHint, hint{"enter", "Open", false}, hint{"T", "Triage", false}, hint{"[ ]", "Groups", false},
+			sepHint, hint{"L", "List", false}, hint{"q", "Quit", false}))
 	}
 	hs := []hint{{"enter", "Open", false}, {"e", "Archive", false}, {"m", "Read", false}, {"t", "Todo", false}, {"F", "Star", false},
 		{"r", "Reply", false}, {"R", "Reply all", false}, {"f", "Forward", false}, {"n", "New", false}, {"/", "Search", false},
@@ -211,7 +229,13 @@ func (m *mailModel) footLines(w, n int) []string {
 	}
 	more := chip("?", "Keys")
 	l := 0
-	for _, h := range hs {
+	for k, h := range hs {
+		if h.key == "|" { // a rule between groups, never first or last on a line
+			if lines[l] != "" && k < len(hs)-1 && hs[k+1].key != "|" {
+				lines[l] += muSep.Render("┊") + muKeyGap.Render("  ")
+			}
+			continue
+		}
 		c := chip(h.key, h.label) + muKeyGap.Render("  ")
 		room := w
 		if l == n-1 {
@@ -253,7 +277,13 @@ func (m *mailModel) helpGroups() []helpGroup {
 	gs := m.keyGroups()
 	switch name, hs := m.footHints(); name {
 	case "FOLDERS", "ATTACHMENTS", "MAIL": // what the panel in front takes
-		gs = append([]helpGroup{{"Here (" + strings.ToLower(name) + ")", hs}}, gs...)
+		var here []hint
+		for _, h := range hs {
+			if h.key != "|" {
+				here = append(here, h)
+			}
+		}
+		gs = append([]helpGroup{{"Here (" + strings.ToLower(name) + ")", here}}, gs...)
 	}
 	return gs
 }
@@ -266,26 +296,31 @@ func (m *mailModel) keyGroups() []helpGroup {
 			{"Summary view", []hint{{"j/k ↓/↑", "next / previous mail (round)", false}, {"g/G", "first / last", false},
 				{"y", "take the step suggested", false},
 				{"space", "check / uncheck a suggestion", false}, {"l →", "menu: pick a step and take it", false}, {"←", "change a suggestion's step", false}, {"h", "HTML view (as H)", false},
-				{"a", "check / uncheck all", false}, {"Y", "take the checked steps (asks)", false},
-				{"e / t / o / U / X", "set the step: archive / todo / read / unsubscribe / spam (the mail untouched until y / Y)", false}, {"enter", "open the mail", false},
+				{"ctrl+a", "check / uncheck all", false}, {"Y", "take the checked steps (a group's, on its title)", false},
+				{"u", "undo the last step or batch (steps are done after 8 s)", false},
+				{"[ ] · 1-5", "group titles: previous / next · TODO READ UNSUBSCRIBE SPAM ARCHIVE", false},
+				{"space", "on a group title: fold / show (SPAM starts folded)", false},
+				{"T", "triage: one mail at a time, alone; y e t U X act, s skips", false},
+				{"e", "archive at once", false},
+				{"t / o / U / X", "set the step: todo / read / unsubscribe / spam (the mail untouched until y / Y)", false}, {"enter", "open the mail", false},
 				{"L", "the list view (as neomutt's)", false}, {"q", "quit", false}}},
 			{"Mail", []hint{{"r / R / f / n", "reply, reply all, forward, new", off("r")},
 				{"m / F", "read / unread, star", off("m")}, {"N/P · J/K", "page / line through the mail on the right", false},
 				{"/ \\ · c · B", "search here/all, folder, sidebar", false},
-				{"H", "HTML mail: rendered / as text", false}, {"v · o", "attachments, browser", false}, {"i / b · A · u", "sender, bulk read, unread only", off("i")}}},
+				{"H", "HTML mail: rendered / as text", false}, {"a · O", "attachments (HTML first), browser", false}, {"i / b · A · u", "sender, bulk read, unread only", off("i")}}},
 		}
 	}
 	return []helpGroup{
 		{"Move", []hint{{"j/k ↓/↑", "next / previous mail", false}, {"g/G", "first / last", false},
-			{"ctrl+d/u", "half a page", false}, {"enter", "open the mail on the right", false},
+			{"ctrl+d/u", "half a page", false}, {"enter", "open the mail on the right", false}, {"z", "open it alone, the whole width (again: beside the list)", false},
 			{"N/P · J/K", "page / line through the open mail", false}, {"q", "close the mail · quit", false}}},
 		{"Mail", []hint{{"e", "archive (Inbox mail)", off("e")}, {"m", "read / unread", false},
 			{"t", "todo: star + Todoist task; on one: done", off("t")}, {"F", "star / unstar, only that", false},
 			{"U", "unsubscribe (asks)", off("U")}, {"X", "spam: to the spam folder (asks)", off("X")},
 			{"i / b", "sender always important / bulk", off("i")}, {"A", "mark bulk (or a folder's) unread mail read", false}}},
 		{"Write", []hint{{"n", "new mail", false}, {"r / R", "reply / reply to all", false}, {"f", "forward", false}}},
-		{"Look", []hint{{"v", "attachments", false}, {"H", "HTML rendered / as text", false}, {"I", "remote images on/off", false},
-			{"o", "open in the browser", false}}},
+		{"Look", []hint{{"a", "attachments", false}, {"H", "HTML rendered / as text", false}, {"I", "remote images on/off", false},
+			{"O (o)", "open in the browser", false}}},
 		{"Find", []hint{{"/", "search this folder (live, preview, ctrl-s: AI)", false}, {"\\", "search all mail", false}, {"c", "change folder", false},
 			{"B", "folder sidebar", false}, {"u", "unread only", false}, {"esc", "back to the Inbox", false}, {"ctrl+r", "reload", false}}},
 		{"Summary (Inbox)", []hint{{"L", "the summary view: the Inbox grouped by the step suggested", !m.inInbox()}}},

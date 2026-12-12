@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/emersion/go-imap/v2"
@@ -27,6 +28,26 @@ import (
 	"github.com/drselump14/mailsync/internal/summary"
 	"github.com/drselump14/mailsync/internal/testimap"
 )
+
+// The summary view's older tests: steps done at once, every group shown
+// (sumfast_test.go turns both back on).
+func init() {
+	undoWait, foldByDefault = time.Millisecond, false
+}
+
+// drainCmd runs cmd and what it leads to, batches too, as bubbletea would.
+func drainCmd(m *mailModel, cmd tea.Cmd) {
+	for cmd != nil {
+		msg := cmd()
+		if b, ok := msg.(tea.BatchMsg); ok {
+			for _, c := range b {
+				drainCmd(m, c)
+			}
+			return
+		}
+		_, cmd = m.Update(msg)
+	}
+}
 
 func writeRaw(t *testing.T, dir, sub, name, raw string) {
 	t.Helper()
@@ -160,12 +181,13 @@ func TestMailUIAttachments(t *testing.T) {
 		t.Fatalf("preview:\n%s", v)
 	}
 	m.key("v")
-	if !m.attMode || len(m.atts) != 1 {
+	if !m.attMode || len(m.atts) != 2 || m.atts[0].Type != "text/html" { // the HTML first, as neomutt
 		t.Fatalf("attachments: %v %+v", m.attMode, m.atts)
 	}
-	if v := m.View(); !strings.Contains(v, "1 attachment") || !strings.Contains(v, "application/pdf") {
+	if v := m.View(); !strings.Contains(v, "2 attachments") || !strings.Contains(v, "application/pdf") {
 		t.Fatalf("attachment list:\n%s", v)
 	}
+	m.attKey("j")
 	m.attKey("enter")
 	if len(opened) != 1 || filepath.Base(opened[0]) != "quote.pdf" {
 		t.Fatalf("opened %v (%s)", opened, m.flash)
@@ -290,9 +312,7 @@ func TestMailUICompose(t *testing.T) {
 	}
 	m.reload()
 	run := func(cmd tea.Cmd) {
-		for cmd != nil {
-			_, cmd = m.Update(cmd())
-		}
+		drainCmd(m, cmd)
 	}
 
 	press := func(keys ...string) { // "enter", "esc", "tab" or text
@@ -450,9 +470,7 @@ func TestOpenMarksRead(t *testing.T) {
 	m.syncFn = func(string, string) {}
 	m.reload()
 	run := func(_ tea.Model, cmd tea.Cmd) {
-		for cmd != nil {
-			_, cmd = m.Update(cmd())
-		}
+		drainCmd(m, cmd)
 	}
 	run(m.key("j"))
 	run(m.key("k"))
@@ -500,26 +518,18 @@ func TestMailUISummary(t *testing.T) {
 	m.width, m.height = 140, 30
 	m.reload()
 	run := func(_ tea.Model, cmd tea.Cmd) {
-		for cmd != nil {
-			_, cmd = m.Update(cmd())
-		}
+		drainCmd(m, cmd)
 	}
 	resum := func() { m.sum, m.listView = nil, true; run(m.key("L")) }
 	run(m.key("L")) // the summary view, its summary made
 	if m.sum == nil || len(m.sum.rows) != 2 || !m.sum.done || len(calls) != 3 {
 		t.Fatalf("summary: %+v, %d calls", m.sum, len(calls))
 	}
-	if m.selected().Subject != "Plan" || m.listWidth() != 56 {
-		t.Fatalf("selected %q, list %d wide (the preview beside it)", m.selected().Subject, m.listWidth())
-	}
-	// the overview on top of the list, in its column, the preview beside
-	for _, l := range strings.Split(ansi.Strip(m.View()), "\n") {
-		if strings.Contains(l, "✦ INBOX OVERVIEW") && !strings.Contains(l, "│ From:") {
-			t.Fatalf("overview not beside the preview: %q", l)
-		}
+	if m.selected().Subject != "Plan" || m.listWidth() != 140 {
+		t.Fatalf("selected %q, list %d wide (full width, no preview)", m.selected().Subject, m.listWidth())
 	}
 	v := m.View()
-	for _, want := range []string{"Summary · Inbox: 3 messages (2 unread) · local-4b", "✦ INBOX OVERVIEW", "• Two mails came in.", " Needs you:", "• review the plan", "Tanaka", "↳ Asks you to review the plan by", "TODO 1", "ARCHIVE 1", "OTHER 1", "Y: take 2 checked", "[x]   "} {
+	for _, want := range []string{"Summary · Inbox: 3 messages (2 unread) · local-4b", "✦ NEEDS YOU 1", "Tanaka: Asks you to review the plan", "Tanaka", "↳ Asks you to review the plan by", "TODO 1", "ARCHIVE 1", "OTHER 1", "Y take 2 checked", "[x]   "} {
 		if !strings.Contains(v, want) {
 			t.Fatalf("view lacks %q:\n%s", want, v)
 		}
@@ -530,8 +540,8 @@ func TestMailUISummary(t *testing.T) {
 	if m.items[0].Unread != true {
 		t.Fatal("the preview marked the mail read")
 	}
-	if !strings.Contains(v, "Please review by Friday.") {
-		t.Fatal("the main view previews the selected mail")
+	if strings.Contains(v, "Please review by Friday.") {
+		t.Fatal("the summary view previews the selected mail")
 	}
 	for _, l := range strings.Split(v, "\n") {
 		if w := ansi.StringWidth(l); w != m.width {
@@ -541,8 +551,8 @@ func TestMailUISummary(t *testing.T) {
 	if strings.Index(v, "TODO 1") > strings.Index(v, "ARCHIVE 1") || strings.Index(v, "ARCHIVE 1") > strings.Index(v, "OTHER 1") {
 		t.Fatalf("groups out of order:\n%s", v)
 	}
-	run(m.key("j")) // moving in the summary: the preview follows
-	if v := m.View(); m.selected().Subject != "Lunch" || !strings.Contains(v, "Lunch?") || strings.Contains(v, "Please review by Friday.") {
+	run(m.key("j")) // moving in the summary
+	if v := m.View(); m.selected().Subject != "Lunch" || strings.Contains(v, "Please review by Friday.") {
 		t.Fatalf("j in the summary, preview of %q:\n%s", m.selected().Subject, v)
 	}
 	if !m.items[1].Unread {
@@ -672,9 +682,7 @@ func TestMailUISummaryAuto(t *testing.T) {
 	m.sumWant = true
 	m.reload()
 	run := func(_ tea.Model, cmd tea.Cmd) {
-		for cmd != nil {
-			_, cmd = m.Update(cmd())
-		}
+		drainCmd(m, cmd)
 	}
 	run(m, m.sumAuto())
 	if !m.sumOn() || len(m.sum.rows) != 1 || !m.sum.done {
@@ -765,9 +773,7 @@ func TestMailUISummarySpamUnsub(t *testing.T) {
 	m.sumWant = true
 	m.reload()
 	run := func(_ tea.Model, cmd tea.Cmd) {
-		for cmd != nil {
-			_, cmd = m.Update(cmd())
-		}
+		drainCmd(m, cmd)
 	}
 	run(m, m.sumAuto())
 	if v := m.View(); !strings.Contains(v, "SPAM 1") || !strings.Contains(v, "UNSUBSCRIBE 1") {
@@ -835,9 +841,7 @@ func TestMailUISummaryBatch(t *testing.T) {
 	m.sumWant = true
 	m.reload()
 	run := func(_ tea.Model, cmd tea.Cmd) {
-		for cmd != nil {
-			_, cmd = m.Update(cmd())
-		}
+		drainCmd(m, cmd)
 	}
 	run(m, m.sumAuto())
 	run(m.key("Y")) // the 3 checked (archive 2, todo 1), no asking
@@ -851,7 +855,7 @@ func TestMailUISummaryBatch(t *testing.T) {
 	for _, it := range m.all {
 		left = append(left, it.Subject)
 	}
-	if strings.Join(left, ",") != "Lease,Trip" || m.all[0].Unread || !strings.Contains(m.flash, "archived 2, 1 todo") {
+	if strings.Join(left, ",") != "Lease,Trip" || m.all[0].Unread || !strings.Contains(m.flash, "archived 2, todo 1") {
 		t.Fatalf("after Y: %v %q", left, m.flash)
 	}
 	if m.selected().Subject != "Trip" {
@@ -882,9 +886,7 @@ func TestMailUISummaryReadMailLine(t *testing.T) {
 	m.sumWant = true
 	m.reload()
 	run := func(_ tea.Model, cmd tea.Cmd) {
-		for cmd != nil {
-			_, cmd = m.Update(cmd())
-		}
+		drainCmd(m, cmd)
 	}
 	run(m, m.sumAuto())
 	if len(m.sum.rows) != 1 || calls != 1 {
@@ -997,9 +999,7 @@ func TestMailUISummaryInboxOnly(t *testing.T) {
 	m.sumWant = true
 	m.reload()
 	run := func(_ tea.Model, cmd tea.Cmd) {
-		for cmd != nil {
-			_, cmd = m.Update(cmd())
-		}
+		drainCmd(m, cmd)
 	}
 	run(m, m.sumAuto())
 	if !m.sumOn() {
@@ -1053,9 +1053,7 @@ func TestMailUIStar(t *testing.T) {
 	var pushed []string
 	m.syncFn = func(a, f string) { pushed = append(pushed, a+"/"+f) }
 	run := func(_ tea.Model, cmd tea.Cmd) {
-		for cmd != nil {
-			_, cmd = m.Update(cmd())
-		}
+		drainCmd(m, cmd)
 	}
 	run(m.key("F"))
 	it := m.selected()
@@ -1140,9 +1138,7 @@ func TestMailUISummaryCheckChange(t *testing.T) {
 	m.reload()
 	m.syncFn = func(string, string) {}
 	run := func(_ tea.Model, cmd tea.Cmd) {
-		for cmd != nil {
-			_, cmd = m.Update(cmd())
-		}
+		drainCmd(m, cmd)
 	}
 	key := func(k string) {
 		if k == "space" {
@@ -1186,7 +1182,7 @@ func TestMailUISummaryCheckChange(t *testing.T) {
 		strings.Index(v, "12-02 C") > strings.Index(v, "ARCHIVE 1") {
 		t.Fatalf("a changed step moves the mail to its group:\n%s", v)
 	}
-	if v := ansi.Strip(m.View()); !strings.Contains(v, "✎todo 12-02 C") || !strings.Contains(v, "[ ]   12-03 B") || !strings.Contains(v, "Y: take 2 checked") {
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "✎todo 12-02 C") || !strings.Contains(v, "[ ]   12-03 B") || !strings.Contains(v, "Y take 2 checked") {
 		t.Fatalf("view:\n%s", v)
 	}
 	key("Y") // takes the checked as changed (todo 2), no asking
@@ -1215,12 +1211,12 @@ func TestMailUISummaryCheckChange(t *testing.T) {
 	if changed == nil || !changed.Changed || changed.Accepted || changed.Suggested != "archive" || changed.Action != "todo" {
 		t.Fatalf("change logged: %+v", changed)
 	}
-	// h back to the suggestion: no longer a change; a: all checked again
+	// h back to the suggestion: no longer a change; ctrl+a: all checked again
 	m.sum.rows[1].acted = ""
-	key("a")
+	key("ctrl+a")
 	for _, r := range m.sum.rows {
 		if r.skip {
-			t.Fatal("a checks all")
+			t.Fatal("ctrl+a checks all")
 		}
 	}
 	// A short screen: the selected mail stays in sight, round and round.
@@ -1253,9 +1249,7 @@ func TestMailUISummaryViewKeys(t *testing.T) {
 	m.reload()
 	m.syncFn = func(string, string) {}
 	run := func(_ tea.Model, cmd tea.Cmd) {
-		for cmd != nil {
-			_, cmd = m.Update(cmd())
-		}
+		drainCmd(m, cmd)
 	}
 	run(m, m.sumAuto())
 	if !m.sumOn() {
@@ -1298,9 +1292,7 @@ func TestMailUISummaryQuickStepHiddenPane(t *testing.T) {
 	m.sumWant = true
 	m.reload()
 	run := func(_ tea.Model, cmd tea.Cmd) {
-		for cmd != nil {
-			_, cmd = m.Update(cmd())
-		}
+		drainCmd(m, cmd)
 	}
 	run(m, m.sumAuto())
 
@@ -1402,9 +1394,7 @@ func TestMailUIActMenu(t *testing.T) {
 	m.reload()
 	m.syncFn = func(string, string) {}
 	run := func(_ tea.Model, cmd tea.Cmd) {
-		for cmd != nil {
-			_, cmd = m.Update(cmd())
-		}
+		drainCmd(m, cmd)
 	}
 	key := func(k string) {
 		if k == "space" {
@@ -1461,7 +1451,7 @@ func TestMailUIEmptyInboxSummaryView(t *testing.T) {
 	m.sumWant = true
 	m.reload()
 	m.sumAuto()
-	if v := ansi.Strip(m.View()); !m.sumOn() || !strings.Contains(v, "Inbox zero: nothing to do.") || !strings.Contains(v, " SUMMARY ") {
+	if v := ansi.Strip(m.View()); !m.sumOn() || !strings.Contains(v, "Inbox zero: nothing to do.") || !strings.Contains(v, "? keys") {
 		t.Fatalf("an empty Inbox opens in the summary view: on=%v\n%s", m.sumOn(), v)
 	}
 }
@@ -1514,5 +1504,111 @@ func TestRenderScale(t *testing.T) {
 		if got := renderScale(c.width, c.cellH); got != c.want {
 			t.Errorf("renderScale(%d, %d) = %v, want %v", c.width, c.cellH, got, c.want)
 		}
+	}
+}
+
+// a lists the HTML version first (as neomutt); O opens it in the browser,
+// in the summary view too, attached images inlined.
+func TestMailUIHTMLAttachment(t *testing.T) {
+	t.Setenv("MAILSYNC_NO_IMAGES", "1")
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
+	in := filepath.Join(root, "w", "INBOX")
+	writeRaw(t, in, "new", "1,U=1", "Message-ID: <h@x>\nFrom: Shop <s@x.jp>\nSubject: Sale\nDate: Wed, 02 Dec 2026 10:00:00 +0900\n"+
+		"MIME-Version: 1.0\nContent-Type: multipart/related; boundary=B\n\n--B\nContent-Type: text/html; charset=utf-8\n\n<p>Hi <img src=\"cid:logo\"></p>\n"+
+		"--B\nContent-Type: image/png\nContent-Disposition: inline; filename=\"logo.png\"\nContent-ID: <logo>\nContent-Transfer-Encoding: base64\n\niVBORw0KGgo=\n--B--\n")
+	m := newMailModel(cfg)
+	m.width, m.height = 140, 20
+	m.listView = true
+	m.reload()
+	var opened string
+	m.openFn = func(p string) error { opened = p; return nil }
+	m.key("a")
+	if !m.attMode || len(m.atts) == 0 || m.atts[0].Type != "text/html" {
+		t.Fatalf("a: the HTML first: %+v", m.atts)
+	}
+	m.attKey("a")
+	m.listView = false // O works where o plans a step
+	m.key("O")
+	b, err := os.ReadFile(opened)
+	if err != nil || !strings.Contains(string(b), "Hi ") || !strings.Contains(string(b), "data:image/png;base64,") {
+		t.Fatalf("O opens the HTML, images inlined: %q %v", b, err)
+	}
+}
+
+// The list beside a mail takes 15%; z shows the open mail alone.
+func TestMailUIFocus(t *testing.T) {
+	t.Setenv("MAILSYNC_NO_IMAGES", "1")
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
+	in := filepath.Join(root, "w", "INBOX")
+	writeRaw(t, in, "new", "1,U=1", "Message-ID: <a@x>\nFrom: A <a@x.jp>\nSubject: First\nDate: Wed, 02 Dec 2026 10:00:00 +0900\n\nthe first body\n")
+	writeRaw(t, in, "new", "2,U=2", "Message-ID: <b@x>\nFrom: B <b@x.jp>\nSubject: Second\nDate: Tue, 01 Dec 2026 10:00:00 +0900\n\nthe second body\n")
+	m := newMailModel(cfg)
+	m.width, m.height = 160, 20
+	m.listView = true
+	m.reload()
+	m.key("enter")
+	if lw := m.listWidth(); lw != 24 {
+		t.Fatalf("list width %d, want 15%% (24)", lw)
+	}
+	m.key("z")
+	v := ansi.Strip(m.View())
+	if !m.alone() || m.listWidth() != 0 || m.previewWidth() != 160 || strings.Contains(v, "│") || !strings.Contains(v, "the first body") {
+		t.Fatalf("z: alone=%v lw=%d pw=%d\n%s", m.alone(), m.listWidth(), m.previewWidth(), v)
+	}
+	m.key("j") // the next mail, still alone
+	if v := ansi.Strip(m.View()); !m.alone() || !strings.Contains(v, "the second body") {
+		t.Fatalf("j alone:\n%s", v)
+	}
+	m.key("z")
+	if m.alone() || m.listWidth() != 24 {
+		t.Fatal("z again: beside the list")
+	}
+}
+
+// A mail opened from the summary view: the list beside it is 15% too.
+func TestMailUISummaryOpenQuarter(t *testing.T) {
+	t.Setenv("MAILSYNC_NO_IMAGES", "1")
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
+	writeRaw(t, filepath.Join(root, "w", "INBOX"), "new", "1,U=1", "Message-ID: <a@x>\nFrom: A <a@x.jp>\nSubject: First\n\nbody\n")
+	m := newMailModel(cfg)
+	m.width, m.height = 200, 20
+	m.listView = false
+	m.reload()
+	m.reading = true
+	if lw := m.listWidth(); lw != 30 {
+		t.Fatalf("list width %d, want 15%% (30)", lw)
+	}
+}
+
+// enter in the summary view opens the mail alone; in the list view beside it.
+func TestMailUISummaryEnterAlone(t *testing.T) {
+	t.Setenv("MAILSYNC_NO_IMAGES", "1")
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
+	writeRaw(t, filepath.Join(root, "w", "INBOX"), "new", "1,U=1", "Message-ID: <a@x>\nFrom: A <a@x.jp>\nSubject: First\n\nbody\n")
+	m := newMailModel(cfg)
+	m.width, m.height = 160, 20
+	m.listView = false
+	m.sum = &sumState{done: true}
+	m.reload()
+	if !m.sumOn() {
+		t.Skip("no summary view in this setup")
+	}
+	m.key("enter")
+	if !m.reading || !m.alone() {
+		t.Fatalf("summary enter: reading=%v alone=%v", m.reading, m.alone())
+	}
+	m.key("q")
+	m.listView = true
+	m.key("enter")
+	if !m.reading || m.alone() {
+		t.Fatalf("list enter: reading=%v alone=%v", m.reading, m.alone())
 	}
 }

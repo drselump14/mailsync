@@ -45,11 +45,12 @@ marked read); enter opens it.
 
   j/k ↓/↑     move             enter open the mail on the right (q closes)
   g/G         first/last       N/P  page the open mail; J/K a line
+  z           the open mail alone, the whole width (z again: beside the list)
   e           archive (Inbox mail only: not in Sent, All Mail, Starred, ...)
   m           read/unread      A    Inbox: mark all unread bulk mail read;
                                     a folder/search: mark all its unread mail read (asks)
   i / b       sender always important / always bulk (again: automatic)
-  v           attachments      o    open the HTML version in the browser
+  a (v)       attachments      O (o) open the HTML version in the browser
   U           unsubscribe from the sender (asks first)
   S           show/hide the inbox summary under the list (shown and focused
               at launch, summary.pane; tab/esc: back to the list):
@@ -170,6 +171,7 @@ func runMail(cfg *config.Config, unread bool, id, path string) error {
 		m.openOn(id, path)
 	}
 	_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
+	m.runSync(m.flushPending()) // the step still waiting: done before leaving
 	if m.idx != nil {
 		if c, ok := m.idx.Embedder.(interface{ Close() error }); ok {
 			c.Close()
@@ -260,6 +262,7 @@ type mailModel struct {
 	pickInput    []rune
 	pickSel      int
 	attMode      bool
+	focus        bool // z: an open mail alone, the whole width (kept from mail to mail)
 	atts         []msginfo.Attachment
 	attCur       int
 	comp         *composeState // a mail being written (c, r, R, f)
@@ -285,7 +288,13 @@ type mailModel struct {
 	spamEv       actlog.Event
 	unsubEv      *actlog.Event // the unsubscribe asked for, logged once done
 	actLog       *actlog.Log
-	accepting    bool // the action under way is a suggestion taken with y
+	accepting    bool        // the action under way is a suggestion taken with y
+	pending      *sumPending // the last step taken, done in a while (u: undo)
+	pendGen      int
+	sumHead      string            // a group's title selected (its step): Y takes the group
+	sumFold      map[string]bool   // groups folded or unfolded by hand
+	triage       bool              // T: one mail at a time
+	usual        map[string]string // a sender's usual step, from the history
 	// tests: no daemon, no browser, no editor, no sending
 	editFn  func(path string, line int) tea.Cmd
 	sendFn  func(cmd string, rcpt []string, msg []byte) error
@@ -434,7 +443,7 @@ func (m *mailModel) openOn(id, path string) {
 	for _, it := range m.items {
 		if it.ID == id {
 			m.selectPath(it.Path)
-			m.reading, m.scroll = true, 0
+			m.reading, m.scroll, m.focus = true, 0, true // opened on its own: alone
 			return
 		}
 	}
@@ -455,7 +464,7 @@ func (m *mailModel) openOn(id, path string) {
 	m.query, m.queryTitle, m.results, m.total = "id:"+id, "Message", []mailItem{it}, 1
 	m.cur, m.top = 0, 0
 	m.filter()
-	m.reading, m.scroll = true, 0
+	m.reading, m.scroll, m.focus = true, 0, true
 }
 
 func (m *mailModel) selected() *mailItem {
@@ -477,6 +486,9 @@ func (m *mailModel) filter() {
 		src = m.results
 	}
 	for _, it := range src {
+		if m.hidden(it.Path) {
+			continue
+		}
 		if !m.unreadOnly || it.Unread || it.ID+"\x00"+it.Account == keep {
 			m.items = append(m.items, it)
 		}
@@ -493,7 +505,16 @@ func (m *mailModel) filter() {
 }
 
 func (m *mailModel) listHeight() int {
-	return max(3, m.height-3) // the title, the footer's two lines
+	return max(3, m.height-1-m.footN()) // the title, the footer
+}
+
+// footN is the footer's height: one line in the summary view (its keys
+// on the selected row), two elsewhere.
+func (m *mailModel) footN() int {
+	if m.sumOn() && m.comp == nil {
+		return 1
+	}
+	return 2
 }
 func (m *mailModel) sideWidth() int {
 	if !m.sideOn || m.width < 80 || m.comp != nil {
@@ -514,7 +535,7 @@ func (m *mailModel) mainWidth() int {
 // start, following the cursor (in the list or the summary), without being
 // marked read; there is room for it from 100 columns.
 func (m *mailModel) peek() bool {
-	return !m.reading && !m.attMode && m.comp == nil && m.mainWidth() >= 100
+	return !m.reading && !m.attMode && m.comp == nil && m.mainWidth() >= 100 && !m.sumOn() // the summary view: full width
 }
 
 // The list shares the width with the mail on the right: previewed (peek)
@@ -525,10 +546,20 @@ func (m *mailModel) listWidth() int {
 	if !m.reading && !m.attMode && !m.peek() {
 		return max(10, w)
 	}
-	return max(10, min(max(40, w*2/5), w-20))
+	if m.alone() {
+		return 0
+	}
+	if m.sumOn() { // the summary view, browsing: its summaries need the room
+		return max(10, min(max(40, w*2/5), w-20))
+	}
+	return max(10, min(max(24, w*15/100), w-20)) // a mail open (either view), or the list view: 15%
 }
+
+// alone: the open mail is shown by itself (z), no list beside it.
+func (m *mailModel) alone() bool { return m.focus && (m.reading || m.attMode) && m.comp == nil }
+
 func (m *mailModel) previewWidth() int {
-	if m.comp != nil {
+	if m.comp != nil || m.alone() {
 		return max(10, m.mainWidth())
 	}
 	return max(10, m.mainWidth()-m.listWidth()-3)
@@ -721,6 +752,11 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case mailTxDone:
 		m.pendingTx = ""
 		return m, nil
+	case pendTick:
+		if m.pending != nil && m.pending.gen == msg.gen {
+			return m, m.flushPending()
+		}
+		return m, nil
 	case tea.WindowSizeMsg:
 		if msg.Width > 0 && msg.Height > 0 {
 			m.width, m.height = msg.Width, msg.Height
@@ -886,7 +922,7 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 	m.flash, m.flashErr = "", false
 	prev := m.cur
 	if m.reading && (k == "q" || k == "esc") { // close the message pane
-		m.reading = false
+		m.reading, m.triage = false, false
 		m.preview = map[string][]string{}
 		m.scroll = 0
 		return m, nil
@@ -1074,7 +1110,7 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 			cp := *s
 			m.confirmSpam, m.spamEv = &cp, m.event(s, actlog.Spam)
 		}
-	case "v":
+	case "a", "v": // the attachments (v as before)
 		s := m.selected()
 		if s == nil {
 			break
@@ -1084,12 +1120,12 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 			m.setFlash(err.Error(), true)
 			break
 		}
-		if m.atts = msginfo.Attachments(data); len(m.atts) == 0 {
+		if m.atts = mailAtts(data); len(m.atts) == 0 {
 			m.setFlash("no attachments", false)
 			break
 		}
 		m.attMode, m.attCur = true, 0
-	case "o":
+	case "o", "O": // O: also in the summary view, where o plans a step
 		s := m.selected()
 		if s == nil {
 			break
@@ -1099,13 +1135,10 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 			m.setFlash(err.Error(), true)
 			break
 		}
-		h, _ := msginfo.HTML(data)
+		h := browserHTML(data)
 		if h == "" {
 			m.setFlash("no HTML version", false)
 			break
-		}
-		if !strings.Contains(strings.ToLower(h[:min(len(h), 1024)]), "charset") {
-			h = `<meta charset="utf-8">` + h // decoded to UTF-8 already
 		}
 		p, err := m.writeTemp("message.html", []byte(h))
 		if err == nil {
@@ -1116,12 +1149,25 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		}
 	case "i", "b":
 		return m, m.override(map[string]newsletter.Category{"i": newsletter.Important, "b": newsletter.Bulk}[k])
-	case "enter":
+	case "z": // the open mail alone, the whole width ⇄ beside the list
+		if !m.reading {
+			if m.selected() == nil {
+				break
+			}
+			m.logAction(m.event(m.selected(), actlog.Open))
+			m.reading, m.scroll = true, 0
+			m.focus = true
+			return m, m.readLater()
+		}
+		m.focus = !m.focus
+		m.preview = map[string][]string{}
+		return m, nil
+	case "enter": // from the list: beside it (z: alone)
 		if m.selected() == nil {
 			break
 		}
 		m.logAction(m.event(m.selected(), actlog.Open))
-		m.reading, m.scroll = true, 0
+		m.reading, m.scroll, m.focus = true, 0, false
 		return m, m.readLater()
 	}
 	if m.cur != prev {
@@ -1311,6 +1357,9 @@ func (m *mailModel) view() string {
 		info += " · unread only"
 	}
 	sumView := m.sumOn()
+	if m.triage && m.reading && m.sum != nil {
+		info = m.triageTitle()
+	}
 	if sumView {
 		info = m.sumTitle()
 	}
@@ -1346,7 +1395,7 @@ func (m *mailModel) view() string {
 		if r < len(right) {
 			line = right[r]
 		}
-		if m.comp != nil {
+		if m.comp != nil || m.alone() {
 			b.WriteString(fill(line, pw, muBase) + "\n")
 			continue
 		}
@@ -1369,6 +1418,10 @@ func (m *mailModel) view() string {
 	if m.comp != nil {
 		m.flash, m.flashErr = m.composeFoot()
 	}
+	if sumView && m.comp == nil { // one line: what Y will do (or the message), ? on the right
+		b.WriteString(m.sumFoot(m.width))
+		return b.String()
+	}
 	if m.flash == "" {
 		b.WriteString(strings.Join(m.footLines(m.width, 2), "\n"))
 		return b.String()
@@ -1386,7 +1439,7 @@ func (m *mailModel) view() string {
 
 func (m *mailModel) row(i, w int) string {
 	it := m.items[i]
-	sel := i == m.cur
+	sel := i == m.cur && (m.sumHead == "" || !m.sumOn()) // a group's title selected instead
 	selSt := muSel
 	style := func(st lipgloss.Style) lipgloss.Style {
 		if sel {
@@ -1429,14 +1482,24 @@ func (m *mailModel) row(i, w int) string {
 	if it.Unread {
 		textSt = muUnread
 	}
+	fromW := 16
+	if w < 70 && !m.sumOn() { // a narrow list beside a mail: the subject gets the room
+		label, fromW = "", 12
+		if w < 45 {
+			when, fromW = "", 10
+		}
+	}
+	if when != "" {
+		when += " "
+	}
 	segs := []struct {
 		s  string
 		st lipgloss.Style
 	}{
 		{dot, textSt},
 		{label, labelSt},
-		{when + " ", textSt},
-		{pad(fromName(it.From), 16) + " ", textSt},
+		{when, textSt},
+		{pad(fromName(it.From), fromW) + " ", textSt},
 		{it.Subject, textSt},
 	}
 	var line strings.Builder
@@ -1569,7 +1632,7 @@ func (m *mailModel) attKey(k string) (tea.Model, tea.Cmd) {
 	switch k {
 	case "ctrl+c":
 		return m, tea.Quit
-	case "q", "v", "esc", "h", "left":
+	case "q", "a", "v", "esc", "h", "left":
 		m.attMode, m.atts = false, nil
 	case "j", "down":
 		m.attCur = min(m.attCur+1, len(m.atts)-1)
@@ -1599,7 +1662,7 @@ func (m *mailModel) attKey(k string) (tea.Model, tea.Cmd) {
 }
 
 func (m *mailModel) attLines(w int) []string {
-	out := []string{attHead(len(m.atts), "j/k · enter: open · s: save · v: back", w), ""}
+	out := []string{attHead(len(m.atts), "j/k · enter: open · s: save · a: back", w), ""}
 	for i, a := range m.atts {
 		line := attRow(a, i, w)
 		if i == m.attCur {
@@ -1610,13 +1673,37 @@ func (m *mailModel) attLines(w int) []string {
 	return out
 }
 
+// browserHTML is the mail's HTML version as a page for the browser:
+// UTF-8 said, attached images (cid:) inlined; "" if it has none.
+func browserHTML(data []byte) string {
+	h, _ := msginfo.HTML(data)
+	if h == "" {
+		return ""
+	}
+	h = inlineCIDs(h, msginfo.Attachments(data))
+	if !strings.Contains(strings.ToLower(h[:min(len(h), 1024)]), "charset") {
+		h = `<meta charset="utf-8">` + h // decoded to UTF-8 already
+	}
+	return h
+}
+
+// mailAtts: the a list, as neomutt's: the HTML version first (enter opens
+// it in the browser), then the files.
+func mailAtts(data []byte) []msginfo.Attachment {
+	atts := msginfo.Attachments(data)
+	if h := browserHTML(data); h != "" {
+		atts = append([]msginfo.Attachment{{Name: "message.html", Type: "text/html", Inline: true, Data: []byte(h)}}, atts...)
+	}
+	return atts
+}
+
 // attPanel: the mail's attachments as neomutt's attachment menu lists
 // them, drawn under the headers of an open mail.
 func attPanel(atts []msginfo.Attachment, w int) []string {
 	if len(atts) == 0 {
 		return nil
 	}
-	out := []string{attHead(len(atts), "v: open / save", w)}
+	out := []string{attHead(len(atts), "a: open / save", w)}
 	for i, a := range atts {
 		out = append(out, attRow(a, i, w))
 	}
