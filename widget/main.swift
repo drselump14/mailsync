@@ -1,8 +1,10 @@
 // mailsync widget: the Inbox on the desktop of every display, under every
-// window: the overview the local model made, then the mail grouped by the
-// step suggested, one line each (its summary on hover). Click a mail to
-// open it in the mail TUI; hover for the step, Open and more. Drag it anywhere
-// but a mail; each display's stays where left.
+// window: how many mails need you, then the mail grouped by the step
+// suggested, one line each (its summary on hover); SPAM and ARCHIVE
+// folded to their senders (click a title to fold or show a group). Click
+// a mail to open it in the mail TUI; hover for the step, Archive and
+// more, or a title for its whole group. A step waits 8 s (Undo) before
+// it is done. Drag it anywhere but a mail; each display's stays where left.
 //
 // It reads `mailsync inbox --json` (cache only, no model asked) every
 // 20 s and after each action. Settings (defaults write
@@ -100,6 +102,8 @@ final class Model: ObservableObject {
     @Published var inbox: Inbox?
     @Published var error: String?
     @Published var busy: Set<String> = []
+    @Published var pending: Pending? // the last step taken, done in undoWait (Undo takes it back)
+    private var pendGen = 0
     private var timer: Timer?
 
     func start() {
@@ -121,26 +125,76 @@ final class Model: ObservableObject {
         }
     }
 
-    // act takes a step on the mail with mailsync act (as mailsync tui
-    // would: Todoist, sync, history); unsubscribe and spam ask first.
-    func act(_ step: String, _ m: Mail) {
+    // act takes a step on mail with mailsync act (as mailsync tui would:
+    // Todoist, sync, history); unsubscribe and spam ask first. Marking read
+    // is done at once; the rest waits undoWait, out of the list, so Undo
+    // can take it back (the step before is done first).
+    func act(_ step: String, _ ms: [Mail]) {
+        guard let m = ms.first else { return }
         let real = step == "accept" ? (m.action ?? "") : step
         if real == "unsubscribe" || real == "spam" {
             NSApp.activate(ignoringOtherApps: true)
             let a = NSAlert()
-            a.messageText = real == "spam" ? "Move to spam?" : "Unsubscribe from \(m.from)?"
+            let who = ms.count == 1 ? m.from : "\(ms.count) mails"
+            a.messageText = real == "spam" ? "Move \(ms.count == 1 ? "it" : who) to spam?" : "Unsubscribe from \(who)?"
             a.informativeText = real == "spam"
-                ? "\(m.from): \(m.subject)\nMoved to the spam folder on the server."
-                : "\(m.subject)\nThe mail is archived once done."
+                ? (ms.count == 1 ? "\(m.from): \(m.subject)\n" : "") + "Moved to the spam folder on the server."
+                : (ms.count == 1 ? "\(m.subject)\n" : "") + "The mail is archived once done."
             a.addButton(withTitle: real == "spam" ? "Spam" : "Unsubscribe")
             a.addButton(withTitle: "Cancel")
             if a.runModal() != .alertFirstButtonReturn { return }
         }
-        busy.insert(m.id)
+        if real == "read" || real == "open" || real == "" { // nothing to take back: at once
+            runNow(step, ms)
+            return
+        }
+        flush()
+        pendGen += 1
+        let g = pendGen
+        pending = Pending(step: step, mails: ms, gen: g, what: "\(pastTense[real] ?? real) \(ms.count)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + undoWait) { [weak self] in
+            if self?.pending?.gen == g { self?.flush() }
+        }
+    }
+
+    // hidden: the mail is out of the list while its step waits.
+    func hidden(_ m: Mail) -> Bool { pending?.mails.contains(m) ?? false }
+
+    func undo() { pending = nil }
+
+    // flush does the step waiting, if any.
+    func flush() {
+        guard let p = pending else { return }
+        pending = nil
+        runNow(p.step, p.mails)
+    }
+
+    // flushNow does the step waiting before the widget quits.
+    func flushNow() {
+        guard let p = pending else { return }
+        pending = nil
+        for m in p.mails {
+            let pr = Process()
+            pr.executableURL = URL(fileURLWithPath: Settings.mailsync)
+            pr.arguments = (Settings.config.map { ["-c", $0] } ?? []) + ["act", p.step, m.id]
+            var env = ProcessInfo.processInfo.environment
+            env["PATH"] = Settings.path
+            pr.environment = env
+            try? pr.run()
+            pr.waitUntilExit()
+        }
+    }
+
+    private func runNow(_ step: String, _ ms: [Mail]) {
+        for m in ms { busy.insert(m.id) }
         Task {
-            let (_, why, ok) = await runFull(["act", step, m.id])
-            busy.remove(m.id)
-            error = ok ? nil : "\(step): " + why.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "error: ", with: "")
+            for m in ms {
+                let (_, why, ok) = await runFull(["act", step, m.id])
+                busy.remove(m.id)
+                if !ok {
+                    error = "\(step): " + why.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "error: ", with: "")
+                }
+            }
             refresh()
         }
     }
@@ -169,22 +223,16 @@ final class Model: ObservableObject {
     }
 }
 
+// undoWait is how long a step waits to be done (Undo takes it back).
+let undoWait = 8.0
+
+struct Pending { let step: String; let mails: [Mail]; let gen: Int; let what: String }
+
+let pastTense = ["archive": "archived", "todo": "todo", "unsubscribe": "unsubscribing", "spam": "spam"]
+
 func sh(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 func appleScript(_ s: String) -> String {
     "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
-}
-
-// overviewText is the overview's lines as one paragraph ("Needs you:" kept
-// with what follows), list bullets dropped.
-func overviewText(_ t: String?) -> String {
-    var out = ""
-    for line in (t ?? "").split(separator: "\n") {
-        var p = line.trimmingCharacters(in: .whitespaces)
-        while let f = p.first, "-•*".contains(f) { p = String(p.dropFirst()).trimmingCharacters(in: .whitespaces) }
-        if p.isEmpty { continue }
-        out = out.isEmpty || out.hasSuffix(":") ? (out + " " + p).trimmingCharacters(in: .whitespaces) : out + " · " + p
-    }
-    return out
 }
 
 // MARK: view
@@ -246,19 +294,59 @@ func groups(_ ms: [Mail], limit: Int) -> [Group] {
     return out
 }
 
+// foldedAtFirst: the groups shown as one line of senders to start with.
+let foldedAtFirst: Set<String> = ["spam", "archive"]
+
 struct GroupHead: View {
-    let key: String
-    let shown: Int
-    let total: Int
+    let group: Group
+    let folded: Bool
+    let toggle: () -> Void
+    @ObservedObject var model: Model
+    @State private var hover = false
     var body: some View {
+        let key = group.key
         let (name, color) = steps[key] ?? ("NO SUGGESTION", Color.gray)
-        HStack(spacing: 6) {
-            Text(groupName[key] ?? name).font(mono(10, .bold)).foregroundStyle(color)
-            Text(shown < total ? "\(shown) of \(total)" : "\(total)").font(mono(10)).foregroundStyle(theme.ter)
-            Rectangle().fill(color.opacity(0.35)).frame(height: 1)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(groupName[key] ?? name).font(mono(10, .bold)).foregroundStyle(color)
+                Text(group.mails.count < group.total ? "\(group.mails.count) of \(group.total)" : "\(group.total)")
+                    .font(mono(10)).foregroundStyle(theme.ter)
+                Rectangle().fill(color.opacity(0.35)).frame(height: 1)
+                if hover, let take = takeAll[key] { // the whole group, in one click
+                    Button("✓ \(take) all") { model.act(key, group.mails) }.buttonStyle(Chip(tint: color))
+                        .help("\(stepVerb[key] ?? key): every mail of the group shown (Undo for 8 s)")
+                } else if folded {
+                    Text("show").font(mono(9)).foregroundStyle(theme.ter)
+                }
+            }
+            if folded {
+                Text(senders(group.mails)).font(mono(11)).foregroundStyle(theme.from).lineLimit(1)
+                    .padding(.leading, 10)
+            }
         }
-        .padding(.top, 4).padding(.horizontal, 8)
+        .padding(.top, 4).padding(.horizontal, 8).padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .background(HoverArea(hover: $hover))
+        .onTapGesture { toggle() }
+        .help(folded ? "Show the group" : "Fold the group")
     }
+}
+
+// takeAll is the group button's word, for the groups taken as a whole.
+let takeAll = ["todo": "Todo", "unsubscribe": "Unsubscribe", "spam": "Spam", "archive": "Archive"]
+
+// senders says who a folded group's mail is from, most first.
+func senders(_ ms: [Mail]) -> String {
+    var n: [String: Int] = [:]
+    var who: [String] = []
+    for m in ms {
+        if n[m.from] == nil { who.append(m.from) }
+        n[m.from, default: 0] += 1
+    }
+    let top = who.enumerated().sorted { (n[$0.1]!, -$0.0) > (n[$1.1]!, -$1.0) }.map(\.1)
+    var parts = top.prefix(3).map { n[$0]! > 1 ? "\($0) \(n[$0]!)" : $0 }
+    if top.count > 3 { parts.append("+\(top.count - 3) more") }
+    return parts.joined(separator: " · ")
 }
 
 let groupName = ["todo": "TODO", "open": "READ", "unsubscribe": "UNSUBSCRIBE", "spam": "SPAM", "archive": "ARCHIVE"]
@@ -285,18 +373,20 @@ struct MailRow: View {
                     ProgressView().controlSize(.small)
                 } else if hover {
                     if let a = mail.action, let (name, color) = steps[a] {
-                        Button("✓ " + (acceptLabel[a] ?? name.capitalized)) { model.act("accept", mail) }
+                        Button("✓ " + (acceptLabel[a] ?? name.capitalized)) { model.act("accept", [mail]) }
                             .buttonStyle(Chip(tint: color))
                             .help("Accept the suggestion: \(stepVerb[a] ?? a)")
                     }
-                    Button("Open") { model.open(mail) }.buttonStyle(Chip())
+                    if mail.action != "archive" {
+                        Button("Archive") { model.act("archive", [mail]) }.buttonStyle(Chip())
+                    }
                     Menu {
-                        Button("Archive") { model.act("archive", mail) }
-                        Button("Todo") { model.act("todo", mail) }
-                        Button(mail.unread ? "Mark read" : "Mark unread") { model.act("read", mail) }
+                        Button("Open") { model.open(mail) }
+                        Button("Todo") { model.act("todo", [mail]) }
+                        Button(mail.unread ? "Mark read" : "Mark unread") { model.act("read", [mail]) }
                         Divider()
-                        Button("Unsubscribe…") { model.act("unsubscribe", mail) }
-                        Button("Spam…") { model.act("spam", mail) }
+                        Button("Unsubscribe…") { model.act("unsubscribe", [mail]) }
+                        Button("Spam…") { model.act("spam", [mail]) }
                     } label: { Text("⋯") }
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                         .buttonStyle(Chip())
@@ -343,6 +433,9 @@ let stepVerb = ["todo": "flag it as a todo", "open": "mark it read", "unsubscrib
 
 struct WidgetView: View {
     @ObservedObject var model: Model
+    @State private var toggled: Set<String> = [] // groups folded or shown by hand
+
+    func folded(_ key: String) -> Bool { foldedAtFirst.contains(key) != toggled.contains(key) }
 
     var body: some View {
         SwiftUI.Group {
@@ -358,10 +451,25 @@ struct WidgetView: View {
                 }
             }
         }
+        .overlay(alignment: .bottom) { undoBar }
         .frame(width: 360, height: Settings.height, alignment: .top) // a medium macOS desktop widget (Weather) is 360
         .background(DragHandle(tint: Settings.opacity ?? theme.tint))
         .clipShape(RoundedRectangle(cornerRadius: panelRadius))
         .environment(\.colorScheme, .dark)
+    }
+
+    // undoBar: the step waiting, and Undo.
+    @ViewBuilder var undoBar: some View {
+        if let p = model.pending {
+            HStack(spacing: 10) {
+                Text("✓ " + p.what).font(mono(11, .semibold)).foregroundStyle(hex(0x22c55e))
+                Spacer()
+                Button("Undo") { model.undo() }.buttonStyle(Chip(tint: theme.subject))
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(Capsule().fill(Color.black.opacity(0.75)))
+            .padding(.horizontal, 14).padding(.bottom, 8)
+        }
     }
 
     var content: some View {
@@ -371,7 +479,13 @@ struct WidgetView: View {
                 if let ib = model.inbox {
                     Text("\(ib.unread)").font(mono(19, .bold)).foregroundStyle(theme.count)
                     Text("unread").foregroundStyle(theme.label)
-                    Text("· \(ib.count) in Inbox").foregroundStyle(theme.ter)
+                    let need = ib.messages.filter { ($0.action == "todo" || $0.action == "open") && !model.hidden($0) }.count
+                    if need > 0 {
+                        Text("· ✦ \(need) need you").foregroundStyle(steps["todo"]!.1)
+                            .help(ib.messages.filter { $0.action == "todo" || $0.action == "open" }
+                                .map { "\($0.from): \($0.summary ?? $0.subject)" }.joined(separator: "\n"))
+                    }
+                    Text("· \(ib.count)").foregroundStyle(theme.ter)
                 } else {
                     Text("mailsync").font(mono(14, .semibold))
                 }
@@ -384,21 +498,19 @@ struct WidgetView: View {
                 Text(e).font(mono(11)).foregroundStyle(hex(0xef4444))
             }
             if let ib = model.inbox {
-                let ov = overviewText(ib.overview)
-                if !ov.isEmpty {
-                    Text(ov).font(mono(12)).foregroundStyle(theme.overview).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-                        .padding(.vertical, 4)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
                 if ib.messages.isEmpty {
                     Text("Inbox zero 🎉").font(mono(16, .semibold)).foregroundStyle(theme.ter)
                         .frame(maxWidth: .infinity, maxHeight: .infinity) // centred in what is left
                         .allowsHitTesting(false) // dragged by, like the space around it
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(groups(ib.messages, limit: Settings.limit), id: \.key) { g in
-                        GroupHead(key: g.key, shown: g.mails.count, total: g.total)
-                        ForEach(g.mails) { MailRow(mail: $0, model: model) }
+                    ForEach(groups(ib.messages.filter { !model.hidden($0) }, limit: Settings.limit), id: \.key) { g in
+                        GroupHead(group: g, folded: folded(g.key), toggle: {
+                            if toggled.contains(g.key) { toggled.remove(g.key) } else { toggled.insert(g.key) }
+                        }, model: model)
+                        if !folded(g.key) {
+                            ForEach(g.mails) { MailRow(mail: $0, model: model) }
+                        }
                     }
                     let more = ib.messages.count - min(ib.messages.count, Settings.limit)
                     if more > 0 {
@@ -517,6 +629,7 @@ let panelRadius: CGFloat = 14
 final class App: NSObject, NSApplicationDelegate {
     var windows: [CGDirectDisplayID: DesktopWindow] = [:] // one per display
     let model = Model()
+    var term: DispatchSourceSignal?
 
     static func main() {
         // One widget only: two (one from its agent, one opened) each put a
@@ -542,7 +655,18 @@ final class App: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated { self?.layout() }
         }
         model.start()
+        // Quit or stopped by its agent (SIGTERM): the step waiting is done first.
+        signal(SIGTERM, SIG_IGN)
+        let src = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        src.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.model.flushNow() }
+            exit(0)
+        }
+        src.resume()
+        term = src
     }
+
+    func applicationWillTerminate(_ n: Notification) { model.flushNow() }
 
     // layout puts a widget on every display, and takes it off displays
     // gone. Each keeps its own place (the main display's under the name it

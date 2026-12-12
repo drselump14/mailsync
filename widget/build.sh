@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build mailsync's desktop widget: the Inbox on the desktop, under every
-# window (overview, latest mail with the step suggested and its summary;
+# window (how many need you, the mail grouped by the step suggested;
 # click to read it in mailsync tui, hover to archive). No Übersicht needed.
 #
 #   widget/build.sh              build, install and start it
