@@ -607,6 +607,8 @@ final class Host<V: View>: NSHostingView<V> {
 // DesktopWindow sits on the desktop, under every window, on every Space;
 // dragged by its background, it keeps its place across launches.
 final class DesktopWindow: NSWindow {
+    var displayID: CGDirectDisplayID = 0 // the display it belongs to
+    var placeKey = ""                  // where its place is kept
     override var canBecomeKey: Bool { true }
     // Its rounded shape for the window server (the AppKit hook titled
     // windows get theirs from): the blur behind follows it too.
@@ -699,49 +701,56 @@ final class App: NSObject, NSApplicationDelegate {
         window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         window.isMovableByWindowBackground = true
-        let name = frameName(id)
-        // Its place is read back by hand: setFrameUsingName keeps a
-        // borderless (not resizable) window's height, 300 here, and its top
-        // edge, so the bottom edge came back 190 points low and fit pushed
-        // it up off the screen's bottom; on a second display it failed
-        // outright. The saved frame is "x y w h  screen x y w h".
-        let kept = UserDefaults.standard.string(forKey: "NSWindow Frame \(name)")?
-            .split(separator: " ").compactMap { Double($0) } ?? []
-        // The name first: setting it moves the window to the frame saved
-        // (onto the window's own screen, the main one, mangled), and the
-        // frame set next is the one kept.
-        window.setFrameAutosaveName(name) // saves each move from here on
-        let v = screen.visibleFrame
-        if kept.count >= 4, case let f = NSRect(x: kept[0], y: kept[1], width: kept[2], height: kept[3]), v.intersects(f) {
-            // Its bottom edge where it was (it used to grow upward from
-            // there), kept on the screen.
-            var g = NSRect(origin: f.origin, size: size)
-            g.origin.x = min(max(g.origin.x, v.minX), v.maxX - g.width)
-            g.origin.y = max(min(g.origin.y, v.maxY - g.height), v.minY)
-            window.setFrame(g, display: false)
-        } else {
-            window.setFrameTopLeftPoint(NSPoint(x: v.maxX - 360 - 160, y: v.maxY - 40)) // left of the desktop icons
+        window.displayID = id
+        window.placeKey = placeKey(id)
+        window.setFrame(NSRect(origin: place(window, on: screen), size: size), display: false)
+        // A move is kept only while it is on its own display: a display
+        // switched off (or to another computer) has macOS move the widget
+        // onto the one left before it is taken away, and AppKit's frame
+        // autosave kept that place as this display's.
+        NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: window, queue: .main) { n in
+            MainActor.assumeIsolated {
+                guard let w = n.object as? DesktopWindow, let sc = w.screen,
+                      sc.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID == w.displayID else { return }
+                let f = sc.frame
+                UserDefaults.standard.set("\(w.frame.minX - f.minX) \(w.frame.minY - f.minY)", forKey: w.placeKey)
+            }
         }
         window.orderFront(nil)
         blurBehind(window, radius: Settings.blur)
         return window
     }
 
-    // frameName is where a display's widget keeps its place: by the
-    // display's UUID, which outlives a restart (its CGDirectDisplayID does
-    // not: a second display came back as 2, then 3, and its widget lost its
-    // place). A place kept under the old names (mailsync-widget for the
-    // main display, mailsync-widget-<id> for the others) is carried over.
-    func frameName(_ id: CGDirectDisplayID) -> String {
-        let old = id == CGMainDisplayID() ? "mailsync-widget" : "mailsync-widget-\(id)"
-        guard let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue(),
-              let s = CFUUIDCreateString(nil, uuid) as String? else { return old }
-        let name = "mailsync-widget-\(s)"
-        let d = UserDefaults.standard
-        if d.string(forKey: "NSWindow Frame \(name)") == nil,
-           let kept = d.string(forKey: "NSWindow Frame \(old)") {
-            d.set(kept, forKey: "NSWindow Frame \(name)")
+    // place is where the widget goes on screen: where it was left, from
+    // the display's corner (so it holds wherever the display is arranged),
+    // kept on the screen; else the top right, left of the desktop icons.
+    func place(_ w: DesktopWindow, on screen: NSScreen) -> NSPoint {
+        let f = screen.frame, v = screen.visibleFrame, d = UserDefaults.standard
+        var p = NSPoint(x: v.maxX - 360 - 160, y: v.maxY - 40 - w.frame.height)
+        if let kept = d.string(forKey: w.placeKey)?.split(separator: " ").compactMap({ Double($0) }), kept.count == 2 {
+            p = NSPoint(x: f.minX + kept[0], y: f.minY + kept[1])
+        } else if let old = d.string(forKey: "NSWindow Frame \(frameName(w.displayID))")?.split(separator: " ").compactMap({ Double($0) }),
+                  old.count >= 6 { // AppKit's autosave: "x y w h  screen x y w h"
+            p = NSPoint(x: f.minX + old[0] - old[4], y: f.minY + old[1] - old[5])
         }
-        return name
+        p.x = min(max(p.x, v.minX), v.maxX - w.frame.width)
+        p.y = max(min(p.y, v.maxY - w.frame.height), v.minY)
+        return p
+    }
+
+    // placeKey: a display's widget's place, by the display's UUID, which
+    // outlives a restart (its CGDirectDisplayID does not).
+    func placeKey(_ id: CGDirectDisplayID) -> String {
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue(),
+              let s = CFUUIDCreateString(nil, uuid) as String? else { return "place-\(id)" }
+        return "place-\(s)"
+    }
+
+    // frameName is where AppKit's autosave kept a display's widget's place
+    // before: read once, to carry it over.
+    func frameName(_ id: CGDirectDisplayID) -> String {
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue(),
+              let s = CFUUIDCreateString(nil, uuid) as String? else { return "mailsync-widget-\(id)" }
+        return "mailsync-widget-\(s)"
     }
 }
