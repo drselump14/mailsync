@@ -58,6 +58,7 @@ type Config struct {
 	Todoist   Todoist  `toml:"todoist" yaml:"todoist"`
 	Mail      Mail     `toml:"mail" yaml:"mail"`
 	Calendar  Calendar `toml:"calendar" yaml:"calendar"`
+	MCP       MCP      `toml:"mcp" yaml:"mcp"`
 	// OAuth: oama-style settings (encryption + services) inline, instead of
 	// a separate ~/.config/oama/config.yaml. Token storage stays oama's.
 	OAuth    *oauth.Configuration `toml:"oauth" yaml:"oauth"`
@@ -363,6 +364,9 @@ func Load(p string) (*Config, error) {
 	if err := c.checkRules(); err != nil {
 		return nil, err
 	}
+	if err := c.checkMCP(); err != nil {
+		return nil, err
+	}
 	return &c, nil
 }
 
@@ -625,6 +629,68 @@ type SummaryEndpoint struct {
 	Parallel  int    `toml:"parallel" yaml:"parallel"`
 	// Reasoning: sent as reasoning_effort; "none" for a thinking model.
 	Reasoning string `toml:"reasoning" yaml:"reasoning"`
+}
+
+// MCP is what an AI gets through mailsync mcp.
+type MCP struct {
+	// Tools it may use; default all but read_email (the mail's text).
+	Tools []string `toml:"tools" yaml:"tools"`
+	// Accounts it knows of; default all.
+	Accounts []string `toml:"accounts" yaml:"accounts"`
+	// Hide: regular expressions (case-insensitive); mail whose sender or
+	// subject matches is not there for it.
+	Hide []string `toml:"hide" yaml:"hide"`
+	// Redact: regular expressions taken out of all text, besides
+	// masked addresses, and links, long numbers and passwords.
+	Redact []string `toml:"redact" yaml:"redact"`
+}
+
+var mcpTools = []string{"list_unreads", "list_inbox", "search_mail", "list_events", "mark_read", "archive", "add_todo", "undo",
+	"create_event", "list_contacts", "send_email", "read_email"}
+
+// ToolNames are the tools on.
+func (m MCP) ToolNames() []string {
+	if m.Tools == nil {
+		return mcpTools[:len(mcpTools)-1]
+	}
+	return m.Tools
+}
+
+func (m MCP) HideRe() ([]*regexp.Regexp, error)   { return compileAll("mcp.hide", m.Hide) }
+func (m MCP) RedactRe() ([]*regexp.Regexp, error) { return compileAll("mcp.redact", m.Redact) }
+
+func compileAll(what string, ps []string) ([]*regexp.Regexp, error) {
+	var out []*regexp.Regexp
+	for _, p := range ps {
+		r, err := regexp.Compile("(?i)" + p)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		if r.MatchString("") {
+			return nil, fmt.Errorf("%s: %q matches everything", what, p)
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// checkMCP fails on a typo: one in a list that hides mail would show it.
+func (c *Config) checkMCP() error {
+	for _, t := range c.MCP.Tools {
+		if !slices.Contains(mcpTools, t) {
+			return fmt.Errorf("mcp.tools: unknown tool %q (%s)", t, strings.Join(mcpTools, ", "))
+		}
+	}
+	for _, a := range c.MCP.Accounts {
+		if _, ok := c.Account(a); !ok {
+			return fmt.Errorf("mcp.accounts: unknown account %q", a)
+		}
+	}
+	if _, err := c.MCP.HideRe(); err != nil {
+		return err
+	}
+	_, err := c.MCP.RedactRe()
+	return err
 }
 
 // Calendar is what happens with the event read from a mail (E in mailsync

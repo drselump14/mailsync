@@ -31,6 +31,7 @@ const (
 	Star        = "star"
 	Unstar      = "unstar"
 	Calendar    = "calendar" // its event added to the calendar
+	Undo        = "undo"     // the AI's last step on it taken back (mailsync mcp)
 )
 
 // Event is one action on one mail.

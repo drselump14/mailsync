@@ -263,12 +263,18 @@ func screenArgs(msg eventMsg, calendar string, fit bool) []string {
 	return args
 }
 
-// eventWindow opens eventScreen in a kitty window: one of the kitty in
-// front (remote control), else a kitty of its own.
+// eventWindow opens eventScreen in a kitty window.
 func eventWindow(ctx context.Context, cfg *config.Config, cfgPath string, msg eventMsg, calendar, window, title string) error {
+	return kittyWith(ctx, cfg, cfgPath, msg, window, title, "plugin", "event", "--window", window, "--calendar", calendar, "--file")
+}
+
+// kittyWith runs mailsync with args and a file holding payload as JSON in a
+// kitty window: one of the kitty in front (remote control), else a kitty of
+// its own.
+func kittyWith(ctx context.Context, cfg *config.Config, cfgPath string, payload any, window, title string, args ...string) error {
 	kitty := kittyBin()
 	if kitty == "" {
-		return errors.New("kitty is not installed (calendar.run: here asks in mailsync tui)")
+		return errors.New("kitty is not installed")
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -277,11 +283,11 @@ func eventWindow(ctx context.Context, cfg *config.Config, cfgPath string, msg ev
 	if cfgPath, err = filepath.Abs(cfgPath); err != nil {
 		return err
 	}
-	data, err := json.Marshal(msg)
+	data, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(cfg.General.StateDir, "event-*.json") // mode 0600
+	f, err := os.CreateTemp(cfg.General.StateDir, "window-*.json") // mode 0600
 	if err != nil {
 		return err
 	}
@@ -290,7 +296,7 @@ func eventWindow(ctx context.Context, cfg *config.Config, cfgPath string, msg ev
 		os.Remove(f.Name())
 		return err
 	}
-	inner := []string{self, "-c", cfgPath, "plugin", "event", "--file", f.Name(), "--window", window, "--calendar", calendar}
+	inner := append(append([]string{self, "-c", cfgPath}, args...), f.Name())
 	if to, win := focusedKitty(ctx, kitty); win != "" {
 		c, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
@@ -298,7 +304,7 @@ func eventWindow(ctx context.Context, cfg *config.Config, cfgPath string, msg ev
 			return nil
 		}
 	}
-	c := exec.Command(kitty, append([]string{"--title", title}, inner...)...)
+	c := exec.Command(kitty, append([]string{"-o", "macos_quit_when_last_window_closed=yes", "--title", title}, inner...)...)
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // outlives us
 	if err := c.Start(); err != nil {
 		os.Remove(f.Name())

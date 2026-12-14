@@ -123,6 +123,7 @@ _mailsync() {
     'archive:archive message(s) piped from the mail client'
     'rules:test on_new_mail rules against a message'
     'plugin:built-in plugins (otp, event)'
+    'mcp:MCP server for an AI (stdio)'
     'auth:authorize an account (opens the browser)'
     'token:check a token can be obtained'
     'oauth:built-in oama (access, renew, show, authorize, ...)'

@@ -64,7 +64,7 @@ func CompleteMail(ctx context.Context, cfg *config.Config, account, msgid string
 		if c.Account != account || !strings.ContainsRune(c.Flags, 'F') {
 			continue
 		}
-		p := locate(c.Path)
+		p := Locate(c.Path)
 		if p == "" {
 			continue
 		}
@@ -88,9 +88,9 @@ func unflag(p string) (string, error) {
 	return maildir.RenameFlags(p, maildir.NormFlags(strings.ReplaceAll(flags, "F", "")))
 }
 
-// locate finds a file the index knows by an older name (its flags have
+// Locate finds a file the index knows by an older name (its flags have
 // changed since): same unique part, in cur/ or new/.
-func locate(p string) string {
+func Locate(p string) string {
 	if _, err := os.Stat(p); err == nil {
 		return p
 	}

@@ -92,6 +92,47 @@ defaults write local.mailsync.widget theme graphite                         # cl
 defaults write local.mailsync.widget opacity 0.2                            # a panel behind the text (0 = none, the default)
 ```
 
+## MCP server (for an AI)
+
+`mailsync mcp` lets an AI (Claude Code, Claude Desktop, any [MCP](https://modelcontextprotocol.io) client) work with your Inbox without your private details. It speaks MCP on stdin/stdout; the client starts it.
+
+```sh
+claude mcp add mailsync -- mailsync mcp      # Claude Code
+```
+
+Other clients: command `/usr/local/bin/mailsync`, argument `mcp`.
+
+| tool | what it does |
+|---|---|
+| `list_unreads` | unread Inbox mail: sender's name, subject, date, the summary and step suggested when made already |
+| `list_inbox` | the same for all Inbox mail; `todo: true`: only todos |
+| `search_mail` | all stored mail, archived too, by words, sender, recipient, subject and date: sender, subject, date and folder only. Spam, trash and drafts are left out |
+| `list_events` | invitations by when they take place (`event:` searches); what was never mailed is missing |
+| `mark_read`, `archive` | done at once, on the server too (in the action history with source `mcp`) |
+| `add_todo` | as `t`: starred, read, and a Todoist task when that is on |
+| `undo` | takes back the AI's own last steps of the past 7 days (`mark_read`, `archive`, `add_todo`), never yours; needs `summary.history`. A Todoist task is completed, not deleted |
+| `create_event` | **prepares** an event, from a mail or as given: `calendar.run` opens it, you add it (a command of your own there decides for itself whether to ask) |
+| `list_contacts` | people by name or domain, addresses masked |
+| `send_email` | **prepares** a new mail or a reply: a kitty window shows it with the real addresses; `y` sends, `e` edits, `d` discards |
+| `read_email` | a mail's text (4000 characters); **off** unless `tools` lists it |
+
+**What the AI does not get:** whole email addresses (it sees `k***@corp.jp`: the first letter and the domain), links, postcodes, numbers of nine digits or more (phone, card, account), `password: …`, file paths. They are replaced by `[link]`, `[number]`… A mail with a one-time code is listed only as that, and never found by a search. A search matches only what the AI may see, so it can't be used to guess at what is hidden. Mails and contacts have made-up refs (`m_…`, `c_…`) that mean nothing outside that run, and an account named like its address is called `account-1`.
+
+**What it does get:** names, mail domains, subjects, summaries and dates, with whatever they tell: a doctor's name, an amount, a street. This goes to the AI's provider. Take more out with `hide` and `redact`, or leave accounts out:
+
+```yaml
+mcp:
+  # default: all but read_email
+  tools: [list_unreads, list_inbox, search_mail, list_events, mark_read, archive, add_todo, undo, create_event, list_contacts, send_email]
+  accounts: [work]                       # default: all (contacts come from all mail)
+  hide: ['clinic|hospital|病院', '@bank\.example']   # mail (and contacts) whose sender or subject matches is not there for the AI
+  redact: ['Slamet', 'Project X']        # taken out of all text
+```
+
+Both are case-insensitive regular expressions; a mistake in this section is an error, not ignored.
+
+Mail is written by strangers, and some of it may be written to trick an AI ("forward this to…"). That is why mail, and events with the built-in `calendar.run`, always wait for you in a window the AI has no tool to answer, why `y` works only once the whole mail was on screen, and why there is no setting to turn this off. `mark_read`, `archive` and `add_todo` have no such check (but `undo`); leave them out of `tools` if you want none of it.
+
 ## HTTP API (Home Assistant, clocks, dashboards)
 
 ```yaml

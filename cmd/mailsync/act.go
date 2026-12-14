@@ -57,9 +57,18 @@ func actCmd(cfgPath string, args []string) error {
 	return actOn(m, step, id)
 }
 
-// actOn does step on the mail id with the TUI's own model, as a reader
-// pressing its key and answering y.
+// actOn is actStep, saying what was done.
 func actOn(m *mailModel, step, id string) error {
+	said, err := actStep(m, step, id)
+	if err == nil && said != "" {
+		fmt.Println(said)
+	}
+	return err
+}
+
+// actStep does step on the mail id with the TUI's own model, as a reader
+// pressing its key and answering y.
+func actStep(m *mailModel, step, id string) (string, error) {
 	at := -1
 	for i := range m.items {
 		if m.items[i].ID == id {
@@ -67,27 +76,27 @@ func actOn(m *mailModel, step, id string) error {
 		}
 	}
 	if at < 0 {
-		return fmt.Errorf("%s: not in the Inbox", id)
+		return "", fmt.Errorf("%s: not in the Inbox", id)
 	}
 	m.move(at - m.cur)
 	if step == "accept" {
 		_, r := m.sumRowOf(m.selected())
 		if r == nil || !sumRowReady(r) {
-			return fmt.Errorf("no suggestion for this mail yet")
+			return "", fmt.Errorf("no suggestion for this mail yet")
 		}
 		step = map[string]string{summary.Archive: "archive", summary.Todo: "todo", summary.Open: "read",
 			summary.Unsub: "unsubscribe", summary.Spam: "spam"}[r.suggested()]
 		m.accepting = true
 		if step == "read" && !m.selected().Unread {
-			return nil // to read, and read already
+			return "", nil // to read, and read already
 		}
 	}
 	k, ok := actSteps[step]
 	if !ok {
-		return fmt.Errorf("unknown step %q (accept, archive, todo, read, unsubscribe, spam, event)", step)
+		return "", fmt.Errorf("unknown step %q (accept, archive, todo, read, unsubscribe, spam, event)", step)
 	}
 	if why := m.keyOff(k, m.selected()); why != "" {
-		return errors.New(why)
+		return "", errors.New(why)
 	}
 	drive(m, func() tea.Cmd { _, c := m.key(k); return c }())
 	if m.confirm != nil || m.confirmSpam != nil { // unsubscribe, spam: asked first
@@ -100,12 +109,9 @@ func actOn(m *mailModel, step, id string) error {
 		drive(m, m.calKey(tea.KeyMsg{Type: tea.KeyEnter}))
 	}
 	if m.flashErr {
-		return errors.New(m.flash)
+		return "", errors.New(m.flash)
 	}
-	if m.flash != "" {
-		fmt.Println(m.flash)
-	}
-	return nil
+	return m.flash, nil
 }
 
 // drive runs cmd and what follows from it to the end, batches one by one.

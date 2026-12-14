@@ -62,6 +62,8 @@ Commands:
                                 built-in plugin: copy + notify a one-time code
   plugin event [--window TYPE] [--title T] [--calendar C] [--yes]
                                 built-in plugin: qkal's add screen in a kitty window, filled in
+  mcp                           MCP server (stdio) for an AI: unread mail without private
+                                details, archive, events and mail you confirm
   auth <account>                authorize the account's OAuth2 (opens browser)
   oauth <cmd> ...               built-in oama: access|renew|show|authorize|printenv|template
   token <account>               check that a token can be obtained (not printed)
@@ -174,6 +176,10 @@ func main() {
 		err = rulesCmd(*cfgPath, args[1:])
 	case "plugin":
 		err = pluginCmd(ctx, *cfgPath, log, args[1:])
+	case "mcp":
+		err = mcpCmd(ctx, *cfgPath, args[1:])
+	case "review":
+		err = reviewCmd(ctx, *cfgPath, args[1:])
 	case "act":
 		err = actCmd(*cfgPath, args[1:])
 	case "archive":
