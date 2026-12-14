@@ -30,6 +30,7 @@ const (
 	Forward     = "forward"
 	Star        = "star"
 	Unstar      = "unstar"
+	Calendar    = "calendar" // its event added to the calendar
 )
 
 // Event is one action on one mail.

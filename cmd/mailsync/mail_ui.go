@@ -31,6 +31,7 @@ import (
 	"github.com/drselump14/mailsync/internal/maildir"
 	"github.com/drselump14/mailsync/internal/msginfo"
 	"github.com/drselump14/mailsync/internal/newsletter"
+	"github.com/drselump14/mailsync/internal/qkal"
 	"github.com/drselump14/mailsync/internal/searchui"
 	"github.com/drselump14/mailsync/internal/summary"
 	"github.com/drselump14/mailsync/internal/todoist"
@@ -74,6 +75,10 @@ archive outside the Inbox, unsubscribe/spam/sender (i, b) on your own mail
   F           star / unstar (only that: no Todoist, no archive)
   t           todo: starred and read (a Todoist task with todoist.enabled);
               on a todo: done (task closed, unstarred, archived)
+  E           event: the appointment in the mail (its invitation, or read by the
+              summary's model) to the calendar with qkal: its add screen
+              opens in a kitty window, filled in; enter adds, esc esc cancels
+              (calendar.run: another command instead, or "here")
   H           HTML mail rendered (kitty) or as text
 A mail is marked read when it is opened (or moved to while one is open).
   I           remote images on/off for this mail (default: mail.remote_images)
@@ -295,7 +300,9 @@ type mailModel struct {
 	sumFold      map[string]bool   // groups folded or unfolded by hand
 	triage       bool              // T: one mail at a time
 	usual        map[string]string // a sender's usual step, from the history
-	// tests: no daemon, no browser, no editor, no sending
+	cal          *calAsk           // E: an event waiting to be added to the calendar
+	// tests: no daemon, no browser, no editor, no sending, no calendar
+	calFn   calFunc
 	editFn  func(path string, line int) tea.Cmd
 	sendFn  func(cmd string, rcpt []string, msg []byte) error
 	syncFn  func(acct, folder string)
@@ -317,7 +324,7 @@ func newMailModel(cfg *config.Config) *mailModel {
 		m.cellW, m.cellH = kittyimg.CellSize()
 		m.rich = m.renderer != "" && m.cellW > 0
 	}
-	m.editFn, m.sendFn = m.edit, sendmail
+	m.editFn, m.sendFn, m.calFn = m.edit, sendmail, qkal.Add
 	m.nextID = 0x4d5300 // "MS": ids are 24-bit (the placeholder colour)
 	m.syncFn = func(acct, folder string) {
 		target := acct // "" folder: the whole account
@@ -819,6 +826,15 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.reload()
 		return m, nil
+	case mailCal:
+		m.gotCal(msg)
+		return m, nil
+	case mailCalPlugin:
+		m.gotCalPlugin(msg)
+		return m, nil
+	case mailCalAdded:
+		m.gotCalAdded(msg)
+		return m, nil
 	case mailBatchDone:
 		return m, m.gotBatch(msg)
 	case mailSumExtra:
@@ -903,6 +919,9 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.helpOn {
 			return m.helpKey(msg)
+		}
+		if m.cal != nil {
+			return m, m.calKey(msg)
 		}
 		if m.pick {
 			return m.pickKey(msg)
@@ -1069,6 +1088,8 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		if s := m.selected(); s != nil {
 			return m, m.todoToggle(s)
 		}
+	case "E": // its event, to the calendar (qkal)
+		return m, m.calStart()
 	case "F": // star / unstar only (t is the todo)
 		if s := m.selected(); s != nil {
 			return m, m.toggleStar(s)

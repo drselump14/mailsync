@@ -74,7 +74,7 @@ mailsync inbox --json       # {count, unread, overview, messages:[{id, subject, 
                             # overview/summary/action: what the daemon summed up, from the cache (no model asked; empty until made)
 mailsync inbox --alfred     # Alfred Script Filter items (arg = Message-ID)
 mailsync open <message-id>  # mailsync tui, reading that message (INBOX mail in the Inbox, so `e` archives)
-mailsync act STEP <message-id>  # a step on an Inbox mail as mailsync tui does it: accept (the summary's suggestion), archive, todo, read, unsubscribe, spam
+mailsync act STEP <message-id>  # a step on an Inbox mail as mailsync tui does it: accept (the summary's suggestion), archive, todo, read, unsubscribe, spam, event
 ```
 
 ## Desktop widget
@@ -299,6 +299,7 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 | `L` | the summary view ⇄ the list view. The Inbox opens in the summary view (`summary.pane: false`: the list view); the list view is the plain list, as neomutt shows it. From an open mail, back to the summary view. Inbox only: other folders and searches are plain lists and sum nothing up |
 | `Y` | with the summary: take the checked steps at once (on a group title: that group's only; `u` undoes for 8 s). In the summary `space` checks/unchecks a suggestion, `←`/`→` (`h`/`l`) changes its step, `e`/`t`/`o`/`U`/`X` set it at once (archive, todo, open, unsubscribe, spam; the mail is untouched until `y`/`Y`), `ctrl+a` checks/unchecks all |
 | `t` | todo: starred, read (and a Todoist task, see below); on a todo: done (task closed, unstarred, archived) |
+| `E` | event: the appointment, reservation or deadline in the mail, to the calendar with [qkal](https://github.com/drselump14/qkal) (see below) |
 | `F` | star / unstar, only that: the read state stays, no Todoist task, no archive; pushed to the server (Gmail Starred) |
 | `?` | the keys in a box over the screen, grouped (the panel in front first: the open mail, the folders, the attachments); keys that do nothing for the selected mail are dimmed. Type to search them (`unsub`, `reply all`, `summary`: every word must be in the key, its description or its group), `↑`/`↓` choose, `enter` runs the key chosen, `esc` clears the search, then closes. The footer shows only the view or panel with the keys (`SUMMARY`, `LIST`, `MAIL`…) and `? Keys` |
 | `X` | mark as spam: moved to the account's spam folder on the server (asks first) |
@@ -349,6 +350,37 @@ todoist:
   enabled: true
   poll: 5m
 ```
+
+**Calendar events.** `E` (also in the `l` menu of the summary view) reads the event a mail is about and hands it to a plugin, by default one that adds it with `qkal add`. An invitation's own data is used when the mail has one (title, time, place, a plain repeat); otherwise the summary's model reads the text (up to 6000 characters, sent to the same endpoint as for summaries). Times with a zone are turned into local time, and the notes get the meeting link and the mail's subject and sender. The mail itself is left as it is.
+
+The built-in plugin opens qkal's add screen (`qkal add --text`, so a qkal that has it) in a separate kitty window, with the event filled in: edit the text with the live preview, the day's other events beside it, `ctrl+t` for another calendar, `enter` to add it (the window closes), `esc esc` to cancel. Anything to check (a date in the past, a repeat that could not be carried over) is shown under it. It starts in the qkal calendar named like the mail account, else in the default one. `calendar.run` changes all this:
+
+```yaml
+calendar:
+  run: mailsync plugin event             # default
+  # run: mailsync plugin event --window overlay --calendar work   # --window os-window|tab|window|overlay, --title T
+  # run: mailsync plugin event --yes     # add it right away, no window
+  # run: here                            # a box in mailsync tui itself (the default without kitty)
+  # run: ~/bin/my-calendar               # your own plugin
+```
+
+Your own plugin is any command (`sh -c`). It gets the event as JSON on stdin, and `MAILSYNC_EVENT_LINE` (the event in qkal's syntax), `MAILSYNC_ACCOUNT` and `MAILSYNC_CONFIG` in its environment. The last line it prints is shown in the status line; on a non-zero exit, the last line of its stderr is shown as the error. It has no terminal, so it opens its own window if it wants to ask. A leading `mailsync ` runs this same binary. Empty fields other than `title`, `start`, `all_day`, `line` and `mail` are left out:
+
+```json
+{"title":"Planning","start":"2026-12-21T14:00:00+09:00","end":"2026-12-21T15:00:00+09:00","all_day":false,
+ "place":"Room 3","notes":"https://meet.google.com/…\nMail: Plan (Aiko)","every":"week","until":"2027-03-01",
+ "line":"\"Planning\" 2026-12-21 14:00-15:00 every week until 2027-03-01 /work @ \"Room 3\" :: …",
+ "warnings":["…"],"mail":{"account":"work","message_id":"…","from":"Aiko <aiko@example.com>","subject":"Plan","path":"/…"}}
+```
+
+With `all_day`, `start` and `end` are dates, `end` the last day. The text comes from a mail, so quote it and never `eval` it. For example, a plugin that keeps a text file instead of a calendar:
+
+```sh
+#!/bin/sh
+jq -r '"\(.start)  \(.title)"' >> ~/events.txt && echo "noted in events.txt"
+```
+
+`mailsync act event <message-id>` does the same as `E` for an Inbox mail (with `run: here` it adds the event without asking).
 
 **Action history.** What you do with each mail in `mailsync tui` (archive, todo, open, read/unread, reply, forward, unsubscribe, spam) is appended to `actions.jsonl` next to the index, one JSON line per action: the sender, its domain and List-Id, the triage category, the model's line and suggestion, and whether you took it with `y`. It stays on this machine (mode 0600) and is what smarter suggestions will learn from (by sender, by list, how often the model is followed); `history: false` turns it off.
 

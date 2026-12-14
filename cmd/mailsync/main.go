@@ -54,12 +54,14 @@ Commands:
   ctl renew [account]           force oama token renewal, then sync
   ctl reload                    re-read config file
   act STEP <msgid>              do a step on an Inbox mail as tui would: accept (the
-                                summary's suggestion), archive, todo, read, unsubscribe, spam
+                                summary's suggestion), archive, todo, read, unsubscribe, spam, event
   archive [--id <msgid>]        archive message(s) piped from the mail client
                                 (Gmail: drop INBOX label; else move to archive_folder)
   rules test [FILE...]          show which on_new_mail rules match (stdin: piped message)
   plugin otp [--no-clipboard] [--no-notify]
                                 built-in plugin: copy + notify a one-time code
+  plugin event [--window TYPE] [--title T] [--calendar C] [--yes]
+                                built-in plugin: qkal's add screen in a kitty window, filled in
   auth <account>                authorize the account's OAuth2 (opens browser)
   oauth <cmd> ...               built-in oama: access|renew|show|authorize|printenv|template
   token <account>               check that a token can be obtained (not printed)

@@ -49,14 +49,15 @@ type Config struct {
 	Notmuch  Notmuch  `toml:"notmuch" yaml:"notmuch"`
 	Postsync Postsync `toml:"postsync" yaml:"postsync"`
 	// OnNewMail rules run for new unread mail before notifications.
-	OnNewMail []Rule  `toml:"on_new_mail" yaml:"on_new_mail"`
-	Index     Index   `toml:"index" yaml:"index"`
-	Views     Views   `toml:"views" yaml:"views"`
-	API       API     `toml:"api" yaml:"api"`
-	Ask       Ask     `toml:"ask" yaml:"ask"`
-	Summary   Summary `toml:"summary" yaml:"summary"`
-	Todoist   Todoist `toml:"todoist" yaml:"todoist"`
-	Mail      Mail    `toml:"mail" yaml:"mail"`
+	OnNewMail []Rule   `toml:"on_new_mail" yaml:"on_new_mail"`
+	Index     Index    `toml:"index" yaml:"index"`
+	Views     Views    `toml:"views" yaml:"views"`
+	API       API      `toml:"api" yaml:"api"`
+	Ask       Ask      `toml:"ask" yaml:"ask"`
+	Summary   Summary  `toml:"summary" yaml:"summary"`
+	Todoist   Todoist  `toml:"todoist" yaml:"todoist"`
+	Mail      Mail     `toml:"mail" yaml:"mail"`
+	Calendar  Calendar `toml:"calendar" yaml:"calendar"`
 	// OAuth: oama-style settings (encryption + services) inline, instead of
 	// a separate ~/.config/oama/config.yaml. Token storage stays oama's.
 	OAuth    *oauth.Configuration `toml:"oauth" yaml:"oauth"`
@@ -624,6 +625,17 @@ type SummaryEndpoint struct {
 	Parallel  int    `toml:"parallel" yaml:"parallel"`
 	// Reasoning: sent as reasoning_effort; "none" for a thinking model.
 	Reasoning string `toml:"reasoning" yaml:"reasoning"`
+}
+
+// Calendar is what happens with the event read from a mail (E in mailsync
+// tui).
+type Calendar struct {
+	// Run: plugin command (sh -c). The event is passed as JSON on stdin;
+	// MAILSYNC_EVENT_LINE (qkal quick-add syntax), MAILSYNC_ACCOUNT and
+	// MAILSYNC_CONFIG are set. A leading "mailsync " runs this binary.
+	// Default "mailsync plugin event" (qkal's add screen in a kitty window);
+	// "here" asks in a box in mailsync tui (the default without kitty).
+	Run string `toml:"run" yaml:"run"`
 }
 
 type Summary struct {

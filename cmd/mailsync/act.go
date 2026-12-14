@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -23,10 +24,12 @@ steps:
   read         mark read / unread
   unsubscribe  unsubscribe from the sender, then archive
   spam         move to the spam folder on the server
+  event        read the event in it and hand it to calendar.run (by default
+               qkal's add screen opens; with "here" it is added without asking)
 `
 
 // actSteps is each step's key in mailsync tui (the list view).
-var actSteps = map[string]string{"archive": "e", "todo": "t", "read": "m", "unsubscribe": "U", "spam": "X"}
+var actSteps = map[string]string{"archive": "e", "todo": "t", "read": "m", "unsubscribe": "U", "spam": "X", "event": "E"}
 
 // actCmd: mailsync act STEP MESSAGE-ID
 func actCmd(cfgPath string, args []string) error {
@@ -81,7 +84,7 @@ func actOn(m *mailModel, step, id string) error {
 	}
 	k, ok := actSteps[step]
 	if !ok {
-		return fmt.Errorf("unknown step %q (accept, archive, todo, read, unsubscribe, spam)", step)
+		return fmt.Errorf("unknown step %q (accept, archive, todo, read, unsubscribe, spam, event)", step)
 	}
 	if why := m.keyOff(k, m.selected()); why != "" {
 		return errors.New(why)
@@ -89,6 +92,12 @@ func actOn(m *mailModel, step, id string) error {
 	drive(m, func() tea.Cmd { _, c := m.key(k); return c }())
 	if m.confirm != nil || m.confirmSpam != nil { // unsubscribe, spam: asked first
 		drive(m, func() tea.Cmd { _, c := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")}); return c }())
+	}
+	if m.cal != nil { // event, calendar.run "here"
+		for _, w := range m.cal.warn {
+			fmt.Fprintln(os.Stderr, "warning:", w)
+		}
+		drive(m, m.calKey(tea.KeyMsg{Type: tea.KeyEnter}))
 	}
 	if m.flashErr {
 		return errors.New(m.flash)

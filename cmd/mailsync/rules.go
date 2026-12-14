@@ -125,8 +125,11 @@ func maskOTP(c string) string {
 
 // pluginCmd runs a built-in plugin: the message JSON comes on stdin.
 func pluginCmd(ctx context.Context, cfgPath string, log *slog.Logger, args []string) error {
+	if len(args) > 0 && args[0] == "event" {
+		return eventPluginCmd(ctx, cfgPath, args[1:])
+	}
 	if len(args) == 0 || args[0] != "otp" {
-		return errors.New("usage: mailsync plugin otp [--no-clipboard] [--no-notify]  (message JSON on stdin)")
+		return errors.New("usage: mailsync plugin otp [--no-clipboard] [--no-notify]  (message JSON on stdin)\n       mailsync plugin event [--window TYPE] [--title T] [--calendar C] [--yes]  (event JSON on stdin)")
 	}
 	fs := flag.NewFlagSet("plugin otp", flag.ContinueOnError)
 	noClip := fs.Bool("no-clipboard", false, "don't copy the code")

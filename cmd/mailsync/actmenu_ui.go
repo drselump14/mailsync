@@ -11,7 +11,7 @@ import (
 
 // The action menu (l in the summary view): a small centred list of the
 // steps for the selected mail, its current one selected. j/k (↑/↓) move,
-// enter (or l) takes the one selected now, as y would; e/t/o/U/X take
+// enter (or l) takes the one selected now, as y would; e/t/o/U/X/E take
 // theirs straight away; esc, h or q close it.
 
 type actItem struct {
@@ -24,6 +24,7 @@ var actItems = []actItem{
 	{"o", summary.Open, "Read"},
 	{"U", summary.Unsub, "Unsubscribe"},
 	{"X", summary.Spam, "Spam"},
+	{"E", stepEvent, "Calendar event"},
 }
 
 // actMenuOpen opens the menu on the selected mail, if it has a step to
@@ -70,6 +71,9 @@ func (m *mailModel) actMenuKey(k string) (tea.Model, tea.Cmd) {
 // spam still ask).
 func (m *mailModel) actTake(step string) tea.Cmd {
 	m.actOn = false
+	if step == stepEvent { // beside the mail's step, which stays to take
+		return m.calStart()
+	}
 	_, r := m.sumRowIn(m.selected())
 	if r == nil || r.acted != "" || r.line.Text == "" || r.failed {
 		m.setFlash("no suggestion to act on here", false)

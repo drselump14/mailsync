@@ -165,7 +165,7 @@ func (m *mailModel) footHints() (string, []hint) {
 		if m.sumSide() {
 			hs = append(hs, hint{"y", "Accept", false})
 		}
-		hs = append(hs, hint{"e", "Archive", false}, hint{"t", "Todo", false})
+		hs = append(hs, hint{"e", "Archive", false}, hint{"t", "Todo", false}, hint{"E", "Event", false})
 		if m.triage {
 			hs = append(hs, hint{"s", "Skip", false})
 		}
@@ -191,7 +191,7 @@ func (m *mailModel) footHints() (string, []hint) {
 			sepHint, hint{"enter", "Open", false}, hint{"T", "Triage", false}, hint{"[ ]", "Groups", false},
 			sepHint, hint{"L", "List", false}, hint{"q", "Quit", false}))
 	}
-	hs := []hint{{"enter", "Open", false}, {"e", "Archive", false}, {"m", "Read", false}, {"t", "Todo", false}, {"F", "Star", false},
+	hs := []hint{{"enter", "Open", false}, {"e", "Archive", false}, {"m", "Read", false}, {"t", "Todo", false}, {"E", "Event", false}, {"F", "Star", false},
 		{"r", "Reply", false}, {"R", "Reply all", false}, {"f", "Forward", false}, {"n", "New", false}, {"/", "Search", false},
 		{"c", "Folder", false}}
 	if m.inInbox() {
@@ -305,7 +305,7 @@ func (m *mailModel) keyGroups() []helpGroup {
 				{"t / o / U / X", "set the step: todo / read / unsubscribe / spam (the mail untouched until y / Y)", false}, {"enter", "open the mail", false},
 				{"L", "the list view (as neomutt's)", false}, {"q", "quit", false}}},
 			{"Mail", []hint{{"r / R / f / n", "reply, reply all, forward, new", off("r")},
-				{"m / F", "read / unread, star", off("m")}, {"N/P · J/K", "page / line through the mail on the right", false},
+				{"E", "its event to the calendar, with qkal (asks)", false}, {"m / F", "read / unread, star", off("m")}, {"N/P · J/K", "page / line through the mail on the right", false},
 				{"/ \\ · c · B", "search here/all, folder, sidebar", false},
 				{"H", "HTML mail: rendered / as text", false}, {"a · O", "attachments (HTML first), browser", false}, {"i / b · A · u", "sender, bulk read, unread only", off("i")}}},
 		}
@@ -315,7 +315,7 @@ func (m *mailModel) keyGroups() []helpGroup {
 			{"ctrl+d/u", "half a page", false}, {"enter", "open the mail on the right", false}, {"z", "open it alone, the whole width (again: beside the list)", false},
 			{"N/P · J/K", "page / line through the open mail", false}, {"q", "close the mail · quit", false}}},
 		{"Mail", []hint{{"e", "archive (Inbox mail)", off("e")}, {"m", "read / unread", false},
-			{"t", "todo: star + Todoist task; on one: done", off("t")}, {"F", "star / unstar, only that", false},
+			{"t", "todo: star + Todoist task; on one: done", off("t")}, {"E", "its event to the calendar, with qkal (asks)", false}, {"F", "star / unstar, only that", false},
 			{"U", "unsubscribe (asks)", off("U")}, {"X", "spam: to the spam folder (asks)", off("X")},
 			{"i / b", "sender always important / bulk", off("i")}, {"A", "mark bulk (or a folder's) unread mail read", false}}},
 		{"Write", []hint{{"n", "new mail", false}, {"r / R", "reply / reply to all", false}, {"f", "forward", false}}},
@@ -541,6 +541,8 @@ func (m *mailModel) confirmText() (title, body, keys string) {
 	case m.confirm != nil:
 		how := map[string]string{"one-click": "One-click: no page opens.", "link": "Opens the unsubscribe page in your browser.", "mailto": "Opens an unsubscribe mail for you to send."}[m.confirm.Info.Method()]
 		return "Unsubscribe?", fmt.Sprintf("%s <%s>\n%s", m.confirm.Name, m.confirm.Addr, how), "y yes · n cancel"
+	case m.cal != nil:
+		return m.calText()
 	}
 	return "", "", ""
 }

@@ -37,14 +37,16 @@ var (
 
 // Text is what the model is given of a raw message: sender, subject and
 // the start of the text, without quoted replies and long links.
-func Text(data []byte) string {
+func Text(data []byte) string { return text(data, MaxBody) }
+
+func text(data []byte, maxBody int) string {
 	d, names := msginfo.Readable(data, 64<<10)
 	body := quoted.ReplaceAllString(d.Body, "")
 	body = urls.ReplaceAllString(body, "<link>")
 	body = blank.ReplaceAllString(spaces.ReplaceAllString(body, " "), "\n\n")
 	body = strings.TrimSpace(body)
-	if r := []rune(body); len(r) > MaxBody {
-		body = string(r[:MaxBody]) + " …"
+	if r := []rune(body); len(r) > maxBody {
+		body = string(r[:maxBody]) + " …"
 	}
 	s := fmt.Sprintf("From: %s\nSubject: %s\n", d.From, d.Subject)
 	if newsletter.Detect(data).Method() != "" {
