@@ -148,6 +148,7 @@ func isearchLoop(ctx context.Context, cfg *config.Config, muttrc string, o isear
 		defer m.Close()
 		x.Embedder = m
 	}
+	useContexts(cfg, x)
 	asker := searchAsker(ctx, cfg, x)
 	target, to := os.Getenv("MAILSYNC_NEOMUTT_WINDOW"), os.Getenv("MAILSYNC_KITTY_TO")
 	terminal := !o.inner && !o.fromMutt // from a shell: open the mail TUI ourselves

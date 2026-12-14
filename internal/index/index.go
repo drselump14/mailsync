@@ -61,6 +61,8 @@ type Index struct {
 	db *sql.DB
 	// Embedder enables hybrid (keyword + semantic) ranking in Search.
 	Embedder Embedder
+	// Contexts adds mail found by its notes to Search.
+	Contexts *Contexts
 	// NewestFirst: Search returns the newest matches, sorted by date,
 	// instead of the most relevant.
 	NewestFirst bool
@@ -81,6 +83,8 @@ func Open(path string) (*Index, error) {
 		// Older layout: start over (the next Update re-indexes everything).
 		for _, s := range []string{"DROP TRIGGER IF EXISTS docs_ai", "DROP TRIGGER IF EXISTS docs_ad",
 			"DROP TRIGGER IF EXISTS docs_ad_vec", "DROP TABLE IF EXISTS vecs",
+			"DROP TRIGGER IF EXISTS docs_ad_events", "DROP TRIGGER IF EXISTS docs_ai_events",
+			"DROP TABLE IF EXISTS events", "DROP TABLE IF EXISTS events_todo",
 			"DROP TABLE IF EXISTS fts", "DROP TABLE IF EXISTS grams", "DROP TABLE IF EXISTS docs"} {
 			if _, err := db.Exec(s); err != nil {
 				db.Close()
@@ -88,9 +92,13 @@ func Open(path string) (*Index, error) {
 			}
 		}
 	}
-	if _, err := db.Exec(schema + vecSchema); err != nil {
+	if _, err := db.Exec(schema + vecSchema + eventSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("index schema: %w", err)
+	}
+	if err := queueEvents(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("index events: %w", err)
 	}
 	if v != schemaVersion {
 		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
@@ -101,7 +109,12 @@ func Open(path string) (*Index, error) {
 	return &Index{db: db}, nil
 }
 
-func (x *Index) Close() error { return x.db.Close() }
+func (x *Index) Close() error {
+	if x.Contexts != nil {
+		x.Contexts.Close()
+	}
+	return x.db.Close()
+}
 
 // Source is one account's maildir tree.
 type Source struct {
@@ -262,6 +275,9 @@ func (x *Index) Update(ctx context.Context, srcs []Source, progress func(done, t
 	if err := tx.Commit(); err != nil {
 		return st, err
 	}
+	if err := x.updateEvents(ctx); err != nil && ctx.Err() == nil {
+		return st, err
+	}
 	st.Elapsed = time.Since(start)
 	return st, nil
 }
@@ -273,6 +289,34 @@ type Result struct {
 	Subject, From, Snippet                  string
 	Date                                    time.Time
 	Semantic                                bool // matched by meaning only (no keyword hit)
+	// Event is when the message's event takes place (event: searches
+	// only, else zero).
+	Event  time.Time
+	AllDay bool
+}
+
+// setEvent fills in Event for a result of q.
+func (r *Result) setEvent(q *Query) {
+	if o, ok := q.events[r.ID]; ok {
+		r.Event, r.AllDay = o.start.Local(), o.allDay
+	}
+}
+
+// When is the day to list the message under: its event's in event:
+// searches, else the day it was sent.
+func (r Result) When() time.Time {
+	if !r.Event.IsZero() {
+		return r.Event
+	}
+	return r.Date
+}
+
+// Title is the subject, after the event's time in event: searches.
+func (r Result) Title() string {
+	if r.Event.IsZero() || r.AllDay {
+		return r.Subject
+	}
+	return r.Event.Format("15:04") + " " + r.Subject
 }
 
 // Search runs a query; results are ranked (bm25) when text terms are
@@ -288,7 +332,7 @@ func (x *Index) Search(ctx context.Context, query string, limit int) ([]Result, 
 // SearchSorted is Search with the sort order given per call (safe for
 // concurrent use with different orders).
 func (x *Index) SearchSorted(ctx context.Context, query string, limit int, newest bool) ([]Result, error) {
-	q, err := Parse(query)
+	q, err := x.parse(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +341,7 @@ func (x *Index) SearchSorted(ctx context.Context, query string, limit int, newes
 		return nil, fmt.Errorf("empty query")
 	}
 	semantic := ""
-	if x.Embedder != nil && limit > 0 {
+	if x.Embedder != nil && limit > 0 && q.events == nil {
 		semantic = q.semanticText()
 	}
 	// Phase 1: ranked ids only (cheap even for 40k matches).
@@ -316,25 +360,43 @@ func (x *Index) SearchSorted(ctx context.Context, query string, limit int, newes
 	} else {
 		sqlq = `SELECT d.id, coalesce(d.msgid,'') FROM docs d WHERE ` + where + ` ORDER BY d.date DESC`
 	}
+	var about ranking
+	var summaries map[int64]string
+	if limit > 0 {
+		if about, summaries, err = x.contextIDs(ctx, q, max(limit, fuseDepth)); err != nil {
+			return nil, fmt.Errorf("context search: %w", err)
+		}
+	}
 	kwLimit := limit
-	if semantic != "" {
+	if semantic != "" || len(about.ids) > 0 {
 		kwLimit = max(limit, fuseDepth)
+	}
+	if q.events != nil {
+		kwLimit = 0 // all of them: sorted by event time below
 	}
 	kw, err := x.rankedIDs(ctx, sqlq, args, kwLimit)
 	if err != nil {
 		return nil, fmt.Errorf("search: %w", err)
 	}
 	ids := kw.ids
+	if q.events != nil {
+		q.byEventTime(ids)
+		if limit > 0 && len(ids) > limit {
+			ids = ids[:limit]
+		}
+	}
 	exact := map[int64]bool{}
 	for _, id := range kw.ids {
 		exact[id] = true
 	}
+	var sem ranking
 	if semantic != "" {
-		sem, err := x.semanticIDs(ctx, q, semantic, max(limit, fuseDepth))
-		if err != nil {
+		if sem, err = x.semanticIDs(ctx, q, semantic, max(limit, fuseDepth)); err != nil {
 			return nil, fmt.Errorf("semantic search: %w", err)
 		}
-		ids = fuse(kw, sem, limit)
+	}
+	if semantic != "" || len(about.ids) > 0 {
+		ids = fuse(kw, about, sem, limit, newest)
 	}
 	// Phase 2: details (+ snippets when a limit is set) for those ids only.
 	byID := map[int64]Result{}
@@ -356,10 +418,14 @@ func (x *Index) SearchSorted(ctx context.Context, query string, limit int, newes
 	for _, id := range ids { // keep phase-1 order
 		if r, ok := byID[id]; ok {
 			r.Semantic = !exact[id]
+			if s := summaries[id]; s != "" && r.Semantic {
+				r.Snippet = s // says why it was found
+			}
+			r.setEvent(q)
 			out = append(out, r)
 		}
 	}
-	if newest {
+	if newest && q.events == nil {
 		sort.SliceStable(out, func(i, j int) bool { return out[i].Date.After(out[j].Date) })
 	}
 	return out, nil
@@ -495,27 +561,43 @@ func (x *Index) semanticIDs(ctx context.Context, q *Query, text string, k int) (
 	return r, nil
 }
 
-// fuse merges two rankings: keyword matches first, ordered by reciprocal
-// rank fusion (k=60) so the semantic ranking refines their order, then
-// semantic-only matches. Exact matches are never displaced by merely
-// similar mail. Keyed by Message-ID; a keyword-ranked copy is preferred.
-func fuse(kw, sem ranking, limit int) []int64 {
+// fuse merges the rankings by reciprocal rank fusion (k=60): keyword
+// matches, refined by the other rankings, then semantic-only matches.
+// Exact matches are never displaced by merely similar mail. Mail found by
+// its notes (about) ranks among the keyword matches: those match any
+// substring ("car insurance" finds "cardinfo"), so they can fill every
+// place with noise. With newest, where the keyword matches are the latest
+// ones, it comes after them instead. Keyed by Message-ID; a
+// keyword-ranked copy is preferred.
+func fuse(kw, about, sem ranking, limit int, newest bool) []int64 {
 	const k = 60.0
 	score := map[string]float64{}
 	rep := map[string]int64{}
+	order := slices.Clone(kw.keys)
 	for i, key := range kw.keys {
 		rep[key] = kw.ids[i]
 		score[key] += 1 / (k + float64(i+1))
 	}
 	var extra []int64
+	taken := map[string]bool{}
+	for i, key := range about.keys {
+		if _, ok := rep[key]; !ok {
+			if newest {
+				extra, taken[key] = append(extra, about.ids[i]), true
+				continue
+			}
+			rep[key] = about.ids[i]
+			order = append(order, key)
+		}
+		score[key] += 1 / (k + float64(i+1))
+	}
 	for i, key := range sem.keys {
 		if _, ok := rep[key]; ok {
 			score[key] += 1 / (k + float64(i+1))
-		} else {
+		} else if !taken[key] {
 			extra = append(extra, sem.ids[i])
 		}
 	}
-	order := slices.Clone(kw.keys)
 	sort.SliceStable(order, func(i, j int) bool { return score[order[i]] > score[order[j]] })
 	out := make([]int64, 0, limit)
 	for _, key := range order {

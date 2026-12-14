@@ -604,7 +604,7 @@ func (m *model) View() string {
 	case m.ai:
 		status = fmt.Sprintf("%d/%d · %d best · %s · ", m.sel+1, len(m.rs), m.best, m.took.Round(100*time.Millisecond)) + sDim.Render(strings.Join(m.searches, " | "))
 	case strings.TrimSpace(m.ed.String()) == "":
-		status = sDim.Render("type to search · from: to: subject: account: folder: is:unread after:YYYY-MM-DD -word \"phrase\"")
+		status = sDim.Render("type to search · from: to: subject: account: folder: is:unread after:YYYY-MM-DD event:YYYY-MM-DD -word \"phrase\"")
 	default:
 		status = fmt.Sprintf("%d results · %s", len(m.rs), m.took.Round(time.Millisecond))
 		if len(m.rs) > 0 {
@@ -704,10 +704,10 @@ func (m *model) row(r index.Result, sel, active, weak bool, w int) string {
 	}
 	segs := []seg{
 		{mark, markSt},
-		{r.Date.Format("2006-01-02") + " ", sDim},
+		{r.When().Format("2006-01-02") + " ", sDim},
 		{pad(r.Account, 10) + " ", sAcct},
 		{pad(fromName(r.From), 20) + " ", text},
-		{strings.ReplaceAll(r.Subject, "\t", " "), text},
+		{strings.ReplaceAll(r.Title(), "\t", " "), text},
 	}
 	if snip != "" {
 		segs = append(segs, seg{"  " + snip, sDim})

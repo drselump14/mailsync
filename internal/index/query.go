@@ -2,6 +2,7 @@ package index
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -17,7 +18,8 @@ import (
 //	from: to: subject: body:   restrict a term to a field
 //	account: folder:           exact account / folder (folder: substring)
 //	is:unread|read|flagged|replied|draft
-//	after:YYYY-MM-DD before:YYYY-MM-DD
+//	after:YYYY-MM-DD before:YYYY-MM-DD   when it was sent
+//	event:YYYY-MM-DD[..YYYY-MM-DD]       invitations to events on those days
 type Query struct {
 	Groups  [][]Term // AND of OR-groups
 	Not     []Term
@@ -26,6 +28,9 @@ type Query struct {
 	Flags   map[byte]bool // required flags (true) / forbidden (false)
 	After   time.Time
 	Before  time.Time
+	// Events taking place in [EventFrom, EventTo); zero: no such filter.
+	EventFrom, EventTo time.Time
+	events             map[int64]occurrence // the messages that match, see Index.parse
 }
 
 type Term struct {
@@ -104,6 +109,21 @@ func Parse(s string) (*Query, error) {
 				} else {
 					q.Before = t
 				}
+				continue
+			case lk == "event":
+				if neg {
+					return nil, fmt.Errorf("event: can't be excluded")
+				}
+				first, last, ranged := strings.Cut(v, "..")
+				if !ranged {
+					last = first
+				}
+				from, err := time.ParseInLocation("2006-01-02", first, time.Local)
+				to, err2 := time.ParseInLocation("2006-01-02", last, time.Local)
+				if err != nil || err2 != nil || to.Before(from) {
+					return nil, fmt.Errorf("event: want YYYY-MM-DD or YYYY-MM-DD..YYYY-MM-DD, got %q", v)
+				}
+				q.EventFrom, q.EventTo = from, to.AddDate(0, 0, 1)
 				continue
 			case textFields[lk] != "":
 				field, val = textFields[lk], v
@@ -246,6 +266,13 @@ func (q *Query) sql() (where string, args []any, match string) {
 	if !q.Before.IsZero() {
 		conds = append(conds, "d.date < ?")
 		args = append(args, q.Before.Unix())
+	}
+	if !q.EventFrom.IsZero() {
+		ids := make([]string, 0, len(q.events))
+		for id := range q.events {
+			ids = append(ids, strconv.FormatInt(id, 10))
+		}
+		conds = append(conds, "d.id IN ("+strings.Join(ids, ",")+")")
 	}
 	match = strings.Join(fts, " AND ")
 	for _, n := range nots {

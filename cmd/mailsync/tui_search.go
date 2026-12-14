@@ -55,6 +55,7 @@ func (s *searchScreen) Run() error {
 		if e, err := loadEmbedder(m.cfg); err == nil && e != nil {
 			x.Embedder = e
 		}
+		useContexts(m.cfg, x)
 	})
 	if !m.askOnce {
 		m.askOnce = true

@@ -35,13 +35,13 @@ func (x *Index) Folders(ctx context.Context) ([]FolderStat, error) {
 // folder:, account:, after:...; no text terms), each Message-ID once, and
 // how many of them are unread. "" counts every message.
 func (x *Index) CountQuery(ctx context.Context, query string) (total, unread int, err error) {
-	q, err := Parse(query)
+	q, err := x.parse(ctx, query)
 	if err != nil {
 		return 0, 0, err
 	}
 	where, args, match := q.sql()
 	if match != "" || (where == "" && query != "") {
-		return 0, 0, errors.New("count: only filters (is: folder: account: after: before:)")
+		return 0, 0, errors.New("count: only filters (is: folder: account: after: before: event:)")
 	}
 	if where == "" { // "": every message
 		where = "1"
@@ -56,7 +56,7 @@ func (x *Index) CountQuery(ctx context.Context, query string) (total, unread int
 // Message-ID once, without snippets or semantic matches: for browsing a
 // folder page by page.
 func (x *Index) Page(ctx context.Context, query string, offset, limit int) ([]Result, error) {
-	q, err := Parse(query)
+	q, err := x.parse(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -75,9 +75,17 @@ func (x *Index) Page(ctx context.Context, query string, offset, limit int) ([]Re
 		return nil, errors.New("empty query")
 	}
 	sqlq += " ORDER BY d.date DESC"
-	r, err := x.rankedIDs(ctx, sqlq, args, offset+limit)
+	n := offset + limit
+	if q.events != nil {
+		n = 0 // all of them: sorted by event time
+	}
+	r, err := x.rankedIDs(ctx, sqlq, args, n)
 	if err != nil {
 		return nil, err
+	}
+	if q.events != nil {
+		q.byEventTime(r.ids)
+		r.ids = r.ids[:min(offset+limit, len(r.ids))]
 	}
 	if offset >= len(r.ids) {
 		return nil, nil
@@ -90,6 +98,7 @@ func (x *Index) Page(ctx context.Context, query string, offset, limit int) ([]Re
 	out := make([]Result, 0, len(ids))
 	for _, id := range ids {
 		if res, ok := byID[id]; ok {
+			res.setEvent(q)
 			out = append(out, res)
 		}
 	}

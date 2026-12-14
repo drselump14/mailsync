@@ -151,7 +151,9 @@ mailsync search from:github is:unread -dependabot
 mailsync search '"weekly report"' OR 週報 account:work folder:INBOX
 ```
 
-Query syntax: words (all must match), `"phrase"`, `-exclude`, `a OR b`, `from:` `to:` `subject:` `body:`, `account:` `folder:`, `is:unread|read|flagged|replied|draft`, `after:` `before:` (YYYY-MM-DD).
+Query syntax: words (all must match), `"phrase"`, `-exclude`, `a OR b`, `from:` `to:` `subject:` `body:`, `account:` `folder:`, `is:unread|read|flagged|replied|draft`, `after:` `before:` (YYYY-MM-DD, when it was sent), `event:2026-12-22` or `event:2026-12-21..2026-12-27` (invitations to events on those days, soonest first).
+
+`event:` reads the calendar parts of mail: repeating events are worked out, only the latest version of an invitation counts, and canceled events are left out. It knows only what was mailed: a series that ended without a mail saying so still shows. The first index update after upgrading reads all mail once for this (a minute or two for 250k messages); until it's done, `event:` finds only part of them.
 
 ### Interactive search (kitty overlay)
 
@@ -201,7 +203,15 @@ When the model is installed, `mailsync search` (and the neomutt `\` macro) uses 
 - Exact (keyword) matches always come first. Their order is refined by meaning, using reciprocal rank fusion with the semantic ranking.
 - Remaining slots up to `--limit` are filled with mail that is similar in meaning but doesn't contain the words. To qualify, it needs a similarity of at least 0.45 and must be within 0.15 of the best match, so mail that merely shares a company name ("Google …") doesn't flood the results.
 - This helps most when keywords find few results, or when the mail is in another language. For example, `飛行機 予約` adds hundreds of flight and booking mails that never use those exact words.
-- Filters (`account:`, `folder:`, `is:`, `after:`/`before:`, `-term`) apply to both rankings.
+- Filters (`account:`, `folder:`, `is:`, `after:`/`before:`, `-term`) apply to both rankings. `event:` searches are by keyword only.
+
+#### Notes on mail (contexts.db)
+
+If `~/.local/state/mailsync/contexts.db` exists (LLM-written notes on each mail: an English summary, key facts, people; set its place with `index.contexts`, `none` turns it off), searches read it too, so `hospital appointment` finds a Japanese clinic's 受付完了 mail. It is only read, on this machine.
+- Mail whose notes contain every word ranks among the exact matches (after them when sorted by date), marked `≈` with its summary as the snippet. Words of 4+ letters also match longer forms.
+- Terms limited to a field (`from:`, `subject:`...) and `event:` searches don't use it. Filters like `account:` apply.
+- In `mailsync ask`, such mail is listed after the best matches, unless no keyword matched.
+- Mail without notes is found as before. Nothing adds notes to new mail.
 
 Use `--mode keyword` for exact matching only. To turn semantic search off, set `index.semantic: false`. The model location is set with `index.model`.
 
@@ -232,7 +242,7 @@ searched: "Google Cloud" invoice account:caps  |  GCP billing account:caps
 2026-11-02  caps  Google Payments  Google Cloud Platform & APIs: Your invoice is available for…
 ```
 
-1. **Rewrite:** the LLM gets only the question, your account names and a calendar of periods (today, last week, last month, this year…). It returns 2–4 searches, a sort order (`newest` for "latest/next"), and a date range only when the question names a period ("bulan lalu", "in 2025"). Dates are copied from that calendar, not computed by the model. "Latest" never becomes a date filter, and a bill *for* last month also searches this month, since that's when it arrives.
+1. **Rewrite:** the LLM gets only the question, your account names and a calendar of periods (today, next week, last month, this year…). It returns 2–4 searches, a sort order (`newest` for "latest/next"), and a date range only when the question names a period ("bulan lalu", "in 2025"). Dates are copied from that calendar, not computed by the model. "Latest" never becomes a date filter, and a bill *for* last month also searches this month, since that's when it arrives. Questions about meetings ("caps meetings next week") become an `event:` search, by when the meeting takes place; invitations that don't mention the topic asked about are listed as weaker matches.
 2. **Search:** every search returns all its matches (ids only; ~1–3 s for all searches together), plus up to 50 messages close in meaning.
 3. **Rank:** each search is weighted by how specific it is, `ln(all mail / its matches)`: `電気料金` (102 matches, weight 7.8) counts about twice as much as `請求` (4,785 matches, weight 4.0). A message scores the sum of the weights of the searches that found it. Similarity in meaning only breaks ties, and mail found only by meaning comes after every keyword match (otherwise 50 similar-sounding Amazon orders can bury the 6 mails from the shop you asked about). Mail within 80% of the best score are the **best matches**, listed first (newest first when the question wants the latest); the rest follows by score under `── weaker matches ──` (dimmed in the interactive search).
 

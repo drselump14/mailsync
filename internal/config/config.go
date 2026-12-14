@@ -120,6 +120,10 @@ type Index struct {
 	// e.g. ~/.local/state/embedd/embedd.sock. When set, stored vectors come
 	// only from embedd; empty = embed in-process with Model.
 	Embedd string `toml:"embedd" yaml:"embedd"`
+	// Contexts: a database of LLM-written notes on mail (built by
+	// email_ctx.py), searched too when it exists; "none" = don't. Default
+	// ~/.local/state/mailsync/contexts.db.
+	Contexts string `toml:"contexts" yaml:"contexts"`
 }
 
 func (i Index) On() bool { return i.Enabled == nil || *i.Enabled }
@@ -429,6 +433,14 @@ func (c *Config) normalize() error {
 	}
 	c.Index.Model = expand(c.Index.Model)
 	c.Index.Embedd = expand(c.Index.Embedd)
+	switch c.Index.Contexts {
+	case "":
+		c.Index.Contexts = expand("~/.local/state/mailsync/contexts.db")
+	case "none":
+		c.Index.Contexts = ""
+	default:
+		c.Index.Contexts = expand(c.Index.Contexts)
+	}
 	if c.Ask.Endpoint == "" {
 		c.Ask.Endpoint = "http://localhost:1337/v1"
 	}

@@ -66,6 +66,7 @@ func askCmd(ctx context.Context, cfgPath string, args []string) error {
 		defer m.Close()
 		x.Embedder = m
 	}
+	useContexts(cfg, x)
 
 	t0 := time.Now()
 	f, err := ask.Find(ctx, llm, x, question, accountNames(cfg), *n, time.Now())
@@ -83,6 +84,7 @@ func askCmd(ctx context.Context, cfgPath string, args []string) error {
 			logf("  %-56s  %6d matches  weight %.1f", q, f.Hits[i], f.Weights[i])
 		}
 	}
+	logf("  %-56s  %6d", "(only their notes match)", f.About)
 	logf("  %-56s  %6d", "(similar in meaning)", f.Similar)
 	if f.Fallback {
 		logf("  (unusable reply: searched the question as typed)")
@@ -107,7 +109,7 @@ func askCmd(ctx context.Context, cfgPath string, args []string) error {
 		if r.Semantic {
 			r.Snippet = "≈ " + r.Snippet
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.Date.Format("2006-01-02"), r.Account, clip(fromName(r.From), 22), clip(r.Subject, 60), clip(r.Snippet, 60))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.When().Format("2006-01-02"), r.Account, clip(fromName(r.From), 22), clip(r.Title(), 60), clip(r.Snippet, 60))
 	}
 	tw.Flush()
 	logf("%d message(s), %d best; total %s", len(found), f.Core, time.Since(t0).Round(time.Millisecond))

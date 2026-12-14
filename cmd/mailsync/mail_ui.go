@@ -1968,6 +1968,7 @@ func (m *mailModel) search(q string, newest bool) tea.Cmd {
 				if e, err := loadEmbedder(m.cfg); err == nil && e != nil {
 					x.Embedder = e
 				}
+				useContexts(m.cfg, x)
 			})
 		}
 		if err != nil {

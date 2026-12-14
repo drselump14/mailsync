@@ -205,6 +205,7 @@ func TestRankMeaningNeverOutranksKeywords(t *testing.T) {
 
 type fakeIndex struct {
 	matches  map[string][]index.Hit
+	about    map[string][]index.Hit
 	searched []string
 }
 
@@ -213,7 +214,10 @@ func (f *fakeIndex) Matches(_ context.Context, q string) ([]index.Hit, error) {
 	return f.matches[q], nil
 }
 func (f *fakeIndex) Similar(context.Context, string, int) ([]index.Hit, error) { return nil, nil }
-func (f *fakeIndex) Count() (int, error)                                       { return 1000, nil }
+func (f *fakeIndex) About(_ context.Context, q string, _ int) ([]index.Hit, error) {
+	return f.about[q], nil
+}
+func (f *fakeIndex) Count() (int, error) { return 1000, nil }
 func (f *fakeIndex) Results(_ context.Context, ids []int64, _ []string) ([]index.Result, error) {
 	var rs []index.Result
 	for _, id := range ids {
@@ -251,5 +255,21 @@ func TestFind(t *testing.T) {
 	f, err = Find(context.Background(), fixedLLM("sorry"), x, "q", nil, 10, day0)
 	if err != nil || !f.Fallback || f.Searches[0] != "q" {
 		t.Errorf("fallback: %+v, %v", f, err)
+	}
+}
+
+func TestFindByNotes(t *testing.T) {
+	// Mail only its notes match is listed, but not as a best match, unless
+	// nothing matched by keyword.
+	x := &fakeIndex{matches: map[string][]index.Hit{"税金": {hit("kw", 1)}},
+		about: map[string][]index.Hit{"税金": {hit("kw", 1), hit("note", 9)}}}
+	f, err := Find(context.Background(), fixedLLM(`{"queries": ["税金"]}`), x, "q", nil, 10, day0)
+	if err != nil || len(f.Results) != 2 || f.Core != 1 || f.About != 1 || f.Results[0].Semantic || !f.Results[1].Semantic {
+		t.Errorf("%+v, %v", f, err)
+	}
+	x.matches = nil
+	f, err = Find(context.Background(), fixedLLM(`{"queries": ["税金"]}`), x, "q", nil, 10, day0)
+	if err != nil || len(f.Results) != 2 || f.Core != 2 {
+		t.Errorf("notes only: %+v, %v", f, err)
 	}
 }

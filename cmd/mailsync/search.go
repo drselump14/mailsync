@@ -41,6 +41,17 @@ func loadEmbedder(cfg *config.Config) (embedclient.Embedder, error) {
 	return embedclient.ForQuery(cfg)
 }
 
+// useContexts makes searches of x read the notes on mail, if there are
+// any. They only add results, so a damaged file just means going without.
+func useContexts(cfg *config.Config, x *index.Index) {
+	c, err := index.OpenContexts(cfg.Index.Contexts)
+	if err != nil {
+		isearchLog(cfg, "contexts off: %v", err)
+		return
+	}
+	x.Contexts = c
+}
+
 // embedPending computes missing vectors, with terminal progress.
 func embedPending(ctx context.Context, cfg *config.Config, x *index.Index) error {
 	m, err := embedclient.ForIndexing(cfg)
@@ -170,7 +181,8 @@ const searchHelp = `query syntax:
   "a phrase"       exact text      -word   exclude      a OR b   either
   from: to: subject: body:         restrict a term to a field
   account:NAME folder:NAME         is:unread|read|flagged|replied|draft
-  after:YYYY-MM-DD before:YYYY-MM-DD`
+  after:YYYY-MM-DD before:YYYY-MM-DD   when it was sent
+  event:YYYY-MM-DD[..YYYY-MM-DD]       invitations to events on those days, soonest first`
 
 // searchCmd: mailsync search [--limit N] [--maildir DIR] [--prompt] query...
 func searchCmd(ctx context.Context, cfgPath string, args []string) error {
@@ -244,6 +256,7 @@ func searchCmd(ctx context.Context, cfgPath string, args []string) error {
 			defer m.Close()
 			x.Embedder = m
 		}
+		useContexts(cfg, x)
 	case "keyword":
 	default:
 		return fmt.Errorf("--mode: hybrid or keyword")
@@ -261,7 +274,7 @@ func searchCmd(ctx context.Context, cfgPath string, args []string) error {
 		if r.Semantic {
 			r.Snippet = "≈ " + r.Snippet
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.Date.Format("2006-01-02"), r.Account, clip(fromName(r.From), 22), clip(r.Subject, 60), clip(r.Snippet, 70))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.When().Format("2006-01-02"), r.Account, clip(fromName(r.From), 22), clip(r.Title(), 60), clip(r.Snippet, 70))
 	}
 	tw.Flush()
 	fmt.Fprintf(os.Stderr, "%d result(s) in %s\n", len(rs), took.Round(time.Microsecond))

@@ -3,7 +3,6 @@ package index
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -11,15 +10,15 @@ import (
 // and order matches across several queries before fetching any text.
 type Hit struct {
 	ID   int64
-	Key  string // Message-ID, or "#id" when there is none (copies share it)
-	Date time.Time
+	Key  string    // Message-ID, or "#id" when there is none (copies share it)
+	Date time.Time // when its event takes place in event: searches, else when it was sent
 }
 
 // Matches returns every keyword match of query, one Hit per message
 // (copies in several folders count once). Cheap even for thousands of
 // matches: no snippets, no meaning-based search.
 func (x *Index) Matches(ctx context.Context, query string) ([]Hit, error) {
-	q, err := Parse(query)
+	q, err := x.parse(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +54,11 @@ func (x *Index) Matches(ctx context.Context, query string) ([]Hit, error) {
 			continue
 		}
 		seen[key] = true
-		hits = append(hits, Hit{ID: id, Key: key, Date: time.Unix(date, 0)})
+		h := Hit{ID: id, Key: key, Date: time.Unix(date, 0)}
+		if o, ok := q.events[id]; ok {
+			h.Date = o.start
+		}
+		hits = append(hits, h)
 	}
 	return hits, rows.Err()
 }
@@ -67,7 +70,7 @@ func (x *Index) Similar(ctx context.Context, query string, k int) ([]Hit, error)
 	if x.Embedder == nil {
 		return nil, nil
 	}
-	q, err := Parse(query)
+	q, err := x.parse(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -79,31 +82,16 @@ func (x *Index) Similar(ctx context.Context, query string, k int) ([]Hit, error)
 	if err != nil || len(r.ids) == 0 {
 		return nil, err
 	}
-	dates := map[int64]time.Time{}
-	for start := 0; start < len(r.ids); start += 500 {
-		chunk := r.ids[start:min(start+500, len(r.ids))]
-		ph := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
-		qa := make([]any, len(chunk))
-		for i, id := range chunk {
-			qa[i] = id
-		}
-		rows, err := x.db.QueryContext(ctx, `SELECT id, coalesce(date,0) FROM docs WHERE id IN (`+ph+`)`, qa...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var id, date int64
-			if err := rows.Scan(&id, &date); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			dates[id] = time.Unix(date, 0)
-		}
-		rows.Close()
+	dates, err := x.dates(ctx, r.ids)
+	if err != nil {
+		return nil, err
 	}
 	hits := make([]Hit, len(r.ids))
 	for i, id := range r.ids {
 		hits[i] = Hit{ID: id, Key: r.keys[i], Date: dates[id]}
+		if o, ok := q.events[id]; ok {
+			hits[i].Date = o.start
+		}
 	}
 	return hits, nil
 }
@@ -112,6 +100,7 @@ func (x *Index) Similar(ctx context.Context, query string, k int) ([]Hit, error)
 // first of queries that matches each message (with the match in [ ]);
 // messages none of them match get the start of the body.
 func (x *Index) Results(ctx context.Context, ids []int64, queries []string) ([]Result, error) {
+	event := &Query{}
 	byID := map[int64]Result{}
 	for _, query := range queries {
 		var rest []int64
@@ -123,9 +112,12 @@ func (x *Index) Results(ctx context.Context, ids []int64, queries []string) ([]R
 		if len(rest) == 0 {
 			break
 		}
-		q, err := Parse(query)
+		q, err := x.parse(ctx, query)
 		if err != nil {
 			continue
+		}
+		if q.events != nil {
+			event = q
 		}
 		if _, _, match := q.sql(); match != "" {
 			if err := x.details(ctx, rest, match, byID); err != nil {
@@ -145,6 +137,7 @@ func (x *Index) Results(ctx context.Context, ids []int64, queries []string) ([]R
 	out := make([]Result, 0, len(ids))
 	for _, id := range ids {
 		if r, ok := byID[id]; ok {
+			r.setEvent(event)
 			out = append(out, r)
 		}
 	}

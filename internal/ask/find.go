@@ -3,6 +3,7 @@ package ask
 import (
 	"context"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 type Index interface {
 	Matches(ctx context.Context, query string) ([]index.Hit, error)
 	Similar(ctx context.Context, query string, k int) ([]index.Hit, error)
+	About(ctx context.Context, query string, k int) ([]index.Hit, error)
 	Results(ctx context.Context, ids []int64, queries []string) ([]index.Result, error)
 	Count() (int, error)
 }
@@ -25,6 +27,11 @@ const (
 	// coreFrac: mail scoring at least this share of the best score is a
 	// best match; the rest is listed after it as weaker matches.
 	coreFrac = 0.8
+	// aboutK is how many matches by notes each search adds, aboutFrac the
+	// share of the search's weight they score: enough to come before mail
+	// that is only similar, not to pass for a keyword match.
+	aboutK    = 50
+	aboutFrac = 0.5
 )
 
 // Found is the outcome of Find.
@@ -35,6 +42,7 @@ type Found struct {
 	Hits     []int          // matches per search (-1: the search failed)
 	Weights  []float64      // weight per search: ln(all mail / its matches)
 	Similar  int            // meaning-based matches
+	About    int            // matches found only by the notes on them
 	Results  []index.Result // best matches first, at most n
 	Core     int            // Results[:Core] are the best matches
 	Fallback bool           // the reply was unusable: the question was searched as typed
@@ -67,6 +75,9 @@ func Find(ctx context.Context, llm LLM, x Index, question string, accounts []str
 		plan = Plan{Queries: []string{question}, Sort: "relevance"}
 		f.Fallback = true
 	}
+	if plan.Event {
+		plan.Queries = withAllEvents(plan.Queries)
+	}
 	f.Plan = plan
 	total, err := x.Count()
 	if err != nil || total < 1 {
@@ -89,6 +100,35 @@ func Find(ctx context.Context, llm LLM, x Index, question string, accounts []str
 		f.Hits, f.Weights = append(f.Hits, len(hits)), append(f.Weights, w)
 		lists = append(lists, hits)
 	}
+	kwKeys := map[string]bool{}
+	for _, hits := range lists {
+		for _, h := range hits {
+			kwKeys[h.Key] = true
+		}
+	}
+	weights := slices.Clone(f.Weights)
+	for i, q := range f.Searches {
+		if plan.Event {
+			break // the event: filter already finds them all
+		}
+		hits, err := x.About(ctx, q, aboutK)
+		if err != nil {
+			if ctx.Err() != nil {
+				return f, ctx.Err()
+			}
+			continue
+		}
+		hits = slices.DeleteFunc(hits, func(h index.Hit) bool { return kwKeys[h.Key] })
+		if len(hits) == 0 {
+			continue
+		}
+		f.About += len(hits)
+		w := f.Weights[i]
+		if w == 0 {
+			w = weight(total, len(hits))
+		}
+		lists, weights = append(lists, hits), append(weights, aboutFrac*w)
+	}
 	semQuery := plan.Filter(strings.Join(plan.Queries, " "))
 	sim, err := x.Similar(ctx, semQuery, similarK)
 	if err != nil && ctx.Err() != nil {
@@ -96,7 +136,12 @@ func Find(ctx context.Context, llm LLM, x Index, question string, accounts []str
 	}
 	f.Similar = len(sim)
 
-	ranked, core := Rank(lists, f.Weights, sim, plan.Newest())
+	ranked, core := Rank(lists, weights, sim, plan.Newest())
+	if plan.Event { // soonest first (a Hit's Date is its event's here)
+		byDate := func(a, b Ranked) int { return a.Date.Compare(b.Date) }
+		slices.SortStableFunc(ranked[:core], byDate)
+		slices.SortStableFunc(ranked[core:], byDate)
+	}
 	if len(ranked) > n {
 		ranked = ranked[:n]
 	}
@@ -111,13 +156,35 @@ func Find(ctx context.Context, llm LLM, x Index, question string, accounts []str
 	}
 	kw := map[int64]bool{}
 	for _, r := range ranked {
-		kw[r.ID] = r.Keyword()
+		kw[r.ID] = kwKeys[r.Key]
 	}
 	for i := range rs {
 		rs[i].Semantic = !kw[rs[i].ID]
 	}
 	f.Results = rs
 	return f, nil
+}
+
+// withAllEvents adds a search for every event in the period (keeping only
+// account: filters), so a topic word the invitation doesn't use can't
+// hide it: it is then listed among the weaker matches.
+func withAllEvents(queries []string) []string {
+	var acct []string
+	for _, q := range queries {
+		for _, w := range strings.Fields(q) {
+			if strings.HasPrefix(w, "account:") && !slices.Contains(acct, w) {
+				acct = append(acct, w)
+			}
+		}
+	}
+	all := ""
+	if len(acct) == 1 {
+		all = acct[0]
+	}
+	if slices.Contains(queries, all) {
+		return queries
+	}
+	return append(slices.Clone(queries), all)
 }
 
 // weight is a search's IDF: how rare its matches are among all mail.
