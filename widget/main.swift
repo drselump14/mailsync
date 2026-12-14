@@ -1,6 +1,6 @@
 // mailsync widget: the Inbox on the desktop of every display, under every
-// window: how many mails need you, then the mail grouped by the step
-// suggested, one line each (its summary on hover); SPAM and ARCHIVE
+// window: how many mails need you, the overview the local model made, then
+// the mail grouped by the step suggested, one line each (its summary on hover); SPAM and ARCHIVE
 // folded to their senders (click a title to fold or show a group). Click
 // a mail to open it in the mail TUI; hover for the step, Archive and
 // more, or a title for its whole group. A step waits 8 s (Undo) before
@@ -236,6 +236,19 @@ func appleScript(_ s: String) -> String {
 }
 
 // MARK: view
+
+// overviewText is the overview's lines as one paragraph ("Needs you:" kept
+// with what follows), list bullets dropped.
+func overviewText(_ t: String?) -> String {
+    var out = ""
+    for line in (t ?? "").split(separator: "\n") {
+        var p = line.trimmingCharacters(in: .whitespaces)
+        while let f = p.first, "-•*".contains(f) { p = String(p.dropFirst()).trimmingCharacters(in: .whitespaces) }
+        if p.isEmpty { continue }
+        out = out.isEmpty || out.hasSuffix(":") ? (out + " " + p).trimmingCharacters(in: .whitespaces) : out + " · " + p
+    }
+    return out
+}
 
 // Theme is the widget's look, chosen with `defaults write
 // local.mailsync.widget theme NAME`:
@@ -498,6 +511,13 @@ struct WidgetView: View {
                 Text(e).font(mono(11)).foregroundStyle(hex(0xef4444))
             }
             if let ib = model.inbox {
+                let ov = overviewText(ib.overview)
+                if !ov.isEmpty && !ib.messages.isEmpty {
+                    Text(ov).font(mono(12)).foregroundStyle(theme.overview).lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .allowsHitTesting(false) // dragged by, like the space around it
+                }
                 if ib.messages.isEmpty {
                     Text("Inbox zero 🎉").font(mono(16, .semibold)).foregroundStyle(theme.ter)
                         .frame(maxWidth: .infinity, maxHeight: .infinity) // centred in what is left
