@@ -121,16 +121,23 @@ func askLLM(ctx context.Context, cfg *config.Config, endpoint, model string) (ll
 	if cfg.Ask.Command != "" && endpoint == "" && model == "" {
 		return &ask.Command{Cmd: cfg.Ask.Command}, cfg.Ask.Command, nil
 	}
-	c := &ask.Client{Endpoint: cfg.Ask.Endpoint, Model: cfg.Ask.Model}
+	ep, mdl := cfg.Ask.Endpoint, cfg.Ask.Model
 	if endpoint != "" {
-		c.Endpoint = endpoint
+		ep = endpoint
 	}
 	if model != "" {
-		c.Model = model
+		mdl = model
 	}
-	if c.APIKey, err = keyFrom(ctx, cfg.Ask.APIKeyCmd); err != nil {
+	key, err := keyFrom(ctx, cfg.Ask.APIKeyCmd)
+	if err != nil {
 		return nil, "", fmt.Errorf("ask.api_key_cmd: %w", err)
 	}
+	if ask.IsGeminiEndpoint(ep) {
+		c := &ask.GeminiClient{Endpoint: ep, Model: mdl, APIKey: key}
+		_ = c.ResolveModel(ctx)
+		return c, c.Model, nil
+	}
+	c := &ask.Client{Endpoint: ep, Model: mdl, APIKey: key}
 	label = c.Model
 	if label == "" {
 		label = c.Endpoint

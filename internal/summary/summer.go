@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -21,8 +22,11 @@ import (
 	"github.com/drselump14/mailsync/internal/config"
 )
 
-// DefaultEndpoint is Osaurus (osaurus serve).
-const DefaultEndpoint = "http://localhost:1337/v1"
+// DefaultEndpoint is the Google Gemini REST API.
+const DefaultEndpoint = ask.DefaultGeminiEndpoint
+
+// DefaultLocalEndpoint is Osaurus (osaurus serve) when provider is "openai".
+const DefaultLocalEndpoint = "http://localhost:1337/v1"
 
 // Summer sums up mail with the configured model, through the cache: the
 // reader (S) and the daemon (new mail) share one. With summary.fallback
@@ -37,10 +41,11 @@ type Summer struct {
 }
 
 type backend struct {
-	endpoint, model, reasoning string
-	parallel                   int
-	client                     Chatter
-	downUntil                  time.Time
+	provider, endpoint, model, reasoning string
+	apiKey, apiKeyCmd                    string
+	parallel                             int
+	client                               Chatter
+	downUntil                            time.Time
 }
 
 // downFor is how long an endpoint that did not answer is left alone.
@@ -60,12 +65,40 @@ func New(cfg config.Summary, cachePath string) *Summer {
 	s := &Summer{Cfg: cfg, Cache: OpenCache(cachePath)}
 	ep := cfg.Endpoint
 	if ep == "" {
-		ep = DefaultEndpoint
+		if strings.EqualFold(cfg.Provider, "openai") {
+			ep = DefaultLocalEndpoint
+		} else {
+			ep = DefaultEndpoint
+		}
 	}
-	s.ends = append(s.ends, &backend{endpoint: ep, model: cfg.Model, parallel: cfg.Parallel, reasoning: cfg.Reasoning})
+	s.ends = append(s.ends, &backend{
+		provider:  cfg.Provider,
+		endpoint:  ep,
+		model:     cfg.Model,
+		apiKey:    cfg.APIKey,
+		apiKeyCmd: cfg.APIKeyCmd,
+		parallel:  cfg.Parallel,
+		reasoning: cfg.Reasoning,
+	})
 	for _, f := range append([]config.SummaryEndpoint{cfg.Fallback}, cfg.Fallbacks...) {
-		if f.Endpoint != "" {
-			s.ends = append(s.ends, &backend{endpoint: f.Endpoint, model: f.Model, parallel: f.Parallel, reasoning: f.Reasoning})
+		if f.Endpoint != "" || strings.EqualFold(f.Provider, "gemini") || strings.EqualFold(f.Provider, "openai") {
+			fep := f.Endpoint
+			if fep == "" {
+				if strings.EqualFold(f.Provider, "openai") {
+					fep = DefaultLocalEndpoint
+				} else {
+					fep = DefaultEndpoint
+				}
+			}
+			s.ends = append(s.ends, &backend{
+				provider:  f.Provider,
+				endpoint:  fep,
+				model:     f.Model,
+				apiKey:    f.APIKey,
+				apiKeyCmd: f.APIKeyCmd,
+				parallel:  f.Parallel,
+				reasoning: f.Reasoning,
+			})
 		}
 	}
 	return s
@@ -126,6 +159,20 @@ func (s *Summer) down(b *backend) bool {
 	return s.current() != b
 }
 
+func resolveAPIKey(ctx context.Context, key, keyCmd string) (string, error) {
+	if strings.TrimSpace(keyCmd) != "" {
+		out, err := exec.CommandContext(ctx, "sh", "-c", keyCmd).Output()
+		if err != nil {
+			return "", fmt.Errorf("summary.api_key_cmd: %w", err)
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	if key != "" {
+		return strings.TrimSpace(os.ExpandEnv(key)), nil
+	}
+	return "", nil
+}
+
 // pick is the endpoint to use, its model resolved (the endpoint's first
 // model when none is configured).
 func (s *Summer) pick(ctx context.Context) (*backend, error) {
@@ -133,15 +180,29 @@ func (s *Summer) pick(ctx context.Context) (*backend, error) {
 		s.mu.Lock()
 		b := s.current()
 		if b.client == nil {
-			c := &ask.Client{Endpoint: b.endpoint, Model: b.model, HTTP: summaryHTTP, Reasoning: b.reasoning}
-			if err := c.ResolveModel(ctx); err != nil {
+			key, err := resolveAPIKey(ctx, b.apiKey, b.apiKeyCmd)
+			if err != nil {
 				s.mu.Unlock()
-				if IsDown(err) && s.down(b) {
-					continue
-				}
 				return nil, err
 			}
-			b.client, b.model = c, c.Model
+			if strings.EqualFold(b.provider, "gemini") || ask.IsGeminiEndpoint(b.endpoint) {
+				c := &ask.GeminiClient{Endpoint: b.endpoint, Model: b.model, APIKey: key, HTTP: summaryHTTP, Reasoning: b.reasoning}
+				if err := c.ResolveModel(ctx); err != nil {
+					s.mu.Unlock()
+					return nil, err
+				}
+				b.client, b.model = c, c.Model
+			} else {
+				c := &ask.Client{Endpoint: b.endpoint, Model: b.model, APIKey: key, HTTP: summaryHTTP, Reasoning: b.reasoning}
+				if err := c.ResolveModel(ctx); err != nil {
+					s.mu.Unlock()
+					if IsDown(err) && s.down(b) {
+						continue
+					}
+					return nil, err
+				}
+				b.client, b.model = c, c.Model
+			}
 		}
 		s.mu.Unlock()
 		return b, nil

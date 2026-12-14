@@ -600,19 +600,35 @@ func expand(p string) string {
 // SummaryEndpoint is another model to sum up with (summary.fallback,
 // summary.fallbacks).
 type SummaryEndpoint struct {
+	// Provider: "openai" (default) or "gemini" (native Gemini REST API).
+	// Auto-detected when Endpoint is "gemini" or generativelanguage.googleapis.com.
+	Provider string `toml:"provider" yaml:"provider"`
 	Endpoint string `toml:"endpoint" yaml:"endpoint"`
 	Model    string `toml:"model" yaml:"model"`
-	Parallel int    `toml:"parallel" yaml:"parallel"`
+	// APIKey: bearer token or Gemini API key (supports $ENV_VAR expansion).
+	APIKey string `toml:"api_key" yaml:"api_key"`
+	// APIKeyCmd prints the API key; "" = none (or GEMINI_API_KEY for Gemini).
+	APIKeyCmd string `toml:"api_key_cmd" yaml:"api_key_cmd"`
+	Parallel  int    `toml:"parallel" yaml:"parallel"`
 	// Reasoning: sent as reasoning_effort; "none" for a thinking model.
 	Reasoning string `toml:"reasoning" yaml:"reasoning"`
 }
 
 type Summary struct {
-	// Endpoint: an OpenAI-compatible API; default http://localhost:1337/v1
-	// (Osaurus). Ollama: http://localhost:11434/v1.
+	// Provider: "gemini" (default) or "openai" (OpenAI-compatible local/remote).
+	// Auto-detected when Endpoint is set.
+	Provider string `toml:"provider" yaml:"provider"`
+	// Endpoint: API base URL; default https://generativelanguage.googleapis.com/v1beta
+	// (Gemini). For OpenAI-compatible local servers: http://localhost:1337/v1 (Osaurus)
+	// or http://localhost:11434/v1 (Ollama).
 	Endpoint string `toml:"endpoint" yaml:"endpoint"`
-	// Model id; default: the first model the endpoint lists.
+	// Model id; default: gemini-3.5-flash-lite for Gemini, or the first model the
+	// OpenAI-compatible endpoint lists.
 	Model string `toml:"model" yaml:"model"`
+	// APIKey: bearer token or Gemini API key (supports $ENV_VAR expansion).
+	APIKey string `toml:"api_key" yaml:"api_key"`
+	// APIKeyCmd prints the API key; "" = none (or GEMINI_API_KEY for Gemini).
+	APIKeyCmd string `toml:"api_key_cmd" yaml:"api_key_cmd"`
 	// Language of the summaries; default English.
 	Language string `toml:"language" yaml:"language"`
 	// Max: at most this many mails are summed up at once; default 40.
