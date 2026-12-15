@@ -16,6 +16,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/drselump14/mailsync/internal/actlog"
+	"github.com/drselump14/mailsync/internal/compose"
 	"github.com/drselump14/mailsync/internal/config"
 	"github.com/drselump14/mailsync/internal/index"
 	"github.com/drselump14/mailsync/internal/summary"
@@ -386,5 +387,60 @@ func TestMCPUndoTodoist(t *testing.T) {
 	}
 	if _, ok := links.Get("janedoe", "a@corp.jp"); ok || !strings.HasSuffix(calls[len(calls)-1], "/T1/close") {
 		t.Fatal(calls)
+	}
+}
+
+// mailsync compose with a mailto: link: the subject is asked if the link
+// has none (y is a letter there), else straight to the editor; the link's
+// own text can be sent unchanged.
+func TestComposeWindow(t *testing.T) {
+	r := newRig(t, config.MCP{})
+	open := func(link string) (*reviewWin, *string) {
+		d, err := compose.Mailto(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := newComposeWin(r.s.cfg, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := new(string)
+		w.m.editFn = func(path string, _ int) tea.Cmd {
+			b, _ := os.ReadFile(path)
+			*text = string(b)
+			return func() tea.Msg { return mailEdited{} }
+		}
+		w.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
+		return w, text
+	}
+	w, text := open("mailto:ken@corp.jp?cc=b@x.jp")
+	if w.Init() != nil || !strings.Contains(w.View(), "Subject: █") {
+		t.Fatal(w.View())
+	}
+	for _, k := range "yjd" {
+		w.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{k}})
+	}
+	_, c := w.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if c == nil || !strings.Contains(*text, "To: ken@corp.jp\nCc: b@x.jp\n") || !strings.Contains(*text, "Subject: yjd\n") {
+		t.Fatalf("%q\n%s", *text, w.View())
+	}
+	if w.Update(c()); !w.over || !strings.Contains(w.View(), "Aborted unmodified") {
+		t.Fatal(w.View())
+	}
+
+	w, text = open("mailto:leave@x.jp?subject=unsubscribe&body=bye%20now")
+	var sent string
+	w.m.sendFn = func(_ string, to []string, msg []byte) error { sent = to[0] + string(msg); return nil }
+	if c = w.Init(); c == nil || !strings.Contains(*text, "bye now") {
+		t.Fatal("no editor", *text)
+	}
+	if w.Update(c()); w.over || !strings.Contains(w.View(), "y:Send") || !strings.Contains(w.View(), "New mail") {
+		t.Fatal(w.View())
+	}
+	if _, c = w.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")}); c == nil {
+		t.Fatal(w.View())
+	}
+	if w.Update(c()); !w.over || !strings.HasPrefix(sent, "leave@x.jp") || !strings.Contains(sent, "bye now") {
+		t.Fatal(sent, w.View())
 	}
 }

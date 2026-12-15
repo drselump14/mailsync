@@ -32,6 +32,7 @@ type composeState struct {
 	acct    string        // its account
 	tmpDir  string        // forwarded attachments
 	edited  bool          // edited at least once
+	given   bool          // written by a mailto: link: worth sending unchanged
 	err     string
 	sending bool
 	// Before the editor, as neomutt (askcc): To, Cc, Bcc and Subject are
@@ -364,7 +365,7 @@ func (m *mailModel) edited(msg mailEdited) (tea.Model, tea.Cmd) {
 		c.err = err.Error()
 		return m, nil
 	}
-	if first && (d.Empty() || string(text) == c.base.Text()) { // quit without writing
+	if first && (d.Empty() || !c.given && string(text) == c.base.Text()) { // quit without writing
 		m.discard()
 		m.setFlash("Aborted unmodified message.", false)
 		return m, nil

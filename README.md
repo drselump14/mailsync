@@ -423,6 +423,19 @@ jq -r '"\(.start)  \(.title)"' >> ~/events.txt && echo "noted in events.txt"
 
 `mailsync act event <message-id>` does the same as `E` for an Inbox mail (with `run: here` it adds the event without asking).
 
+**mailto: links.** `mailsync compose [mailto:LINK|ADDRESS]` writes a new mail in the terminal it runs in, as `n` does in the TUI: it asks for what the link lacks (To, else the subject), opens the editor, then shows the mail (`y` send, `e` edit, `d` discard). It takes to, cc, bcc, subject and body from the link and nothing else (no attachments, no sender). Nothing is sent without `y`. To open links with it:
+
+```
+# ~/.config/kitty/launch-actions.conf
+protocol mailto
+action launch --type=os-window /usr/local/bin/mailsync compose $URL
+
+# ~/.config/linkroute/rules.yaml
+- scheme: mailto
+  open:
+    mailsync: term:/usr/local/bin/mailsync compose
+```
+
 **Action history.** What you do with each mail in `mailsync tui` (archive, todo, open, read/unread, reply, forward, unsubscribe, spam) is appended to `actions.jsonl` next to the index, one JSON line per action: the sender, its domain and List-Id, the triage category, the model's line and suggestion, and whether you took it with `y`. It stays on this machine (mode 0600) and is what smarter suggestions will learn from (by sender, by list, how often the model is followed); `history: false` turns it off.
 
 With qwen3-4b it takes about 2 s per mail once the model is loaded (the first call loads it, and switching models in Osaurus reloads, 20-80 s). Apple's on-device `foundation` model works too but makes up details more often.

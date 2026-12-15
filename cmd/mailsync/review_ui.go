@@ -76,6 +76,7 @@ type reviewWin struct {
 	seen   int // lines shown so far, from the top
 	note   string
 	over   bool
+	own    bool // written by the user here (mailsync compose), not by an AI
 }
 
 type reviewClose struct{}
@@ -97,7 +98,12 @@ func newReviewWin(cfg *config.Config, d outgoing) (*reviewWin, error) {
 	return &reviewWin{m: m}, nil
 }
 
-func (w *reviewWin) Init() tea.Cmd { return nil }
+func (w *reviewWin) Init() tea.Cmd {
+	if c := w.m.comp; c != nil && c.ask == askDone && !c.edited { // nothing to ask: write
+		return w.m.openEditor()
+	}
+	return nil
+}
 
 func (w *reviewWin) room() int { return max(1, w.m.height-2) }
 
@@ -128,6 +134,9 @@ func (w *reviewWin) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case mailEdited:
 		w.seen, w.scroll = 0, 0
 	case tea.KeyMsg:
+		if w.m.comp.ask < askDone && msg.String() != "ctrl+c" { // typing an address or the subject
+			break
+		}
 		w.note = ""
 		switch msg.String() {
 		case "j", "down":
@@ -145,7 +154,7 @@ func (w *reviewWin) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return w, nil
 		case "y":
-			if w.seen < len(w.lines()) {
+			if !w.own && w.seen < len(w.lines()) {
 				w.note = "there is more below: read it to the end first (space)"
 				return w, nil
 			}
@@ -175,7 +184,11 @@ func (w *reviewWin) View() string {
 	ls := w.lines()
 	top := min(w.scroll, max(0, len(ls)-1))
 	end := min(len(ls), top+w.room())
-	out := []string{bar("Written by an AI for you to check", muBar)}
+	title := "Written by an AI for you to check"
+	if w.own {
+		title = "New mail"
+	}
+	out := []string{bar(title, muBar)}
 	out = append(out, ls[top:end]...)
 	for len(out) < w.room()+1 {
 		out = append(out, "")

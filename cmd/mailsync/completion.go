@@ -115,6 +115,7 @@ _mailsync() {
     'search:full-text search (any language, substrings)'
     'read:mark everything a query matches read'
     'tui:mail reader (list + message, important first)'
+    'compose:write a new mail, or the one a mailto\: link asks for'
     'triage:INBOX split into important and bulk; per-sender overrides'
     'newsletters:senders you can unsubscribe from (-i: interactive)'
     'ask:find mail from a question (LLM writes the searches)'

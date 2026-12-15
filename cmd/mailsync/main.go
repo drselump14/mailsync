@@ -71,6 +71,7 @@ Commands:
   show [--highlight q] FILE     print a message readably
   read [-n] [-y] query...       mark everything a query matches read (e.g. folder:archive)
   tui [-u]                      mail reader: list + message, important first, archive, mark read
+  compose [MAILTO|ADDRESS]      write a new mail here; opens mailto: links (kitty, linkroute)
   triage [-a] | important|bulk|forget ADDR|-  INBOX split: important vs bulk (newsletters, notifications)
   newsletters [-i] | unsubscribe ADDR...  senders you can unsubscribe from; unsubscribe (one-click)
   ask [flags] question...       find mail from a question in any language (LLM writes the searches)
@@ -178,6 +179,8 @@ func main() {
 		err = pluginCmd(ctx, *cfgPath, log, args[1:])
 	case "mcp":
 		err = mcpCmd(ctx, *cfgPath, args[1:])
+	case "compose":
+		err = composeCmd(ctx, *cfgPath, args[1:])
 	case "review":
 		err = reviewCmd(ctx, *cfgPath, args[1:])
 	case "act":
