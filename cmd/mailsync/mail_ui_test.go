@@ -525,8 +525,8 @@ func TestMailUISummary(t *testing.T) {
 	if m.sum == nil || len(m.sum.rows) != 2 || !m.sum.done || len(calls) != 3 {
 		t.Fatalf("summary: %+v, %d calls", m.sum, len(calls))
 	}
-	if m.selected().Subject != "Plan" || m.listWidth() != 140 {
-		t.Fatalf("selected %q, list %d wide (full width, no preview)", m.selected().Subject, m.listWidth())
+	if m.selected().Subject != "Plan" || m.listWidth() != 70 {
+		t.Fatalf("selected %q, list %d wide, want half", m.selected().Subject, m.listWidth())
 	}
 	v := m.View()
 	for _, want := range []string{"Summary · Inbox: 3 messages (2 unread) · local-4b", "✦ NEEDS YOU 1", "Tanaka: Asks you to review the plan", "Tanaka", "↳ Asks you to review the plan by", "TODO 1", "ARCHIVE 1", "OTHER 1", "Y take 2 checked", "[x]   "} {
@@ -540,8 +540,11 @@ func TestMailUISummary(t *testing.T) {
 	if m.items[0].Unread != true {
 		t.Fatal("the preview marked the mail read")
 	}
-	if strings.Contains(v, "Please review by Friday.") {
-		t.Fatal("the summary view previews the selected mail")
+	if !strings.Contains(v, "Please review by Friday.") || !strings.Contains(v, "suggested: TODO") {
+		t.Fatal("the summary view does not preview the selected mail")
+	}
+	if !strings.Contains(v, "↳ Asks you to lunch.") {
+		t.Fatal("no summary under a mail not selected")
 	}
 	for _, l := range strings.Split(v, "\n") {
 		if w := ansi.StringWidth(l); w != m.width {
@@ -558,6 +561,11 @@ func TestMailUISummary(t *testing.T) {
 	if !m.items[1].Unread {
 		t.Fatal("previewing from the summary marked the mail read")
 	}
+	m.width = 90 // too narrow for both: the list only
+	if v := m.View(); m.listWidth() != 90 || strings.Contains(v, "Lunch?") {
+		t.Fatalf("narrow summary view:\n%s", v)
+	}
+	m.width = 140
 	run(m.key("k"))
 	run(m.key("enter")) // open: the preview, its summary and step under it
 	if v := m.View(); !strings.Contains(v, "Please review by Friday.") || !strings.Contains(v, "suggested: TODO") || strings.Contains(v, "Summary · Inbox") {

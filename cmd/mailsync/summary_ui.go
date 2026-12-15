@@ -643,8 +643,9 @@ func (m *mailModel) sumSet(a string) {
 	}
 }
 
-// sumRight draws an open mail: summed up first, with the step suggested
-// and the keys, then the mail.
+// sumRight draws the mail on the right, open or previewed beside the
+// summary view: summed up first, with the step suggested and the keys,
+// then the mail.
 func (m *mailModel) sumRight(w, h int) []string {
 	info := " Summary"
 	if s := m.sum; s != nil {
@@ -667,7 +668,10 @@ func (m *mailModel) sumRight(w, h int) []string {
 	}
 	// The mail summed up first, the step suggested and the keys under it,
 	// then the mail itself.
-	top := []string{fill(muOther.Render(ansi.Truncate(info, w, "…")), w, muHdr)}
+	var top []string
+	if m.reading { // previewed: the view's title says it already
+		top = append(top, fill(muOther.Render(ansi.Truncate(info, w, "…")), w, muHdr))
+	}
 	top = append(top, m.sumDetail(w)...)
 	top = append(top, m.sumActions(w)...)
 	top = append(top, muSep.Render(strings.Repeat("┄", w)))
@@ -1318,13 +1322,17 @@ func (m *mailModel) sumListLines(w, h int) []string {
 		if sel {
 			cur = len(lines)
 		}
-		if ks := m.rowKeys(e.row, w); sel && ks != "" { // the selected mail's keys at its right edge
+		if ks := m.rowKeys(e.row, w); sel && ks != "" && !m.peek() { // the selected mail's keys at its right edge (beside a preview: there)
 			lines = append(lines, m.row(e.item, w-ansi.StringWidth(ks))+ks)
 		} else {
 			lines = append(lines, m.row(e.item, w))
 		}
-		if r := e.row; r != nil && sumRowReady(r) && sel { // one line a mail: the summary for the selected one
-			lines = append(lines, fill(muSel.Render(ansi.Truncate("       ↳ "+clean(r.line.Text), w, "…")), w, muSel))
+		if r := e.row; r != nil && sumRowReady(r) { // its summary under every mail
+			st := muRead
+			if sel {
+				st = muSel
+			}
+			lines = append(lines, fill(st.Render(ansi.Truncate("       ↳ "+clean(r.line.Text), w, "…")), w, st))
 		}
 		if sel {
 			curEnd = len(lines) - 1

@@ -92,8 +92,8 @@ func TestSumFastGroupsFoldUndo(t *testing.T) {
 			t.Fatalf("view lacks %q:\n%s", want, v)
 		}
 	}
-	if strings.Contains(v, "↳ Shares photos.") {
-		t.Fatalf("the summary line of a mail not selected:\n%s", v)
+	if !strings.Contains(v, "↳ Shares photos.") {
+		t.Fatalf("no summary line under a mail not selected:\n%s", v)
 	}
 	m.key("5")
 	v = ansi.Strip(m.View())

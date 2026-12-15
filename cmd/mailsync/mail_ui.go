@@ -542,7 +542,7 @@ func (m *mailModel) mainWidth() int {
 // start, following the cursor (in the list or the summary), without being
 // marked read; there is room for it from 100 columns.
 func (m *mailModel) peek() bool {
-	return !m.reading && !m.attMode && m.comp == nil && m.mainWidth() >= 100 && !m.sumOn() // the summary view: full width
+	return !m.reading && !m.attMode && m.comp == nil && m.mainWidth() >= 100
 }
 
 // The list shares the width with the mail on the right: previewed (peek)
@@ -557,7 +557,7 @@ func (m *mailModel) listWidth() int {
 		return 0
 	}
 	if m.sumOn() { // the summary view, browsing: its summaries need the room
-		return max(10, min(max(40, w*2/5), w-20))
+		return max(10, w/2)
 	}
 	return max(10, min(max(24, w*15/100), w-20)) // a mail open (either view), or the list view: 15%
 }
@@ -1394,8 +1394,10 @@ func (m *mailModel) view() string {
 		right = m.compLines(pw)
 	} else if m.attMode {
 		right = m.attLines(pw)
-	} else if m.sumSide() {
-		right = m.sumRight(pw, lh)
+	} else if m.sumSide() || (sumView && m.peek()) {
+		if !sumView || m.sumHead == "" { // a group's title selected: no mail to show
+			right = m.sumRight(pw, lh)
+		}
 	} else if s := m.selected(); s != nil && (m.reading || m.peek()) {
 		right = m.previewLines(s, pw)
 		m.scroll = min(m.scroll, max(0, len(right)-lh))
