@@ -222,3 +222,40 @@ func TestOwnNotifier(t *testing.T) {
 		t.Fatal("a notifier set in the config is not used")
 	}
 }
+
+// One-time codes go to the codes app, and to the normal one when that fails
+// or is not there.
+func TestStickyNotifier(t *testing.T) {
+	_, logf := fakeNotifier(t)
+	dir := t.TempDir()
+	app := func(name, tail string) string {
+		p := filepath.Join(dir, name)
+		os.WriteFile(p, []byte("#!/bin/sh\necho "+name+" >> "+logf+"\n"+tail+"\n"), 0o755)
+		return p
+	}
+	own, codes, denied := app("own", ""), app("codes", ""), app("denied", "exit 1")
+	waiting := app("waiting", "exec sleep 30")
+	for _, tc := range []struct {
+		name, codes string
+		sticky      bool
+		want        string
+	}{
+		{"sticky", codes, true, "codes"},
+		{"normal mail", codes, false, "own"},
+		{"denied", denied, true, "denied own"},
+		{"waiting for permission", waiting, true, "waiting own"},
+		{"missing", filepath.Join(dir, "none"), true, "own"},
+	} {
+		os.Remove(logf)
+		r := New(config.Notmuch{}, config.Postsync{Notifier: "terminal-notifier", Sound: "none"}, dir, slog.New(slog.DiscardHandler))
+		r.ownApps, r.codeApps = []string{own}, []string{tc.codes}
+		r.stickyWait = time.Second
+		if err := r.Note(context.Background(), Note{Title: "t", Message: "m", Sticky: tc.sticky}); err != nil {
+			t.Fatal(tc.name, err)
+		}
+		b, _ := os.ReadFile(logf)
+		if got := strings.Join(strings.Fields(string(b)), " "); got != tc.want {
+			t.Errorf("%s: used %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

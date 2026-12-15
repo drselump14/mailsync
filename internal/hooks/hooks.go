@@ -37,27 +37,31 @@ type Change struct {
 }
 
 type Runner struct {
-	nm       config.Notmuch
-	ps       config.Postsync
-	seenPath string   // notified Message-IDs ("" = no dedupe)
-	ownApps  []string // mailsync's own notifier (notifier/build.sh): where to look
-	log      *slog.Logger
-	mu       sync.Mutex // one notmuch writer at a time
-	trig     chan Change
-	cfg      *config.Config // for rule actions (SetRules)
-	rules    []*rules.Rule
+	nm         config.Notmuch
+	ps         config.Postsync
+	seenPath   string        // notified Message-IDs ("" = no dedupe)
+	ownApps    []string      // mailsync's own notifier (notifier/build.sh): where to look
+	codeApps   []string      // the same for CodesNotifier
+	stickyWait time.Duration // how long CodesNotifier may take
+	log        *slog.Logger
+	mu         sync.Mutex // one notmuch writer at a time
+	trig       chan Change
+	cfg        *config.Config // for rule actions (SetRules)
+	rules      []*rules.Rule
 }
 
 // New builds the pipeline. stateDir holds the notified-message memory
 // ("" disables dedupe).
 func New(nm config.Notmuch, ps config.Postsync, stateDir string, log *slog.Logger) *Runner {
-	r := &Runner{nm: nm, ps: ps, log: log, trig: make(chan Change, 64)}
+	r := &Runner{nm: nm, ps: ps, log: log, trig: make(chan Change, 64), stickyWait: 10 * time.Second}
 	if stateDir != "" {
 		r.seenPath = filepath.Join(stateDir, "notified.json")
 	}
 	r.ownApps = []string{filepath.Join("/Applications", OwnNotifier)}
+	r.codeApps = []string{filepath.Join("/Applications", CodesNotifier)}
 	if home, err := os.UserHomeDir(); err == nil {
 		r.ownApps = append(r.ownApps, filepath.Join(home, ".local/state/mailsync", OwnNotifier))
+		r.codeApps = append(r.codeApps, filepath.Join(home, ".local/state/mailsync", CodesNotifier))
 	}
 	return r
 }
@@ -265,6 +269,7 @@ type Note struct {
 	Title, Subtitle, Message, Group string
 	Click                           bool   // attach notify_click
 	Sound                           string // overrides [postsync] sound
+	Sticky                          bool   // stay on screen until dismissed (needs CodesNotifier)
 }
 
 const maxLines = 3
@@ -309,23 +314,47 @@ func orDash(s string) string {
 // symlink in /Applications (looked for there first).
 const OwnNotifier = "mailsync-notifier.app/Contents/MacOS/terminal-notifier"
 
+// CodesNotifier is a second copy for one-time codes. macOS sets per app
+// whether notifications stay on screen, so these need an app of their own.
+const CodesNotifier = "mailsync-codes.app/Contents/MacOS/terminal-notifier"
+
 // notifier is the command to notify with: for the default
 // (terminal-notifier), mailsync's own build when there is one.
 func (r *Runner) notifier() string {
 	if r.ps.Notifier == "terminal-notifier" {
-		for _, p := range r.ownApps {
-			if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
-				return p
-			}
+		if p := firstFile(r.ownApps); p != "" {
+			return p
 		}
 	}
 	return r.ps.Notifier
+}
+
+func firstFile(paths []string) string {
+	for _, p := range paths {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
+			return p
+		}
+	}
+	return ""
 }
 
 // Note shows a notification with the configured notifier.
 func (r *Runner) Note(ctx context.Context, n Note) error {
 	if r == nil || r.ps.Notifier == "none" {
 		return nil
+	}
+	if n.Sticky && r.ps.Notifier == "terminal-notifier" {
+		if p := firstFile(r.codeApps); p != "" {
+			// Until it is allowed in macOS the app waits for an answer.
+			sctx, cancel := context.WithTimeout(ctx, r.stickyWait)
+			err := r.notifyWith(sctx, p, n)
+			cancel()
+			if err == nil {
+				return nil
+			}
+			// E.g. not allowed in System Settings: a banner beats nothing.
+			r.log.Warn("sticky notification failed; showing a normal one", "err", err)
+		}
 	}
 	bin := r.notifier()
 	if bin != "osascript" {
@@ -351,6 +380,11 @@ func (r *Runner) Note(ctx context.Context, n Note) error {
 		}
 		return nil
 	}
+	return r.notifyWith(ctx, bin, n)
+}
+
+// notifyWith shows n with a terminal-notifier-compatible command.
+func (r *Runner) notifyWith(ctx context.Context, bin string, n Note) error {
 	args := []string{"-title", n.Title, "-message", tnEscape(n.Message)}
 	if n.Subtitle != "" {
 		args = append(args, "-subtitle", tnEscape(n.Subtitle))

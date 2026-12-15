@@ -171,5 +171,5 @@ func pluginCmd(ctx context.Context, cfgPath string, log *slog.Logger, args []str
 	}
 	nr := hooks.New(cfg.Notmuch, cfg.Postsync, "", log)
 	return nr.Note(ctx, hooks.Note{Title: "Code " + m.OTP + " · " + m.Account,
-		Subtitle: from + " — " + m.Subject, Message: msg, Group: "mailsync-otp", Click: true})
+		Subtitle: from + " — " + m.Subject, Message: msg, Group: "mailsync-otp", Click: true, Sticky: true})
 }

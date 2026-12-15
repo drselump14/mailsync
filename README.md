@@ -715,6 +715,7 @@ postsync:
 
 **Notifications:**
 - **mailsync's own notifier (optional):** `notifier/build.sh` compiles [terminal-notifier](https://github.com/julienXX/terminal-notifier) from source (a checkout next to this repo, cloned when missing; needs Xcode and `rsvg-convert`) as `~/.local/state/mailsync/mailsync-notifier.app`. It gets its own name and bundle id, and the icon in `notifier/icon.svg`, so notifications show the mailsync icon and have their own entry in System Settings > Notifications. A symlink `/Applications/mailsync-notifier.app` points to it, since Notification Center shows the icon of an app it finds there. With `notifier` left at the default, mailsync uses it when it is there. `notifier/build.sh uninstall` removes it.
+- **One-time codes stay on screen:** the same script builds a second app, "mailsync codes" (`mailsync-codes.app`), used only by `mailsync plugin otp`. macOS sets per app whether notifications stay, so set "mailsync codes" to Persistent in System Settings > Notifications if codes still disappear. Without this app, or when it isn't allowed, codes show as normal notifications.
 - **One per account,** replacing the previous one for that account (`-group mailsync-<account>`).
 - **One new message:** title = sender · account, subtitle = subject, message = the first ~80 characters of the body. The body is decoded from quoted-printable or base64 in any charset; plain text is preferred over HTML, and quoted reply lines are dropped.
 - **Several:** "account: N new", the first 3 senders and subjects, then "+M more".
