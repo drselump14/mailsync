@@ -672,10 +672,11 @@ func (m *mailModel) sumRight(w, h int) []string {
 	if m.reading { // previewed: the view's title says it already
 		top = append(top, fill(muOther.Render(ansi.Truncate(info, w, "…")), w, muHdr))
 	}
-	top = append(top, m.sumDetail(w)...)
+	top = append(top, m.sumDetail(w, h >= 20)...)
 	top = append(top, m.sumActions(w)...)
-	top = append(top, muSep.Render(strings.Repeat("┄", w)))
+	top = append(top, "")
 	mid := max(0, h-len(top))
+	m.bodyH = mid
 	var body []string
 	if it := m.selected(); it != nil {
 		body = m.previewLines(it, w)
@@ -701,8 +702,9 @@ func sumWrap(text, indent string, w int, st interface{ Render(...string) string 
 	return out
 }
 
-// sumDetail: the selected mail summed up, and what to do with it.
-func (m *mailModel) sumDetail(w int) []string {
+// sumDetail: the selected mail summed up, in a banner in the colour of the
+// step suggested; roomy puts a blank line above and below the text.
+func (m *mailModel) sumDetail(w int, roomy bool) []string {
 	if e := m.sumErr(); e != "" {
 		return sumWrap(e, " ", w, muErr)
 	}
@@ -713,33 +715,74 @@ func (m *mailModel) sumDetail(w int) []string {
 	out := []string{muUnread.Render(ansi.Truncate(" "+clean(r.from)+": "+clean(r.subject), w, "…"))}
 	switch {
 	case r.line.Text == "":
-		return append(out, muRead.Render("   summing up…"))
+		return append(out, sumBarLine(" ✦ SUMMING UP…", "", w, muBanOff))
 	case r.failed:
 		return append(out, sumWrap(r.line.Text, "   ", w, muErr)...)
 	}
-	return append(out, sumWrap(r.line.Text, "   ", w, muBase)...)
-}
-
-// sumActions: the step suggested for the selected mail, and the keys.
-func (m *mailModel) sumActions(w int) []string {
-	keys := "set step: e:archive  t:todo  o:open  U:unsubscribe  X:spam  ·  enter:open"
-	if m.reading {
-		keys = "e:archive  t:todo  U:unsubscribe  X:spam  q:close"
-	}
-	_, r := m.sumRowOf(m.selected())
-	switch {
-	case r == nil || r.line.Text == "" || r.failed || m.sumErr() != "":
-		return sumWrap(keys, " ", w, muRead)
-	case r.acted != "" && r.acted != "opened": // opened: still to deal with
-		return append([]string{muSumDone.Render(" done: " + r.acted)}, sumWrap(keys, " ", w, muRead)...)
+	if r.acted != "" && r.acted != "opened" { // opened: still to deal with
+		out = append(out, sumBarLine(" ✦ DONE: "+r.acted, "", w, muBanOff))
+		return append(out, sumBanner(r.line.Text, w, roomy, muPanDim, muPanDim)...)
 	}
 	a := r.action()
-	guess := ""
+	head := " ✦ " + sumStepName[a]
 	if r.line.Action == "" {
-		guess = " (by category)"
+		head += " (by category)"
 	}
-	head := muBase.Render(" suggested: ") + actStyle(a).Render(strings.ToUpper(a)) + muRead.Render(guess) + muBase.Render("   y: accept")
-	return append([]string{head}, sumWrap(keys, " ", w, muRead)...)
+	out = append(out, sumBarLine(head, "y accept ", w, stepBar(a)))
+	return append(out, sumBanner(r.line.Text, w, roomy, muPanText.Bold(true), muPanText)...)
+}
+
+// sumBanner is a summary on the panels' background, its first line in
+// first, the others in rest.
+func sumBanner(text string, w int, roomy bool, first, rest lipgloss.Style) []string {
+	var out []string
+	blank := fill("", w, muPanBg)
+	if roomy {
+		out = append(out, blank)
+	}
+	st := first
+	for _, l := range strings.Split(ansi.Wrap(clean(text), max(10, w-4), ""), "\n") {
+		out = append(out, fill(st.Render(ansi.Truncate("  "+l, w, "…")), w, muPanBg))
+		st = rest
+	}
+	if roomy {
+		out = append(out, blank)
+	}
+	return out
+}
+
+// stepBar is a step's colour as a background: a banner's title, a tag.
+func stepBar(a string) lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(c("234")).Background(actStyle(a).GetForeground()).Bold(true)
+}
+
+// sumBarLine is a title bar w wide, right at its right edge if it fits.
+func sumBarLine(left, right string, w int, st lipgloss.Style) string {
+	left = ansi.Truncate(left, w, "…")
+	gap := w - ansi.StringWidth(left) - ansi.StringWidth(right)
+	if gap < 1 {
+		return fill(st.Render(left), w, st)
+	}
+	return st.Render(left + strings.Repeat(" ", gap) + right)
+}
+
+// sumActions: the keys for the selected mail, as many lines as they need.
+func (m *mailModel) sumActions(w int) []string {
+	keys := [][2]string{{"e", "archive"}, {"t", "todo"}, {"o", "read"}, {"U", "unsubscribe"}, {"X", "spam"}, {"⏎", "open"}}
+	if m.reading {
+		keys = [][2]string{{"e", "archive"}, {"t", "todo"}, {"U", "unsubscribe"}, {"X", "spam"}, {"q", "close"}}
+	}
+	var out []string
+	line, n := "", 0
+	for _, k := range keys {
+		kw := ansi.StringWidth(k[0]+k[1]) + 3 // a space before the key, after it, and after its name
+		if n > 0 && n+kw > w {
+			out, line, n = append(out, line), "", 0
+		}
+		line += muBase.Render(" ") + muFastKey.Render(k[0]) + muFastDim.Render(" "+k[1]+" ")
+		n += kw
+	}
+	return append(out, line)
 }
 
 // sumLabel is the list's label column for a mail of the summary.
@@ -1338,9 +1381,6 @@ func (m *mailModel) sumListLines(w, h int) []string {
 			curEnd = len(lines) - 1
 		}
 	}
-	if len(m.items) == 0 {
-		lines = append(lines, muBase.Render(pad("  Inbox zero", w)))
-	}
 	if cur >= 0 {
 		top := cur
 		if head[cur-1] { // its group's title in sight too
@@ -1366,19 +1406,32 @@ func (m *mailModel) sumListLines(w, h int) []string {
 }
 
 var (
+	muBanOff  = lipgloss.NewStyle().Foreground(c("251")).Background(c("238")).Bold(true) // a banner without a step to take
 	muPanHead = lipgloss.NewStyle().Foreground(c("0")).Background(c("214")).Bold(true)
 	muPanBg   = muBase.Background(c("236")) // the overview's own background
 	muPanText = muPanBg.Foreground(c("230"))
+	muPanKey  = muPanBg.Foreground(c("179")).Bold(true)
 	muPanSub  = muPanBg.Foreground(c("214")).Bold(true)
 	muPanDim  = muPanBg.Foreground(c("248"))
 	muPanErr  = muPanBg.Foreground(c("203"))
 )
 
-// sumPanel is on top of the summary view's list, w wide: the mail that
-// needs you (todo and read, not dealt with), a line each, at most a
-// third of the lh lines (none on a screen too short).
+// overviewHead is the overview's own sentences, without the list under it
+// (the panel lists the mail itself).
+func overviewHead(s string) string {
+	if i := strings.Index(strings.ToLower(s), "needs you:"); i >= 0 {
+		s = s[:i]
+	}
+	return clean(s)
+}
+
+// sumPanel is at the bottom of the summary view, under the list and the
+// preview, w wide: the overview, then the mail that needs you (todo and
+// read, not dealt with), a line each, at most a third of the lh lines and
+// a gap above. A short screen gets the counts and the overview only, a
+// very short one nothing.
 func (m *mailModel) sumPanel(w, lh int) []string {
-	if lh < 12 { // too short a screen: the list only
+	if lh < 12 {
 		return nil
 	}
 	s := m.sum
@@ -1388,36 +1441,91 @@ func (m *mailModel) sumPanel(w, lh int) []string {
 			ready++
 		}
 	}
-	need := m.needsYou()
-	head := fmt.Sprintf(" ✦ NEEDS YOU %d", len(need))
+	progress := ""
 	if !s.done && s.err == "" {
-		head += fmt.Sprintf("  · summing up %d/%d…", ready, len(s.rows))
+		progress = fmt.Sprintf("  · summing up %d/%d…", ready, len(s.rows))
 	}
-	var out []string
+	need := m.needsYou()
+	keys := ""
+	if len(need) > 0 {
+		keys = "T go through them "
+	}
+	line := func(l string) string { return fill(ansi.Truncate(l, w, "…"), w, muPanBg) }
+	gap, blank := muBase.Render(strings.Repeat(" ", w)), line("")
+
+	var say []string // what there is to say before the mail: the overview
+	text, st := overviewHead(s.overview), muPanText.Bold(true)
 	switch {
 	case s.err != "":
-		out = append(out, sumWrap(s.err, " ", w, muPanErr)...)
+		text, st = s.err, muPanErr
 	case len(s.rows) == 0:
-		out = append(out, muPanText.Render(ansi.Truncate(" • Inbox zero: nothing to do.", w, "…")))
-	case len(need) == 0 && s.done:
-		out = append(out, muPanDim.Render(ansi.Truncate(" nothing needs you: the rest is Y away", w, "…")))
+		text = "Inbox zero: nothing to do."
+	case text == "" && len(need) == 0 && s.done:
+		text, st = "nothing needs you: the rest is Y away", muPanDim
 	}
-	keep := max(1, lh/3-2)
+	if text = clean(text); text != "" {
+		say = strings.Split(ansi.Wrap(text, max(10, w-4), ""), "\n")
+	}
+	lines := func(n int) []string { // say, in at most n lines
+		var out []string
+		for i, l := range say {
+			if i == n-1 && len(say) > n {
+				l = ansi.Truncate(l, max(1, w-5), "") + "…"
+			}
+			if i < n {
+				out = append(out, line(st.Render("  "+l)))
+			}
+		}
+		return out
+	}
+
+	most := lh / 3
+	if most < 6 { // short: the counts, and one line of the overview
+		n := map[string]int{}
+		for i := range s.rows {
+			if r := &s.rows[i]; r.acted == "" && sumRowReady(r) {
+				n[r.action()]++
+			}
+		}
+		head := muPanBg.Render("  ")
+		for _, a := range sumGroups {
+			if n[a] > 0 {
+				head += stepBar(a).Render(fmt.Sprintf(" %d %s ", n[a], sumStepName[a])) + muPanBg.Render("  ")
+			}
+		}
+		head += muPanDim.Render(strings.TrimPrefix(progress, "  · "))
+		if room := w - ansi.StringWidth(head) - ansi.StringWidth(keys); keys != "" && room > 0 {
+			head += muPanBg.Render(strings.Repeat(" ", room)) + muPanKey.Render(keys)
+		}
+		return append([]string{gap, line(head)}, lines(1)...)
+	}
+
+	said := lines(2)
+	room := most - 1 - len(said) // the bar, the overview
+	var mails []string
 	for k, r := range need {
-		if k == keep && len(need) > keep {
-			out = append(out, muPanDim.Render(fmt.Sprintf(" +%d more · T goes through them", len(need)-keep)))
+		if k == room-1 && len(need) > room {
+			mails = append(mails, line(muPanDim.Render(fmt.Sprintf("  +%d more", len(need)-k))))
 			break
 		}
 		what := r.subject
 		if r.line.Text != "" {
 			what = r.line.Text
 		}
-		line := muPanSub.Render(" "+ansi.Truncate(clean(r.from), 16, "…")+": ") + muPanText.Render(clean(what))
-		out = append(out, ansi.Truncate(line, w, "…"))
+		mails = append(mails, line(muPanBg.Render("  ")+stepBar(r.action()).Render(" "+sumStepName[r.action()]+" ")+
+			muPanSub.Render("  "+pad(clean(r.from), 16)+" ")+muPanText.Render(clean(what))))
 	}
-	all := []string{fill(muPanHead.Render(ansi.Truncate(head, w, "…")), w, muPanHead)}
-	for _, l := range out {
-		all = append(all, fill(muPanBg.Render("")+l, w, muPanBg))
+	out := []string{gap, sumBarLine(fmt.Sprintf(" ✦ NEEDS YOU %d", len(need))+progress, keys, w, muPanHead)}
+	blanks := 2 // above and below; one more between the overview and the mail
+	if len(said) > 0 && len(mails) > 0 {
+		blanks++
 	}
-	return append(all, muBase.Render(strings.Repeat(" ", w))) // a gap before the list
+	if 1+len(said)+len(mails)+blanks > most || len(said)+len(mails) == 0 { // no room for them
+		return append(append(out, said...), mails...)
+	}
+	out = append(append(out, blank), said...)
+	if blanks == 3 {
+		out = append(out, blank)
+	}
+	return append(append(out, mails...), blank)
 }

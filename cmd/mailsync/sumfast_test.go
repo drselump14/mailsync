@@ -87,7 +87,7 @@ func inInbox(t *testing.T, in string) int {
 func TestSumFastGroupsFoldUndo(t *testing.T) {
 	m, in := fastSetup(t, nil)
 	v := ansi.Strip(m.View())
-	for _, want := range []string{"✦ NEEDS YOU 2", "A: Asks you to sign", "D: Shares photos.", "ARCHIVE 2 ", "News 2", "TODO 1", "READ 1"} {
+	for _, want := range []string{"✦ NEEDS YOU 2", "TODO   A                Asks you to sign", "READ   D                Shares photos.", "ARCHIVE 2 ", "News 2", "TODO 1", "READ 1"} {
 		if !strings.Contains(v, want) {
 			t.Fatalf("view lacks %q:\n%s", want, v)
 		}
@@ -177,5 +177,63 @@ func TestSumFastUsual(t *testing.T) {
 	}
 	if l, _, _ := m.sumLabel(&m.items[0]); l != "↺arch" {
 		t.Fatalf("label %q", l)
+	}
+}
+
+// The overview is under the list and the preview, the width of both: the
+// counts only on a short screen, nothing on a very short one; the view
+// keeps its size.
+func TestSumPanelBottom(t *testing.T) {
+	m, _ := fastSetup(t, nil)
+	m.sum.overview = "A lease to sign and some photos.\n\nNeeds you:\n- sign"
+	for _, tc := range []struct {
+		h         int
+		has, hasN string
+	}{{40, "NEEDS YOU 2", "- sign"}, {22, "NEEDS YOU 2", "- sign"}, {17, " 1 TODO ", "NEEDS YOU"}, {12, "ARCHIVE 2", "T go through"}} {
+		for _, w := range []int{60, 90, 140} {
+			m.width, m.height = w, tc.h
+			v := ansi.Strip(m.View())
+			ls := strings.Split(v, "\n")
+			if len(ls) != tc.h || !strings.Contains(v, tc.has) || strings.Contains(v, tc.hasN) {
+				t.Fatalf("%dx%d: %d lines, want %q and no %q:\n%s", w, tc.h, len(ls), tc.has, tc.hasN, v)
+			}
+			for _, l := range ls {
+				if ansi.StringWidth(l) != w {
+					t.Fatalf("%dx%d: a line %d wide: %q", w, tc.h, ansi.StringWidth(l), l)
+				}
+			}
+			if tc.h > 12 && strings.Index(v, "A lease to sign and") < strings.Index(v, "ARCHIVE 2 ─") {
+				t.Fatalf("%dx%d: the overview is not under the list:\n%s", w, tc.h, v)
+			}
+		}
+	}
+}
+
+// No mail left: "Inbox zero" in the middle, no preview and no overview,
+// also when the last mail was open.
+func TestInboxZero(t *testing.T) {
+	m, _ := fastSetup(t, nil)
+	m.reading = true
+	m.all = nil
+	m.filter()
+	for _, list := range []bool{false, true} {
+		m.listView = list
+		v := ansi.Strip(m.View())
+		ls := strings.Split(v, "\n")
+		at := -1
+		for i, l := range ls {
+			if ansi.StringWidth(l) != m.width {
+				t.Fatalf("line %d is %d wide: %q", i, ansi.StringWidth(l), l)
+			}
+			if strings.Contains(l, "Inbox zero") {
+				at = i
+				if side := strings.Index(l, "Inbox zero"); side < 60 || side > 70 {
+					t.Fatalf("not centred: %q", l)
+				}
+			}
+		}
+		if len(ls) != m.height || at < 12 || at > 16 || m.reading || strings.Contains(v, "│") || strings.Contains(v, "NEEDS YOU") {
+			t.Fatalf("list view %v: at line %d\n%s", list, at, v)
+		}
 	}
 }

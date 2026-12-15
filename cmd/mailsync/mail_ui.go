@@ -214,6 +214,7 @@ type mailModel struct {
 	unreadOnly  bool
 	cur, top    int
 	scroll      int
+	bodyH       int                 // the open or previewed mail's lines on screen, when last drawn
 	preview     map[string][]string // rendered preview lines, by path
 	previewW    int
 	sig         string
@@ -500,6 +501,9 @@ func (m *mailModel) filter() {
 			m.items = append(m.items, it)
 		}
 	}
+	if len(m.items) == 0 { // the open mail was the last one
+		m.reading, m.triage = false, false
+	}
 	cur := min(m.cur, len(m.items)-1)
 	for i, it := range m.items {
 		if it.ID+"\x00"+it.Account == keep {
@@ -513,6 +517,16 @@ func (m *mailModel) filter() {
 
 func (m *mailModel) listHeight() int {
 	return max(3, m.height-1-m.footN()) // the title, the footer
+}
+
+// pageH is how far N and P go: the mail's lines on screen when last drawn,
+// two kept in sight.
+func (m *mailModel) pageH() int {
+	h := m.bodyH
+	if h == 0 {
+		h = m.listHeight()
+	}
+	return max(1, h-2)
 }
 
 // footN is the footer's height: one line in the summary view (its keys
@@ -538,11 +552,43 @@ func (m *mailModel) mainWidth() int {
 	return m.width
 }
 
+// empty: the list has no mail: a message in the middle instead of the
+// list, the preview and the overview.
+func (m *mailModel) empty() bool { return len(m.items) == 0 && !m.attMode && m.comp == nil }
+
+// emptyLines is that message, centred in h lines w wide.
+func (m *mailModel) emptyLines(w, h int) []string {
+	head, sub := "Inbox zero", "nothing to do"
+	switch {
+	case !m.inInbox():
+		head, sub = "No mail here", ""
+		if m.unreadOnly && len(m.results) > 0 {
+			head, sub = "No unread mail", "u: show all"
+		}
+	case m.unreadOnly && (m.query == "" && len(m.all) > 0 || m.query != "" && len(m.results) > 0):
+		head, sub = "No unread mail", "u: show all"
+	}
+	out := make([]string, h)
+	for i := range out {
+		out[i] = fill("", w, muBase)
+	}
+	put := func(i int, s string, st lipgloss.Style) {
+		if i < h {
+			s = ansi.Truncate(s, w, "…")
+			out[i] = fill(muBase.Render(strings.Repeat(" ", (w-ansi.StringWidth(s))/2))+st.Render(s), w, muBase)
+		}
+	}
+	mid := max(0, (h-2)/2)
+	put(mid, head, muSumArch.Bold(true))
+	put(mid+1, sub, muRead)
+	return out
+}
+
 // peek: the selected mail is previewed on the right of the list from the
 // start, following the cursor (in the list or the summary), without being
 // marked read; there is room for it from 100 columns.
 func (m *mailModel) peek() bool {
-	return !m.reading && !m.attMode && m.comp == nil && m.mainWidth() >= 100
+	return len(m.items) > 0 && !m.reading && !m.attMode && m.comp == nil && m.mainWidth() >= 100
 }
 
 // The list shares the width with the mail on the right: previewed (peek)
@@ -1017,9 +1063,9 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 	case "ctrl+u", "pgup":
 		m.move(-m.listHeight() / 2)
 	case "N":
-		m.scroll += max(1, m.listHeight()-2)
+		m.scroll += m.pageH()
 	case "P":
-		m.scroll = max(0, m.scroll-max(1, m.listHeight()-2))
+		m.scroll = max(0, m.scroll-m.pageH())
 	case "J":
 		m.scroll++
 	case "K":
@@ -1389,6 +1435,12 @@ func (m *mailModel) view() string {
 	b.WriteString(m.pendingTx)
 	b.WriteString(title + muBar.Render(strings.Repeat("─", max(0, m.width-ansi.StringWidth(title)))) + "\n")
 
+	var panel []string // the overview, under the list and the preview
+	if sumView && !m.empty() {
+		panel = m.sumPanel(m.mainWidth(), lh)
+	}
+	bh := lh - len(panel) // what is left for them
+	m.bodyH = bh
 	var right []string
 	if m.comp != nil {
 		right = m.compLines(pw)
@@ -1396,23 +1448,34 @@ func (m *mailModel) view() string {
 		right = m.attLines(pw)
 	} else if m.sumSide() || (sumView && m.peek()) {
 		if !sumView || m.sumHead == "" { // a group's title selected: no mail to show
-			right = m.sumRight(pw, lh)
+			right = m.sumRight(pw, bh)
 		}
 	} else if s := m.selected(); s != nil && (m.reading || m.peek()) {
 		right = m.previewLines(s, pw)
-		m.scroll = min(m.scroll, max(0, len(right)-lh))
+		m.scroll = min(m.scroll, max(0, len(right)-bh))
 		right = right[m.scroll:]
 	}
 	var sumLines []string
 	if sumView {
-		sumLines = m.sumPanel(lw, lh) // the overview on top of the list
-		sumLines = append(sumLines, m.sumListLines(lw, lh-len(sumLines))...)
+		sumLines = m.sumListLines(lw, bh)
+	}
+	var none []string
+	if m.empty() {
+		none = m.emptyLines(m.mainWidth(), lh)
 	}
 	split := m.comp == nil && (m.attMode || m.reading || m.peek())
 	sep := muSep.Render("│")
 	for r := 0; r < lh; r++ {
 		if sw := m.sideWidth(); sw > 0 {
 			b.WriteString(m.sideRow(r, sw) + muSideDiv.Render("│"))
+		}
+		if none != nil {
+			b.WriteString(none[r] + "\n")
+			continue
+		}
+		if r >= bh {
+			b.WriteString(panel[r-bh] + "\n")
+			continue
 		}
 		line := ""
 		if r < len(right) {
@@ -1428,8 +1491,6 @@ func (m *mailModel) view() string {
 			left = sumLines[r]
 		case m.top+r < len(m.items):
 			left = m.row(m.top+r, lw)
-		case len(m.items) == 0 && r == 0:
-			left = muBase.Render(pad("  Inbox zero", lw))
 		}
 		if !split {
 			b.WriteString(left + "\n")

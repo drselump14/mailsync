@@ -529,7 +529,7 @@ func TestMailUISummary(t *testing.T) {
 		t.Fatalf("selected %q, list %d wide, want half", m.selected().Subject, m.listWidth())
 	}
 	v := m.View()
-	for _, want := range []string{"Summary · Inbox: 3 messages (2 unread) · local-4b", "✦ NEEDS YOU 1", "Tanaka: Asks you to review the plan", "Tanaka", "↳ Asks you to review the plan by", "TODO 1", "ARCHIVE 1", "OTHER 1", "Y take 2 checked", "[x]   "} {
+	for _, want := range []string{"Summary · Inbox: 3 messages (2 unread) · local-4b", "✦ NEEDS YOU 1", "Two mails came in.", "TODO   Tanaka           Asks you to review the plan", "T go through them", "↳ Asks you to review the plan by", "TODO 1", "ARCHIVE 1", "OTHER 1", "Y take 2 checked", "[x]   "} {
 		if !strings.Contains(v, want) {
 			t.Fatalf("view lacks %q:\n%s", want, v)
 		}
@@ -540,7 +540,7 @@ func TestMailUISummary(t *testing.T) {
 	if m.items[0].Unread != true {
 		t.Fatal("the preview marked the mail read")
 	}
-	if !strings.Contains(v, "Please review by Friday.") || !strings.Contains(v, "suggested: TODO") {
+	if !strings.Contains(v, "Please review by Friday.") || !strings.Contains(v, "✦ TODO") {
 		t.Fatal("the summary view does not preview the selected mail")
 	}
 	if !strings.Contains(v, "↳ Asks you to lunch.") {
@@ -568,7 +568,7 @@ func TestMailUISummary(t *testing.T) {
 	m.width = 140
 	run(m.key("k"))
 	run(m.key("enter")) // open: the preview, its summary and step under it
-	if v := m.View(); !strings.Contains(v, "Please review by Friday.") || !strings.Contains(v, "suggested: TODO") || strings.Contains(v, "Summary · Inbox") {
+	if v := m.View(); !strings.Contains(v, "Please review by Friday.") || !strings.Contains(v, "✦ TODO") || strings.Contains(v, "Summary · Inbox") {
 		t.Fatalf("open mail:\n%s", v)
 	}
 	run(m.key("q"))
@@ -905,7 +905,7 @@ func TestMailUISummaryReadMailLine(t *testing.T) {
 		t.Fatalf("%d calls", calls)
 	}
 	run(m.Update(tea.KeyMsg{Type: tea.KeyEnter}))
-	if v := m.View(); !strings.Contains(v, "A receipt.") || !strings.Contains(v, "suggested: ARCHIVE") || strings.Contains(v, "Not in this summary") {
+	if v := m.View(); !strings.Contains(v, "A receipt.") || !strings.Contains(v, "✦ ARCHIVE") || strings.Contains(v, "Not in this summary") {
 		t.Fatalf("open read mail:\n%s", v)
 	}
 	if len(m.sum.rows) != 1 {
@@ -1332,7 +1332,7 @@ func TestMailUISummaryQuickStepHiddenPane(t *testing.T) {
 		t.Fatal("open mail without the pane: no summary beside it")
 	}
 	run(m, m.sumAuto())
-	if v := m.View(); !strings.Contains(v, "suggested: TODO") { // the step set with t, kept
+	if v := m.View(); !strings.Contains(v, "✦ TODO") { // the step set with t, kept
 		t.Fatalf("no step under the preview:\n%s", v)
 	}
 	run(m.key("y"))
@@ -1459,7 +1459,7 @@ func TestMailUIEmptyInboxSummaryView(t *testing.T) {
 	m.sumWant = true
 	m.reload()
 	m.sumAuto()
-	if v := ansi.Strip(m.View()); !m.sumOn() || !strings.Contains(v, "Inbox zero: nothing to do.") || !strings.Contains(v, "? keys") {
+	if v := ansi.Strip(m.View()); !m.sumOn() || !strings.Contains(v, "nothing to do") || !strings.Contains(v, "? keys") {
 		t.Fatalf("an empty Inbox opens in the summary view: on=%v\n%s", m.sumOn(), v)
 	}
 }
