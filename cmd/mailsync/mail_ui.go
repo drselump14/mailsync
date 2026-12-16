@@ -45,7 +45,8 @@ Inbox reader: every account's INBOX in one list, important mail on top
 marked read); enter opens it.
 
   j/k ↓/↑     move             enter open the mail on the right (q closes)
-  g/G         first/last       N/P  page the open mail; J/K a line
+  g/G         first/last       J/K  scroll the mail previewed; N/P a page
+  In an open mail j/k scroll it and J/K open the next/previous mail.
   z           the open mail alone, the whole width (z again: beside the list)
   e           archive (Inbox mail only: not in Sent, All Mail, Starred, ...)
   m           read/unread      A    Inbox: mark all unread bulk mail read;
@@ -1050,10 +1051,18 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 			return m, m.startSummary(false)
 		}
 		return m, nil
-	case "j", "down", "ctrl+n":
-		m.move(1)
+	case "j", "down", "ctrl+n": // an open mail: through its text; J/K go to the others
+		if m.reading {
+			m.scroll++
+		} else {
+			m.move(1)
+		}
 	case "k", "up", "ctrl+p":
-		m.move(-1)
+		if m.reading {
+			m.scroll = max(0, m.scroll-1)
+		} else {
+			m.move(-1)
+		}
 	case "g", "home":
 		m.move(-len(m.items))
 	case "G", "end":
@@ -1066,10 +1075,18 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 		m.scroll += m.pageH()
 	case "P":
 		m.scroll = max(0, m.scroll-m.pageH())
-	case "J":
-		m.scroll++
-	case "K":
-		m.scroll = max(0, m.scroll-1)
+	case "J", "shift+down": // the other way round: the preview's text, or the next mail
+		if m.reading {
+			m.move(1)
+		} else {
+			m.scroll++
+		}
+	case "K", "shift+up":
+		if m.reading {
+			m.move(-1)
+		} else {
+			m.scroll = max(0, m.scroll-1)
+		}
 	case "u":
 		m.unreadOnly = !m.unreadOnly
 		m.filter()

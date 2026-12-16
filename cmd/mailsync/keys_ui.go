@@ -174,7 +174,7 @@ func (m *mailModel) footHints() (string, []hint) {
 		}
 		hs = append(hs, sepHint, hint{"r", "Reply", false}, hint{"f", "Forward", false},
 			sepHint, hint{"a", "Attachments", false}, hint{"O", "Browser", false},
-			sepHint, hint{"j/k", "Next/prev", false}, hint{"z", map[bool]string{true: "Beside list", false: "Alone"}[m.focus], false}, hint{"q", "Close", false})
+			sepHint, hint{"j/k", "Scroll", false}, hint{"J/K", "Next/prev", false}, hint{"z", map[bool]string{true: "Beside list", false: "Alone"}[m.focus], false}, hint{"q", "Close", false})
 		return "MAIL", keep(hs)
 	case m.sumOn() && m.sumHead != "":
 		hs := []hint{{"Y", "Take all", false}, {"space", "Fold/show", false}}
@@ -187,13 +187,20 @@ func (m *mailModel) footHints() (string, []hint) {
 		if m.pending != nil {
 			hs = append(hs, hint{"u", "Undo", false})
 		}
-		return "SUMMARY", keep(append(hs, sepHint, hint{"space", "Check", false}, hint{"←", "Change", false},
-			sepHint, hint{"enter", "Open", false}, hint{"T", "Triage", false}, hint{"[ ]", "Groups", false},
+		hs = append(hs, sepHint, hint{"space", "Check", false}, hint{"←", "Change", false}, sepHint, hint{"enter", "Open", false})
+		if m.peek() {
+			hs = append(hs, hint{"J/K", "Scroll preview", false})
+		}
+		return "SUMMARY", keep(append(hs, hint{"T", "Triage", false}, hint{"[ ]", "Groups", false},
 			sepHint, hint{"L", "List", false}, hint{"q", "Quit", false}))
 	}
-	hs := []hint{{"enter", "Open", false}, {"e", "Archive", false}, {"m", "Read", false}, {"t", "Todo", false}, {"E", "Event", false}, {"F", "Star", false},
+	hs := []hint{{"enter", "Open", false}}
+	if m.peek() {
+		hs = append(hs, hint{"J/K", "Scroll preview", false})
+	}
+	hs = append(hs, []hint{{"e", "Archive", false}, {"m", "Read", false}, {"t", "Todo", false}, {"E", "Event", false}, {"F", "Star", false},
 		{"r", "Reply", false}, {"R", "Reply all", false}, {"f", "Forward", false}, {"n", "New", false}, {"/", "Search", false},
-		{"c", "Folder", false}}
+		{"c", "Folder", false}}...)
 	if m.inInbox() {
 		hs = append(hs, hint{"L", "Summary view", false})
 	}
@@ -305,7 +312,7 @@ func (m *mailModel) keyGroups() []helpGroup {
 				{"t / o / U / X", "set the step: todo / read / unsubscribe / spam (the mail untouched until y / Y)", false}, {"enter", "open the mail", false},
 				{"L", "the list view (as neomutt's)", false}, {"q", "quit", false}}},
 			{"Mail", []hint{{"r / R / f / n", "reply, reply all, forward, new", off("r")},
-				{"E", "its event to the calendar, with qkal (asks)", false}, {"m / F", "read / unread, star", off("m")}, {"N/P · J/K", "page / line through the mail on the right", false},
+				{"E", "its event to the calendar, with qkal (asks)", false}, {"m / F", "read / unread, star", off("m")}, {"J/K · N/P", "scroll the mail on the right: a line / a page", false},
 				{"/ \\ · c · B", "search here/all, folder, sidebar", false},
 				{"H", "HTML mail: rendered / as text", false}, {"a · O", "attachments (HTML first), browser", false}, {"i / b · A · u", "sender, bulk read, unread only", off("i")}}},
 		}
@@ -313,7 +320,8 @@ func (m *mailModel) keyGroups() []helpGroup {
 	return []helpGroup{
 		{"Move", []hint{{"j/k ↓/↑", "next / previous mail", false}, {"g/G", "first / last", false},
 			{"ctrl+d/u", "half a page", false}, {"enter", "open the mail on the right", false}, {"z", "open it alone, the whole width (again: beside the list)", false},
-			{"N/P · J/K", "page / line through the open mail", false}, {"q", "close the mail · quit", false}}},
+			{"J/K · N/P", "scroll the mail on the right: a line / a page", false},
+			{"j/k · J/K", "in an open mail: scroll it · next / previous mail", false}, {"q", "close the mail · quit", false}}},
 		{"Mail", []hint{{"e", "archive (Inbox mail)", off("e")}, {"m", "read / unread", false},
 			{"t", "todo: star + Todoist task; on one: done", off("t")}, {"E", "its event to the calendar, with qkal (asks)", false}, {"F", "star / unstar, only that", false},
 			{"U", "unsubscribe (asks)", off("U")}, {"X", "spam: to the spam folder (asks)", off("X")},

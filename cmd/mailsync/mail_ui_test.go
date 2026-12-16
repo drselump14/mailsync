@@ -481,9 +481,9 @@ func TestOpenMarksRead(t *testing.T) {
 	if m.items[0].Unread || !m.items[1].Unread {
 		t.Fatal("opening did not mark it read")
 	}
-	run(m.key("j")) // next mail, still open
+	run(m.key("J")) // next mail, still open
 	if !m.reading || m.items[1].Unread {
-		t.Fatal("j in an open mail opens the next one")
+		t.Fatal("J in an open mail opens the next one")
 	}
 }
 
@@ -1567,9 +1567,9 @@ func TestMailUIFocus(t *testing.T) {
 	if !m.alone() || m.listWidth() != 0 || m.previewWidth() != 160 || strings.Contains(v, "│") || !strings.Contains(v, "the first body") {
 		t.Fatalf("z: alone=%v lw=%d pw=%d\n%s", m.alone(), m.listWidth(), m.previewWidth(), v)
 	}
-	m.key("j") // the next mail, still alone
+	m.key("J") // the next mail, still alone
 	if v := ansi.Strip(m.View()); !m.alone() || !strings.Contains(v, "the second body") {
-		t.Fatalf("j alone:\n%s", v)
+		t.Fatalf("J alone:\n%s", v)
 	}
 	m.key("z")
 	if m.alone() || m.listWidth() != 24 {
@@ -1618,5 +1618,66 @@ func TestMailUISummaryEnterAlone(t *testing.T) {
 	m.key("enter")
 	if !m.reading || m.alone() {
 		t.Fatalf("list enter: reading=%v alone=%v", m.reading, m.alone())
+	}
+}
+
+// j/k move in the list and scroll an open mail; J/K scroll the preview
+// and, in an open mail, go to the others.
+func TestMailUIScrollKeys(t *testing.T) {
+	t.Setenv("MAILSYNC_NO_IMAGES", "1")
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
+	for i := 1; i <= 3; i++ {
+		writeRaw(t, filepath.Join(root, "w", "INBOX"), "new", fmt.Sprintf("%d,U=%d", i, i), fmt.Sprintf(
+			"Message-ID: <%d@x>\nFrom: A <a@x.jp>\nSubject: S%d\nDate: Wed, 0%d Dec 2026 10:00:00 +0900\n\n%s", i, i, i, strings.Repeat("a line\n\n", 60)))
+	}
+	for _, c := range []struct {
+		name        string
+		open        bool
+		cur, scroll int
+		keys        string
+		wantCur     int
+		wantScroll  int
+	}{
+		{"list: j, k move", false, 0, 0, "j j k", 1, 0},
+		{"list: J, K scroll the preview", false, 1, 0, "J J shift+down K", 1, 2},
+		{"list: not above the top", false, 1, 0, "K shift+up", 1, 0},
+		{"list: moving starts at the top", false, 0, 5, "j", 1, 0},
+		{"open: j, k scroll", true, 1, 0, "j down ctrl+n k", 1, 2},
+		{"open: not above the top", true, 1, 1, "k up ctrl+p", 1, 0},
+		{"open: J, K go to the others, at their top", true, 1, 4, "J", 2, 0},
+		{"open: K", true, 1, 4, "shift+up", 0, 0},
+		{"open: the last mail stays, where it was", true, 2, 4, "J", 2, 4},
+	} {
+		m := newMailModel(cfg)
+		m.width, m.height, m.listView = 160, 20, true
+		m.syncFn = func(string, string) {}
+		m.reload()
+		if v := ansi.Strip(m.View()); !strings.Contains(v, "Scroll preview") {
+			t.Fatalf("the footer does not tell:\n%s", v)
+		}
+		m.move(c.cur)
+		m.reading, m.scroll = c.open, c.scroll
+		for _, k := range strings.Fields(c.keys) {
+			m.key(k)
+			m.View()
+		}
+		if m.cur != c.wantCur || m.scroll != c.wantScroll || m.reading != c.open {
+			t.Errorf("%s: mail %d line %d (open %v), want mail %d line %d", c.name, m.cur, m.scroll, m.reading, c.wantCur, c.wantScroll)
+		}
+	}
+	m := newMailModel(cfg) // past the end: back at once
+	m.width, m.height, m.listView = 160, 20, true
+	m.reload()
+	m.reading = true
+	for range 500 {
+		m.key("j")
+	}
+	m.View()
+	end := m.scroll
+	m.key("k")
+	if m.View(); end >= 500 || m.scroll != end-1 {
+		t.Fatalf("end %d, then %d", end, m.scroll)
 	}
 }
