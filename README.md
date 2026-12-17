@@ -314,50 +314,214 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 
 ## Mail reader (`mailsync tui`)
 
-`mailsync tui` is a terminal inbox: every account's INBOX in one list, important mail on top (same classification as [triage](#triage-important-vs-bulk), sender overrides included), with the selected mail previewed on the right from the start (100 columns and wider; it follows the cursor, in the list or the summary, and is not marked read); `enter` opens it (HTML-only mail rendered as text with `w3m` when installed) and marks it read; changes are pushed to the server through the daemon at once.
+`mailsync tui` is a terminal inbox that shows every account's INBOX in one list, with important mail on top. It uses the same classification as [triage](#triage-important-vs-bulk), including sender overrides.
 
-| key | |
+The summary view: the Inbox grouped by suggested step, the menu of steps, a whole group taken and undone.
+
+![The summary view: moving through mail, the menu of steps, taking a group and undoing it](docs/tui-summary.gif)
+
+The list view, a mail open beside the list and alone, and the searchable keys.
+
+![The list view: opening a mail, reading it alone, searching the keys](docs/tui-read.gif)
+
+Search over all mail, results as you type.
+
+![Search: results and a preview as you type](docs/tui-search.gif)
+
+The mail in these recordings is invented; `contrib/demo/record.sh` makes them again (needs [vhs](https://github.com/charmbracelet/vhs)).
+
+Start it with `mailsync tui`. Add `-u` to show only unread mail at the start. Your changes go to the server through the daemon straight away.
+
+There are three layouts:
+
+- **Summary view.** The Inbox opens here. Set `summary.pane: false` to open in the list view instead. See [Summary view](#summary-view) below.
+- **List view.** This is the plain list, as neomutt shows it. `L` switches between the summary view and the list view. The summary view is for the Inbox only. Other folders and searches are plain lists and are not summed up.
+- **Open mail.** The mail can sit beside the list or take the whole screen:
+  - **Beside the list.** `enter` in the list view opens the mail here. The list takes 15% of the width.
+  - **Alone.** The mail takes the whole width. Mail opened from the summary view (`enter`), the widget or `mailsync open` starts this way.
+
+At 100 columns or wider, the selected mail shows in a preview on the right from the start. The preview follows the cursor in the list and in the summary. Previewing a mail does not mark it read. `enter` opens the mail and marks it read. If a mail is HTML only and `w3m` is installed, `w3m` renders it as text.
+
+### Keys
+
+**Move and read**
+
+| key | action |
 |---|---|
-| `j`/`k`, `g`/`G` | move, first/last (in an open mail `j`/`k` scroll it) |
-| `J`/`K`, `N`/`P` | scroll the mail previewed on the right, a line / a page (also `shift`+`↓`/`↑`); in an open mail `J`/`K` go to the next/previous mail |
-| `enter` | open the mail previewed on the right (marks it read; its summary and step under it); `j`/`k` scroll it, `N`/`P` a page; `J`/`K` (shift) open the next/previous mail; `q`/`esc` closes it. The list beside an open mail takes 15% of the width |
-| `z` | the open mail alone, the whole width, to focus on it (opens the selected mail if none is open); `J`/`K` keep going mail by mail alone; `z` again puts the list back beside it. Mail opened from the summary view (`enter`), the widget or `mailsync open` starts alone; `enter` in the list view opens it beside the list |
-| `e` | archive. Inbox mail only: in a folder or a search it works on a mail still in the INBOX, and folders like Sent, All Mail or Starred do not offer it |
+| `j`/`k` | List or summary: move. Open mail: scroll it |
+| `g`/`G` | first / last |
+| `J`/`K` | List or summary: scroll the preview one line (also `shift`+`↓`/`↑`). Open mail: next / previous mail |
+| `N`/`P` | scroll the preview or the open mail one page |
+| `enter` | open the selected mail and mark it read. Its summary and step show first |
+| `q`/`esc` | close the open mail |
+| `z` | open mail alone at full width (focus mode). Press again to bring the list back |
+| `a` (also `v`) | attachments |
+| `O` | open the HTML version in the browser, where remote images load. `o` does the same, except in the summary view |
+| `H` | HTML mail rendered inline, or as text |
+| `I` | remote images and styles on/off for this mail. The sender can see it was opened |
+
+- **Focus mode (`z`).** If no mail is open, `z` opens the selected one. `J`/`K` go from mail to mail and stay in focus mode.
+- **Attachments (`a`).** An open mail also lists its attachments under its headers. The HTML version comes first, as in neomutt. In the list:
+  - `j`/`k` move.
+  - `enter` opens the attachment in its app, for example HTML in the browser or a PDF in Preview.
+  - `s` saves it to ~/Downloads.
+  - `a`/`q`/`esc` go back.
+- **HTML (`H`).** Without kitty or `mailsync-html`, `H` shows the HTML part as text instead of the plain part.
+
+**Act on mail**
+
+| key | action |
+|---|---|
+| `e` | archive. Only for mail still in the INBOX. Sent, All Mail and Starred do not offer it |
 | `m` | read / unread |
-| `A` | Inbox: mark all unread bulk mail read. In a folder or search: mark **all** its unread mail read (every match, not just the ones loaded; asks first, pushed to the server) |
-| `i` / `b` | sender always important / always bulk (press again: automatic) |
-| `a` | attachments (also `v`; an open mail lists them under its headers), the HTML version first as neomutt lists it: `enter` opens one in its app (the HTML in the browser, a PDF in Preview, ...), `s` saves it to ~/Downloads, `a`/`q` back |
-| `O` | open the HTML version in the browser (remote images load there; `o` too, but in the summary view `o` plans a step) |
-| `H` | HTML mail rendered inline, or as text (without kitty/`mailsync-html`: the HTML part as text instead of the plain one) |
-| `I` | remote images and styles on/off for this mail (the sender can see it was opened) |
-| `U` | unsubscribe from the sender (asks first; one-click when the mail supports it, else opens the page or the unsubscribe mail) |
-| `/` | search the open folder (from the Inbox: the INBOX; from a folder's search results: that folder again) with the same search screen as neomutt (`mailsync search -i`, see [Interactive search](#interactive-search-kitty-overlay)): results as you type, vim-style editing, a preview, the sort toggle and AI mode (`ctrl-s`, keeping only the folder's mail). The prompt names the folder (`search in Inbox›`). `enter` brings the results back as the list (labelled with their folder, sorted as on the search screen) with the chosen mail selected; `esc` keeps the list as it was. Same query syntax as `mailsync search` (`from:` `subject:` `is:unread` `after:2026-01-01` ...), semantic matches too when set up. In the list, `esc` goes back to the Inbox |
-| `\` | the same search screen on all mail (every folder and account), starting from the search you typed last |
-| `C` | change folder: a centred picker like wtui's chat search, unread folders first; `j`/`k`, `enter`/`l` opens, `i`/`a`/`/` filters by name (`esc` back to the list), `q`/`esc` closes |
-| `c` / `C` | change folder: a picker (Inbox, Unread, Starred, Sent, All Mail, then every account's folders, with unread and total counts from the index); `j`/`k`, `enter` opens one (newest first, 500 at a time, more load as you scroll). `B` shows/hides the folder sidebar |
-| `n` | new mail (from the selected mail's account) |
-| `r` / `R` | reply / reply to all (from the address the mail was sent to; the original is flagged replied once sent) |
-| `f` | forward (inline, with its attachments) |
-| `L` | the summary view ⇄ the list view. The Inbox opens in the summary view (`summary.pane: false`: the list view); the list view is the plain list, as neomutt shows it. From an open mail, back to the summary view. Inbox only: other folders and searches are plain lists and sum nothing up |
-| `Y` | with the summary: take the checked steps at once (on a group title: that group's only; `u` undoes for 8 s). In the summary `space` checks/unchecks a suggestion, `←`/`→` (`h`/`l`) changes its step, `e`/`t`/`o`/`U`/`X` set it at once (archive, todo, open, unsubscribe, spam; the mail is untouched until `y`/`Y`), `ctrl+a` checks/unchecks all |
-| `t` | todo: starred, read (and a Todoist task, see below); on a todo: done (task closed, unstarred, archived) |
-| `E` | event: the appointment, reservation or deadline in the mail, to the calendar with [qkal](https://github.com/drselump14/qkal) (see below) |
-| `F` | star / unstar, only that: the read state stays, no Todoist task, no archive; pushed to the server (Gmail Starred) |
-| `?` | the keys in a box over the screen, grouped (the panel in front first: the open mail, the folders, the attachments); keys that do nothing for the selected mail are dimmed. Type to search them (`unsub`, `reply all`, `summary`: every word must be in the key, its description or its group), `↑`/`↓` choose, `enter` runs the key chosen, `esc` clears the search, then closes. The footer shows only the view or panel with the keys (`SUMMARY`, `LIST`, `MAIL`…) and `? Keys` |
-| `X` | mark as spam: moved to the account's spam folder on the server (asks first) |
-| `u` | unread only |
+| `A` | Inbox: mark all unread bulk mail read. Folder or search: mark **all** unread mail read |
+| `i` / `b` | always treat the sender as important / bulk. Press again to go back to automatic |
+| `t` | todo: starred, read, and a Todoist task (see below). On a todo: done |
+| `F` | star / unstar, only that. Goes to the server (Gmail Starred) |
+| `E` | add the event to the calendar with [qkal](https://github.com/drselump14/qkal) (see [Calendar events](#calendar-events-plugin-event)) |
+| `U` | unsubscribe from the sender. Asks first |
+| `X` | mark as spam. Moves the mail to the account's spam folder on the server. Asks first |
+
+- **`e` in a folder or search.** It works only on a mail that is still in the INBOX.
+- **`A` in a folder or search.** It covers every match, not only the loaded ones. It asks first and the change goes to the server.
+- **`t` on a todo.** Marking it done closes the task, unstars the mail and archives it.
+- **`F`.** The read state stays the same. It creates no Todoist task and does not archive.
+- **`E`.** It finds the appointment, reservation or deadline in the mail.
+- **`U`.** It uses one-click unsubscribe when the mail supports it. Otherwise it opens the unsubscribe page or the unsubscribe mail.
+
+**Write**
+
+| key | action |
+|---|---|
+| `n` | new mail, from the selected mail's account |
+| `r` / `R` | reply / reply to all, from the address the mail was sent to. The original is flagged replied once sent |
+| `f` | forward inline, with its attachments |
+
+**Find and folders**
+
+| key | action |
+|---|---|
+| `/` | search the open folder |
+| `\` | the same search screen on all mail (every folder and account), starting from your last search |
+| `c` / `C` | change folder with the folder picker |
+| `B` | show / hide the folder sidebar |
+| `u` | undo while a step is waiting. Otherwise: show unread mail only |
+| `esc` | in a folder or search list: go back to the Inbox |
+
+- **Search (`/`).** `/` searches the INBOX from the Inbox. From a folder's search results it searches that folder again. It opens the same search screen as neomutt (`mailsync search -i`, see [Interactive search](#interactive-search-kitty-overlay)):
+  - Results appear as you type. Editing is vim-style, and there is a preview.
+  - It has the sort toggle and AI mode (`ctrl-s`). AI mode keeps only the folder's mail.
+  - The prompt names the folder (`search in Inbox›`).
+  - `enter` shows the results as the list, with the chosen mail selected. The list is labelled with the folder and sorted as on the search screen. `esc` keeps the list as it was.
+  - The query syntax is the same as `mailsync search` (`from:` `subject:` `is:unread` `after:2026-01-01` ...). Semantic matches are included too when set up.
+- **Folder picker (`c` / `C`).** The picker is centred on the screen, like wtui's chat search:
+  - It lists Inbox, Unread, Starred, Sent, All Mail, then every account's folders, with unread folders first. Unread and total counts come from the index.
+  - `j`/`k` move, and `enter`/`l` opens a folder. The folder shows newest first, 500 mails at a time, and more load as you scroll.
+  - `i`/`a`/`/` filter folders by name, and `esc` goes back to the list.
+  - `q`/`esc` close the picker.
+
+**View and help**
+
+| key | action |
+|---|---|
+| `L` | summary view ⇄ list view. From an open mail: back to the summary view |
+| `?` | all keys in a box over the screen |
 | `ctrl+r` | reload |
 | `q` | quit |
 
-Keys that make no sense where the selected mail is do nothing (the footer says why) and are dimmed in `?`: `e` outside the Inbox, `U`/`X`/`i`/`b` on your own mail (Sent, Drafts), `X` in Spam, `t` in Drafts, Trash and Spam. Folder kinds are known by name, Gmail's Japanese ones too.
+- **Help box (`?`).** Keys are grouped, and the panel in front comes first (the open mail, the folders or the attachments). Keys that do nothing for the selected mail are dimmed.
+  - To search, type. Every word must appear in the key, its description or its group, for example `unsub`, `reply all` or `summary`.
+  - `↑`/`↓` choose a key and `enter` runs it.
+  - `esc` clears the search, then closes the box.
+- **Footer.** It names the current view or panel (`LIST`, `MAIL`…) and shows its most used keys, with `? Keys` at the end.
 
-Same from the shell: `mailsync read QUERY` marks every unread match read
-(lists counts per folder and asks; `-n` dry run, `-y` no question), e.g.
+A key that makes no sense for the selected mail does nothing. The footer says why, and `?` shows the key dimmed:
+
+- `e` outside the Inbox.
+- `U`/`X`/`i`/`b` on your own mail (Sent, Drafts).
+- `X` in Spam.
+- `t` in Drafts, Trash and Spam.
+
+The reader knows folder kinds by name, including Gmail's Japanese folder names.
+
+To do the same from the shell, `mailsync read QUERY` marks every unread match read. It lists counts per folder and asks first. `-n` is a dry run, and `-y` skips the question. For example:
 `mailsync read folder:archive before:2026-01-01`.
 
-`-u` starts with unread mail only.
+### Summary view
 
-**Summary view (the default; `L` toggles the list view).** A model (Google's Gemini by default, or one running on your own machines: [Osaurus](https://osaurus.ai), Ollama, any OpenAI-compatible API) sums up the unread Inbox mail (at most `max`, default 40), kept up as mail comes in. The summary view is the Inbox grouped by the step suggested: TODO, READ, UNSUBSCRIBE, SPAM, ARCHIVE, then mail still being summed up, mail dealt with (DONE) and the rest of the Inbox (OTHER). Every mail has its summary on the line under it. From 100 columns the list takes the left half and the selected mail is previewed on the right, its whole summary first, in a banner in the colour of the suggested step, and the keys (it is not marked read; `J`/`K` scroll it, `N`/`P` a page); on a narrower screen the list takes the full width. At the bottom, under the list and the preview and as wide as both, **NEEDS YOU** shows the overview of the unread mail, then the TODO and READ mail not dealt with yet, one line each with its step and summary (at most a third of the height; a short screen gets the counts per step and the overview's first line, a very short one nothing). With no mail left, "Inbox zero" stands in the middle, without the preview and the overview. SPAM starts folded to one line naming its senders. `[`/`]` go from group title to group title, `1`–`5` jump to TODO/READ/UNSUBSCRIBE/SPAM/ARCHIVE; on a title `space` folds or shows the group and `Y` takes the whole group. The selected mail carries its keys at its right edge when there is no preview and the list is 70 columns or wider (`y` and its step, `e` archive, `⏎` read); the footer is one line: what `Y` will take (or the last message) and `?` for every key. Steps (`y`, `e`, `Y`) are done after 8 s: the mail leaves the list at once and `u` takes it back (anything still waiting is done when you quit). `T` triages: one mail at a time, alone, its summary and suggested step on top; `y`/`e`/`t`/`U`/`X` act and go on, `s` skips, `q` back. When the last three steps for a sender were the same (from the history), that step is suggested over the model's, marked `↺`. There is no focus to switch: the summary's keys and the list's work at once. `j`/`k` go through the mail in the view's order (round), `g`/`G` first/last. Every suggestion has a check box, checked to start with: `space` unchecks (or checks) the selected one, `ctrl+a` all of them, `←`/`→` (`h`/`l`) change its step (archive → todo → read → unsubscribe → spam; it shows `✎todo`, and the history records it as a change, not an accepted suggestion), or `e`/`t`/`o`/`U`/`X` set it at once and move on. Those letters only plan; on mail without a suggestion (DONE, OTHER) they act as in the list. `y` takes the selected mail's step and moves on to the next; `Y` takes the checked steps at once (archive, todo, unsubscribe: archived once done; spam). Read suggestions are left to read one by one. The title shows the model, progress and how many `Y` takes. An opened mail (`enter`) shows its summary, suggested step and keys first, the mail under them, and the same keys act on it, in either view; `L` there goes back to the summary view. `H` switches HTML mail between rendered and text in both views. `t` todo flags the mail (Starred) and marks it read; `U` unsubscribe asks, then archives; `X` spam asks, then moves it to the spam folder on the server, so Gmail learns from it (`spam_folder` per account overrides the folder the server marks `\Junk`).
+The summary view is the default for the Inbox, and `L` switches to the list view. A model sums up the unread Inbox mail, at most `max` mails (default 40), and keeps up as new mail comes in. By default the model is Google's Gemini. You can also use one running on your own machines: [Osaurus](https://osaurus.ai), Ollama or any OpenAI-compatible API. The view groups the Inbox by the step the model suggests.
+
+**Layout**
+
+- **Groups.** TODO, READ, UNSUBSCRIBE, SPAM and ARCHIVE come first. After them come mail still being summed up, mail already dealt with (DONE) and the rest of the Inbox (OTHER).
+- **Summaries.** Each mail has its summary on the line under it.
+- **Preview.** At 100 columns or wider, the list takes the left half and the selected mail shows on the right.
+  - The whole summary comes first, in a banner coloured by the suggested step, followed by the keys.
+  - The mail is not marked read. `J`/`K` scroll it, and `N`/`P` scroll a page.
+  - On a narrower screen the list takes the full width.
+- **NEEDS YOU.** This panel sits at the bottom, under the list and the preview, as wide as both. It takes at most a third of the height.
+  - It shows an overview of the unread mail.
+  - Then it lists the TODO and READ mail not dealt with yet, one line each with its step and summary.
+  - A short screen shows only the counts per step and the first line of the overview. A very short screen shows nothing.
+- **Inbox zero.** When no mail is left, "Inbox zero" shows in the middle, without the preview or the overview.
+- **SPAM.** The group starts folded to one line that names its senders.
+- **Keys on the selected mail.** When there is no preview and the list is 70 columns or wider, the selected mail shows its keys at its right edge: `y` and its step, `e` archive, `⏎` read.
+- **Footer.** One line shows what `Y` will take, or the last message, and `?` for every key.
+- **Title.** It shows the model, the progress and how many steps `Y` will take.
+- **Focus.** You never switch focus. The summary keys and the list keys work at the same time.
+
+**Keys**
+
+| key | action |
+|---|---|
+| `j`/`k` | move through the mail in the view's order, wrapping around |
+| `g`/`G` | first / last |
+| `[`/`]` | previous / next group title |
+| `1`–`5` | jump to TODO / READ / UNSUBSCRIBE / SPAM / ARCHIVE |
+| `space` | check / uncheck the selected suggestion. On a group title: fold or show the group |
+| `ctrl+a` | check / uncheck all suggestions |
+| `enter` | open the mail. On a group title: show a folded group, or open a shown group's first mail |
+| `t`/`o`/`U`/`X` | plan todo / open / unsubscribe / spam, then move to the next mail |
+| `e` | archive at once, whether there is a suggestion or not |
+| `←` | change the planned step |
+| `l`/`→` | open the menu of steps |
+| `h`/`H` | HTML mail rendered / as text |
+| `y` | take the selected mail's step and move to the next |
+| `Y` | take the checked steps at once |
+| `T` | triage, one mail at a time |
+| `u` | undo |
+
+- **Check boxes.** Every suggestion has a check box, and all boxes start checked.
+- **Mail without a suggestion.** On DONE and OTHER mail, `t`/`o`/`U`/`X` act the same as in the list view.
+- **Changing a step (`←`).** It cycles archive → todo → read → unsubscribe → spam. The mail then shows the new step, for example `✎todo`. The history records it as a change, not as an accepted suggestion.
+- **Menu of steps (`l`/`→`).** It lists Archive, Todo, Read, Unsubscribe, Spam and Calendar event:
+  - `j`/`k` move.
+  - `enter` takes the selected step now.
+  - `e`/`t`/`o`/`U`/`X`/`E` take their step straight away.
+  - `esc`/`h`/`q` close the menu.
+- **What the steps do:**
+  - `t` (todo) stars the mail and marks it read.
+  - `U` (unsubscribe) asks first, then archives.
+  - `X` (spam) asks first, then moves the mail to the spam folder on the server, so Gmail learns from it. By default this is the folder the server marks `\Junk`. Set `spam_folder` per account to use a different one.
+- **An open mail.** Opening a mail with `enter` shows its summary, suggested step and keys first, with the mail under them. The same keys act on it in either view. `L` goes back to the summary view.
+
+**Taking steps and undo**
+
+- **Delay.** Steps taken with `y`, `e` and `Y` happen after 8 s. The mail leaves the list at once, and `u` brings it back. Anything still waiting happens when you quit.
+- **`Y`.** It takes the checked archive, todo, unsubscribe and spam steps at once. Unsubscribed mail is archived once that is done.
+- **A whole group.** On a group title, `y` and `Y` both take only that group's checked steps.
+- **TODO and READ.** TODO can be taken as a group. READ suggestions cannot: read them one by one.
+
+**Triage**
+
+- `T` shows one mail at a time, alone, with its summary and suggested step on top.
+- `y`/`e`/`t`/`U`/`X` act and go to the next mail. `s` skips a mail and `q` goes back.
+
+**Learned suggestions**
+
+- The view checks the history of steps for each sender. If the last three steps for a sender were the same, that step is suggested instead of the model's. Learned suggestions are marked `↺`.
+
+**Summaries in the background**
 
 The daemon sums up new unread Inbox mail after each sync (`auto`, on by default; it waits quietly while the model is not running), so the summary view usually opens with every line ready and only the overview to make. Lines are kept by Message-ID in `summaries.json` next to the index, so a mail is only summed up once. The mail's text is sent to the endpoint: with the default, to Google. Set `provider: openai` to keep it on your machines.
 
@@ -393,36 +557,7 @@ todoist:
   poll: 5m
 ```
 
-**Calendar events.** `E` (also in the `l` menu of the summary view) reads the event a mail is about and hands it to a plugin, by default one that adds it with `qkal add`. An invitation's own data is used when the mail has one (title, time, place, a plain repeat); otherwise the summary's model reads the text (up to 6000 characters, sent to the same endpoint as for summaries). Times with a zone are turned into local time, and the notes get the meeting link and the mail's subject and sender. The mail itself is left as it is.
-
-The built-in plugin opens qkal's add screen (`qkal add --text`, so a qkal that has it) in a separate kitty window, with the event filled in: edit the text with the live preview, the day's other events beside it, `ctrl+t` for another calendar, `enter` to add it (the window closes), `esc esc` to cancel. Anything to check (a date in the past, a repeat that could not be carried over) is shown under it. It starts in the qkal calendar named like the mail account, else in the default one. `calendar.run` changes all this:
-
-```yaml
-calendar:
-  run: mailsync plugin event             # default
-  # run: mailsync plugin event --window overlay --calendar work   # --window os-window|tab|window|overlay, --title T
-  # run: mailsync plugin event --yes     # add it right away, no window
-  # run: here                            # a box in mailsync tui itself (the default without kitty)
-  # run: ~/bin/my-calendar               # your own plugin
-```
-
-Your own plugin is any command (`sh -c`). It gets the event as JSON on stdin, and `MAILSYNC_EVENT_LINE` (the event in qkal's syntax), `MAILSYNC_ACCOUNT` and `MAILSYNC_CONFIG` in its environment. The last line it prints is shown in the status line; on a non-zero exit, the last line of its stderr is shown as the error. It has no terminal, so it opens its own window if it wants to ask. A leading `mailsync ` runs this same binary. Empty fields other than `title`, `start`, `all_day`, `line` and `mail` are left out:
-
-```json
-{"title":"Planning","start":"2026-12-21T14:00:00+09:00","end":"2026-12-21T15:00:00+09:00","all_day":false,
- "place":"Room 3","notes":"https://meet.google.com/…\nMail: Plan (Aiko)","every":"week","until":"2027-03-01",
- "line":"\"Planning\" 2026-12-21 14:00-15:00 every week until 2027-03-01 /work @ \"Room 3\" :: …",
- "warnings":["…"],"mail":{"account":"work","message_id":"…","from":"Aiko <aiko@example.com>","subject":"Plan","path":"/…"}}
-```
-
-With `all_day`, `start` and `end` are dates, `end` the last day. The text comes from a mail, so quote it and never `eval` it. For example, a plugin that keeps a text file instead of a calendar:
-
-```sh
-#!/bin/sh
-jq -r '"\(.start)  \(.title)"' >> ~/events.txt && echo "noted in events.txt"
-```
-
-`mailsync act event <message-id>` does the same as `E` for an Inbox mail (with `run: here` it adds the event without asking).
+**Calendar events.** `E` (also in the `l` menu of the summary view) sends the event in a mail to your calendar, through a plugin: see [Calendar events](#calendar-events-plugin-event).
 
 **mailto: links.** `mailsync compose [mailto:LINK|ADDRESS]` writes a new mail in the terminal it runs in, as `n` does in the TUI: it asks for what the link lacks (To, else the subject), opens the editor, then shows the mail (`y` send, `e` edit, `d` discard). It takes to, cc, bcc, subject and body from the link and nothing else (no attachments, no sender). Nothing is sent without `y`. To open links with it:
 
@@ -734,7 +869,7 @@ Commands:
 
 ### Rules for new mail (`on_new_mail`)
 
-Rules act on new unread mail in `notify_folders` before notmuch runs and notifications are shown. They run in order; the first matching rule wins unless it sets `continue: true`. Each message is handled once (remembered by Message-ID like notifications).
+Rules act on new unread mail in `notify_folders`. They run before notmuch runs and before notifications are shown. Each rule has a `match` part and says what to do with matching mail.
 
 ```yaml
 on_new_mail:
@@ -751,27 +886,90 @@ on_new_mail:
     sound: Sosumi
 ```
 
-- **`match`** — every field given must match. Regular expressions, case-insensitive: `account`, `folder` (server name, e.g. `INBOX`), `from` (the address or `Name <addr>`), `to` (To + Cc), `subject`, `body` (decoded text). Also `otp: true|false` (a one-time code was found), `newsletter: true|false` (the mail offers a way to unsubscribe: a `List-Unsubscribe` header, or unsubscribe wording and link in the body: "unsubscribe", "opt out", "配信停止", "配信の解除", "メール配信の設定", "berhenti berlangganan", …; calendar invitations don't count), and `max_age` (arrival time).
-- **`notify: false`** — no new-mail notification for it. **`sound`** — a different notification sound.
-- **`actions`** — `read` (set \Seen), `flag`, `archive` (like `mailsync archive`). The change is synced to the server right away when the daemon runs (needs `push_flags` / `push_deletes` as usual).
-- **`run`** — a plugin: any command (`sh -c`). The message comes as JSON on stdin; `MAILSYNC_RULE`, `MAILSYNC_ACCOUNT` and `MAILSYNC_CONFIG` are set. Output is discarded (it may hold codes), a non-zero exit is logged. A leading `mailsync ` runs this same binary, so it works under launchd's PATH.
+#### Match
 
-```json
-{"account":"work","folder":"INBOX","path":"/…/INBOX/new/1733…,U=123,FMD5=…:2,",
- "message_id":"<…>","from":"Example","from_addr":"no-reply@example.com","to":"you@example.com",
- "subject":"Your code","date":"2026-12-03T10:15:00+09:00","preview":"…","otp":"482913","rule":"otp",
- "unsubscribe":{"newsletter":true,"one_click":true,"url":"https://…","source":"header"}}
+A rule matches only if every field it gives matches. Text fields are Go regular expressions. They are case-insensitive unless the pattern says `(?-i)`.
+
+| Field | Matches |
+| --- | --- |
+| `account` | The account name. |
+| `folder` | The server folder name, e.g. `INBOX`. |
+| `from` | The sender address, or `Name <addr>`. |
+| `to` | To and Cc. |
+| `subject` | The subject. |
+| `body` | The decoded text of the body. |
+| `otp` | `true` or `false`. `true` if a one-time code was found. |
+| `newsletter` | `true` or `false`. `true` if the mail offers a way to unsubscribe: a `List-Unsubscribe` header, or unsubscribe wording and a link in the body ("unsubscribe", "opt out", "配信停止", "配信の解除", "メール配信の設定", "berhenti berlangganan", …). Calendar invitations don't count. |
+| `max_age` | The arrival time. The mail must have arrived within this time, e.g. `10m`. |
+
+One-time codes are detected locally by keywords in English, Japanese and a few other languages. A code is 4 to 8 digits (or a mixed code like `K7Q2ZP`) near words such as "verification code", "one-time password", "認証コード", "ワンタイムパスワード" or "OTP". Years, amounts, dates, times, postal codes, order and phone numbers, meeting passcodes (Zoom, Teams) and booking confirmation codes are skipped. Codes are never logged.
+
+#### What a rule can do
+
+| Key | Effect |
+| --- | --- |
+| `notify` | `notify: false` shows no new-mail notification for the mail. |
+| `sound` | Plays a different notification sound. |
+| `actions` | A list of `read` (set \Seen), `flag` and `archive` (like `mailsync archive`). |
+| `run` | Runs a plugin: any command, run with `sh -c`. Its output is discarded because it may hold codes. A leading `mailsync ` runs this same binary, so it works under launchd's PATH. |
+| `continue` | `continue: true` lets later matching rules apply too. |
+
+See [Plugins](#plugins).
+
+#### How rules run
+
+- Rules run in order. The first matching rule wins, unless it sets `continue: true`.
+- With `continue: true`, later matching rules apply too. The last `notify` and `sound` set win. Actions add up, without duplicates. Every `run` runs.
+- For each message, plugins run first, then actions.
+- A `run` that fails (non-zero exit) is logged. It does not stop the actions.
+- Actions are synced to the server right away when the daemon runs. This needs `push_flags` / `push_deletes` as usual. Without the daemon, flag and archive changes reach the server at the next sync.
+- Each message is handled once. It is remembered by Message-ID, like notifications.
+- A mail silenced by `notify: false` is remembered, so a re-download does not notify either.
+- Mail older than `postsync.notify_max_age` (default 24h) is not handled by rules. Old mail moved back to the INBOX is left alone.
+- A rule without `name` is called `#1`, `#2`, ... by its position.
+- A bad pattern or an unknown action is a config error.
+
+#### Recipes
+
+Flag mail about invoices:
+
+```yaml
+on_new_mail:
+  - name: invoices
+    match: { subject: invoice }
+    actions: [flag]
 ```
 
-`unsubscribe` is there when a rule used `newsletter:`. `path` is the file as delivered; the client may have renamed it since (flags in the name), so look in `cur/` and `new/` for the same name before `:2,`.
+Read and archive newsletters in one account without a notification:
 
-**Built-in plugin `mailsync plugin otp`** copies the code (`pbcopy`) and shows "Code 482913 · account" with sender and subject (`--no-clipboard`, `--no-notify`). One-time codes are detected locally, keyword based (English, Japanese, a few other languages): a 4–8 digit code (or a mixed code like `K7Q2ZP`) near "verification code", "one-time password", "認証コード", "ワンタイムパスワード", "OTP", ... Years, amounts, dates, times, postal codes, order and phone numbers, meeting passcodes (Zoom, Teams) and booking confirmation codes are skipped. Codes are never logged.
+```yaml
+on_new_mail:
+  - name: work-newsletters
+    match: { account: work, newsletter: true }
+    notify: false
+    actions: [read, archive]
+```
 
-**Try rules** without acting:
+Play a sound for one sender and let later rules apply too:
+
+```yaml
+on_new_mail:
+  - name: boss
+    match: { from: 'boss@example\.com' }
+    sound: Sosumi
+    continue: true
+  - name: urgent
+    match: { subject: urgent }
+    actions: [flag]
+```
+
+#### Try a rule
+
+Test rules without acting on the mail:
 
     mailsync rules test ~/.mail/work/INBOX/cur/1733…   # or pipe a message: mutt <pipe-message>
 
-It prints the matching rules, notification, actions and plugins (the code itself is not printed; `max_age` is ignored).
+It prints the matching rules, the notification, the actions and the plugins. The code itself is not printed. `max_age` is ignored.
 
 ### notmuch
 
@@ -793,6 +991,136 @@ After any sync that changed mail, mailsync runs `notmuch new --quiet`, then `not
 `mailsync postsync check` also verifies that notmuch is reachable, that `tag_batch` exists, and that every account maildir is inside notmuch's `mail_root`. The daemon runs the same check at startup and logs a warning for anything wrong.
 
 `[notmuch]` plus `[postsync]` replace an offlineimap `postsynchook` script like `notmuch new; notmuch tag --batch …; notify-script; sketchybar …`. The built-in notification replaces the notify script.
+
+## Plugins
+
+A plugin is any command that runs with `sh -c` and gets JSON on stdin. There are two hooks. One runs on new mail, the other when you send the event in a mail to your calendar. If the command starts with `mailsync `, it runs this same binary in both hooks, so it also works under launchd's PATH.
+
+| | New mail | Calendar events |
+|---|---|---|
+| Set in | `run` of an `on_new_mail` rule | `calendar.run` |
+| When it runs | A new unread mail in `notify_folders` matches the rule. This happens before notmuch runs and before notifications are shown. | You press `E` in the mail reader (also in the `l` menu of the summary view), or run `mailsync act event <message-id>` |
+| stdin | The message as JSON | The event as JSON |
+| Environment | `MAILSYNC_RULE`, `MAILSYNC_ACCOUNT`, `MAILSYNC_CONFIG` | `MAILSYNC_EVENT_LINE`, `MAILSYNC_ACCOUNT`, `MAILSYNC_CONFIG` |
+| Output | Discarded, because it may hold codes. A non-zero exit is logged. | The last stdout line is shown in the status line. On a non-zero exit, the last stderr line is shown as the error. |
+| Time limit | 30 s | 30 minutes, because the plugin may wait for the user |
+| Built-in plugin | `mailsync plugin otp` | `mailsync plugin event` |
+
+See [rules](#rules-for-new-mail-on_new_mail) for how new-mail rules match and run.
+
+### One-time codes (`plugin otp`)
+
+`mailsync plugin otp` copies the code with `pbcopy`. It also shows a notification "Code 482913 · account" with the sender and subject. Use it in a rule instead of the plain new-mail notification:
+
+```yaml
+on_new_mail:
+  - name: otp                      # one-time codes: copy + notify with the code
+    match: { otp: true, max_age: 10m }
+    run: mailsync plugin otp       # instead of the plain new-mail notification
+    notify: false
+```
+
+Flags:
+
+- `--no-clipboard`: do not copy the code.
+- `--no-notify`: do not show the notification.
+
+The optional "mailsync codes" notifier app keeps code notifications on screen (see Notifications).
+
+How codes are found is described under [Match](#match). Codes are never logged.
+
+### Calendar events (`plugin event`)
+
+`E` reads the event a mail is about and hands it to the calendar plugin. You can also press `E` in the `l` menu of the summary view. `mailsync act event <message-id>` does the same as `E` for an Inbox mail. With `run: here`, it adds the event without asking.
+
+If the mail has an invitation, its own data is used: title, time, place and a plain repeat. Otherwise the summary's model reads the text. It reads up to 6000 characters and sends them to the same endpoint as for summaries. Times with a zone are converted to local time. The notes get the meeting link and the mail's subject and sender. The mail itself is not changed.
+
+By default, the built-in plugin opens qkal's add screen in a separate kitty window, with the event filled in. It uses `qkal add --text`, so you need a qkal version that has it. In that window:
+
+- Edit the text with the live preview. The day's other events are shown beside it.
+- `ctrl+t` picks another calendar.
+- `enter` adds the event and closes the window.
+- `esc esc` cancels.
+
+Anything to check is shown under the text, for example a date in the past or a repeat that could not be carried over. The window starts in the qkal calendar named like the mail account, or in the default calendar if there is none.
+
+`calendar.run` changes this:
+
+```yaml
+calendar:
+  run: mailsync plugin event             # default
+  # run: mailsync plugin event --window overlay --calendar work   # --window os-window|tab|window|overlay, --title T
+  # run: mailsync plugin event --yes     # add it right away, no window
+  # run: here                            # a box in mailsync tui itself (the default without kitty)
+  # run: ~/bin/my-calendar               # your own plugin
+```
+
+`mailsync plugin event` flags:
+
+- `--window os-window|tab|window|overlay`: the kind of kitty window. Default `os-window`.
+- `--title T`: the window title. Default "qkal add".
+- `--calendar C`: the qkal calendar to add to. Default: the one named like the mail account, else qkal's default.
+- `--yes`: add the event right away, with no window.
+
+### Write your own
+
+A plugin is any command, run with `sh -c`. It gets JSON on stdin and the environment variables from the table above.
+
+A new-mail plugin gets the message:
+
+```json
+{"account":"work","folder":"INBOX","path":"/…/INBOX/new/1733…,U=123,FMD5=…:2,",
+ "message_id":"<…>","from":"Example","from_addr":"no-reply@example.com","to":"you@example.com",
+ "subject":"Your code","date":"2026-12-03T10:15:00+09:00","preview":"…","otp":"482913","rule":"otp",
+ "unsubscribe":{"newsletter":true,"one_click":true,"url":"https://…","source":"header"}}
+```
+
+`unsubscribe` is only there when a rule used `newsletter:`. `path` is the file as it was delivered. The client may have renamed it since then, because flags are part of the name. To find the file, look in `cur/` and `new/` for the same name before `:2,`.
+
+A calendar plugin gets the event. Empty fields are left out, except `title`, `start`, `all_day`, `line` and `mail`:
+
+```json
+{"title":"Planning","start":"2026-12-21T14:00:00+09:00","end":"2026-12-21T15:00:00+09:00","all_day":false,
+ "place":"Room 3","notes":"https://meet.google.com/…\nMail: Plan (Aiko)","every":"week","until":"2027-03-01",
+ "line":"\"Planning\" 2026-12-21 14:00-15:00 every week until 2027-03-01 /work @ \"Room 3\" :: …",
+ "warnings":["…"],"mail":{"account":"work","message_id":"…","from":"Aiko <aiko@example.com>","subject":"Plan","path":"/…"}}
+```
+
+With `all_day`, `start` and `end` are dates, and `end` is the last day. `MAILSYNC_EVENT_LINE` holds the event in qkal's syntax. A calendar plugin has no terminal. If it needs to ask the user something, it must open its own window.
+
+**Security:** all text in the JSON comes from a mail. Quote it, and never `eval` it.
+
+This calendar plugin keeps a text file instead of a calendar:
+
+```sh
+#!/bin/sh
+jq -r '"\(.start)  \(.title)"' >> ~/events.txt && echo "noted in events.txt"
+```
+
+This new-mail plugin appends the sender and subject of each matching mail to a file:
+
+```sh
+#!/bin/sh
+jq -r '"\(.from_addr)  \(.subject)"' >> ~/mail-log.txt
+```
+
+Use it in a rule. Rules run in order and the first matching rule wins, so `continue: true` lets the next rules run as well:
+
+```yaml
+on_new_mail:
+  - name: log
+    match: { account: work }
+    run: ~/bin/mail-log
+    continue: true
+```
+
+**Tip:** to test a plugin, pipe one JSON line into it:
+
+```sh
+echo '{"title":"Planning","start":"2026-12-21T14:00:00+09:00","all_day":false}' | ~/bin/my-calendar
+```
+
+`mailsync rules test <file>` prints the matching rules and the plugins they would run, without running them.
 
 ## Not yet
 
