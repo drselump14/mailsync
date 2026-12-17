@@ -9,10 +9,13 @@ import datetime as dt
 import email.utils
 import hashlib
 import json
+import math
 import os
+import struct
 import sys
 import time
 import uuid
+import zlib
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -159,6 +162,64 @@ def messages():
     ]
 
 
+def picture(sky, sun, hills, w=960, h=400):
+    """A PNG landscape: a sky gradient, a sun and three ridges."""
+    top, low = sky
+    rows = bytearray()
+    ridges = [[h * (0.50 + 0.14 * i) + h * 0.10 * math.sin(x / (95 - 18 * i) + 2 * i) + h * 0.045 * math.sin(x / 31 + i)
+               for x in range(w)] for i in range(3)]
+    for y in range(h):
+        t = y / h
+        back = bytes(int(a + (b - a) * t) for a, b in zip(top, low))
+        rows.append(0)
+        for x in range(w):
+            c = bytes(sun) if (x - w * 0.72) ** 2 + (y - h * 0.30) ** 2 < (h * 0.13) ** 2 else back
+            for i in range(3):
+                if y > ridges[i][x]:
+                    c = bytes(hills[i])
+            rows += c
+
+    def part(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + part(b"IDAT", zlib.compress(bytes(rows), 9)) + part(b"IEND", b""))
+
+
+WINTER = (((70, 120, 180), (205, 225, 240)), (255, 250, 225), ((150, 175, 200), (85, 115, 145), (35, 60, 85)))
+SUNSET = (((90, 60, 130), (255, 170, 110)), (255, 225, 140), ((165, 90, 120), (110, 55, 95), (55, 30, 65)))
+
+
+def card(title, text, price, colour):
+    return (f'<td width="33%" valign="top" style="padding:8px"><div style="background:{colour};height:70px;'
+            f'border-radius:8px"></div><p style="margin:10px 0 2px"><b>{title}</b></p>'
+            f'<p style="margin:0;color:#667">{text}</p><p style="margin:6px 0;color:#b4532a"><b>{price}</b></p></td>')
+
+
+# subject: (picture, HTML); the picture is attached and shown by its cid
+HTML = {
+    "New arrivals in winter outerwear": (WINTER, f"""<body style="margin:0;background:#eef2f5;font-family:Helvetica,Arial,sans-serif">
+<div style="max-width:640px;margin:0 auto;background:#ffffff">
+<div style="background:#23405a;color:#ffffff;padding:16px 24px;font-size:20px"><b>FJORDLINE</b> OUTFITTERS</div>
+<img src="cid:picture" width="640" style="display:block;width:100%">
+<div style="padding:20px 24px">
+<h1 style="margin:0 0 8px;color:#23405a;font-size:26px">Winter is here</h1>
+<p style="color:#445;margin:0 0 14px">Insulated parkas, wool layers and waterproof boots. Free shipping on orders over EUR 80 this week.</p>
+<table width="100%" cellspacing="0" cellpadding="0"><tr>
+{card("Ridge parka", "Down, waterproof", "EUR 189", "#4f7696")}{card("Wool layer", "Merino, midweight", "EUR 64", "#b4532a")}{card("Trail boots", "Lined, high grip", "EUR 129", "#5c6b4a")}
+</tr></table>
+<p style="text-align:center;margin:18px 0 6px"><a href="https://example.com/winter" style="background:#b4532a;color:#ffffff;padding:12px 28px;border-radius:6px;text-decoration:none"><b>See the collection</b></a></p>
+</div></div></body>"""),
+    "Photos from Grandma's 80th birthday": (SUNSET, """<body style="margin:0;background:#ffffff;font-family:Georgia,serif;font-size:17px;color:#333">
+<div style="max-width:640px;margin:0 auto;padding:20px 24px">
+<p>Hi dear,</p>
+<p>I finally sorted the photos from Grandma's birthday party. <b>She loved the cake you brought</b>, she still talks about it!</p>
+<img src="cid:picture" width="592" style="display:block;width:100%;border-radius:10px">
+<p style="color:#888;font-size:14px;text-align:center"><i>The view from the terrace, just before dinner</i></p>
+<p>The album link is in the family group chat. Let me know which ones you want printed for her.</p>
+<p>Hugs,<br>Aunt Marta</p></div></body>"""),
+}
+
+
 def overview():
     return (f"You have 14 unread messages: sign the Northgate service agreement by Friday 17:00, "
             f"review Tomas's Q1 capacity plan by Thursday noon, and attend the dentist on {dentist_day()} at 10:30. "
@@ -192,6 +253,10 @@ def setup(target):
         for k, v in extra.items():
             m[k] = v
         m.set_content("\n".join(body) + "\n")
+        if subject in HTML:
+            pic, html = HTML[subject]
+            m.add_alternative(html, subtype="html")
+            m.get_payload()[1].add_related(picture(*pic), "image", "png", cid="<picture>", filename="picture.png")
         counters[acct] += 1
         n = counters[acct]
         h = hashlib.md5(f"{subject}{ts}".encode()).hexdigest()[:12]

@@ -1,6 +1,12 @@
 # mailsync
 
-An offlineimap-style IMAP → Maildir mirror in Go. It runs as a daemon with IDLE push, a control socket so you can trigger a sync while it runs, and OAuth2 tokens from [oama](https://github.com/pdobsan/oama).
+An offlineimap-style IMAP → Maildir mirror in Go. It runs as a daemon with IDLE push, a control socket so you can trigger a sync while it runs, and OAuth2 tokens from [oama](https://github.com/pdobsan/oama). It also has a [mail reader](#mail-reader-mailsync-tui) for the terminal, [rules](#rules-for-new-mail-on_new_mail) for new mail and [plugins](#plugins).
+
+![mailsync tui: moving through mail, the menu of steps, taking a group and undoing it](docs/tui-summary.gif)
+
+HTML mail with its images, drawn in the terminal (kitty):
+
+![HTML mail with images in mailsync tui: beside the list, alone, as text and back](docs/tui-html.gif)
 
 ## Install
 
@@ -316,11 +322,7 @@ With DeepSeek (through aichat) the rewrite takes under a second; with a 4B local
 
 `mailsync tui` is a terminal inbox that shows every account's INBOX in one list, with important mail on top. It uses the same classification as [triage](#triage-important-vs-bulk), including sender overrides.
 
-The summary view: the Inbox grouped by suggested step, the menu of steps, a whole group taken and undone.
-
-![The summary view: moving through mail, the menu of steps, taking a group and undoing it](docs/tui-summary.gif)
-
-The list view, a mail open beside the list and alone, and the searchable keys.
+The [summary view](#summary-view) and HTML mail are shown at the top of this page. The list view, a mail open beside the list and alone, and the searchable keys.
 
 ![The list view: opening a mail, reading it alone, searching the keys](docs/tui-read.gif)
 
@@ -328,7 +330,7 @@ Search over all mail, results as you type.
 
 ![Search: results and a preview as you type](docs/tui-search.gif)
 
-The mail in these recordings is invented; `contrib/demo/record.sh` makes them again (needs [vhs](https://github.com/charmbracelet/vhs)).
+The mail in these recordings is invented; `contrib/demo/record.sh` makes them again (needs [vhs](https://github.com/charmbracelet/vhs); the HTML one films a kitty window on macOS).
 
 Start it with `mailsync tui`. Add `-u` to show only unread mail at the start. Your changes go to the server through the daemon straight away.
 
