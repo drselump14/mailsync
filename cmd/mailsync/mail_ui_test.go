@@ -1681,3 +1681,117 @@ func TestMailUIScrollKeys(t *testing.T) {
 		t.Fatalf("end %d, then %d", end, m.scroll)
 	}
 }
+
+// tab and B move the keys into the sidebar; enter there opens the folder
+// as a list wide enough for dates, no mail opened.
+func TestMailUISidebar(t *testing.T) {
+	t.Setenv("MAILSYNC_NO_IMAGES", "1")
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")},
+		Accounts: []config.Account{{Name: "w", Maildir: filepath.Join(root, "w"), OfflineimapAccount: "w", Sep: "."}}}
+	writeRaw(t, filepath.Join(root, "w", "INBOX"), "new", "1,U=1", "Message-ID: <a@x>\nFrom: A <a@x.jp>\nSubject: First\nDate: Wed, 02 Dec 2026 10:00:00 +0900\n\nbody\n")
+	m := newMailModel(cfg)
+	m.width, m.height, m.listView = 160, 20, true
+	m.reload()
+	press := func(k string) {
+		msg := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
+		switch k {
+		case "tab":
+			msg = tea.KeyMsg{Type: tea.KeyTab}
+		case "enter":
+			msg = tea.KeyMsg{Type: tea.KeyEnter}
+		}
+		m.Update(msg)
+	}
+	press("B")
+	if !m.sideOn || !m.sideActive() {
+		t.Fatal("B shows the sidebar, the keys in it")
+	}
+	m.side = []sideEntry{{label: "Inbox"}, {label: "Sent", query: "folder:sent", total: 1}}
+	press("tab")
+	if m.sideActive() || !m.sideOn {
+		t.Fatal("tab goes back to the list, the sidebar still shown")
+	}
+	press("enter") // a mail open: the folder's list replaces it
+	press("tab")
+	if v := ansi.Strip(m.View()); !m.sideActive() || !strings.Contains(v, "FOLDERS") {
+		t.Fatalf("tab goes into the sidebar:\n%s", v)
+	}
+	press("j")
+	press("enter")
+	if m.query != "folder:sent" || m.reading || m.sideActive() {
+		t.Fatalf("enter: query %q reading %v in sidebar %v", m.query, m.reading, m.sideActive())
+	}
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "Loading Sent…") || strings.Contains(v, "No mail here") {
+		t.Fatalf("while it loads:\n%s", v)
+	}
+	it := m.all[0]
+	it.folder = "sent"
+	m.Update(mailFound{query: "folder:sent", results: []mailItem{it}, total: 1})
+	v := ansi.Strip(m.View())
+	if lw := m.listWidth(); lw != m.mainWidth()*45/100 || !strings.Contains(v, "12-02 A ") || strings.Contains(v, "Loading") {
+		t.Fatalf("list width %d of %d:\n%s", lw, m.mainWidth(), v)
+	}
+	m.width, m.query, m.queryTitle = 200, "is:unread", "Unread" // over all folders: each row names its own
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "sent    12-02 A ") {
+		t.Fatalf("folder and date:\n%s", v)
+	}
+	m.width, m.query, m.queryTitle = 160, "folder:sent", "Sent"
+	press("enter") // the mail open: 15% again
+	if lw := m.listWidth(); lw != 24 {
+		t.Fatalf("open mail: list width %d", lw)
+	}
+	m.reading, m.width = false, 70 // too narrow for it
+	press("tab")
+	if m.sideActive() || !strings.Contains(m.flash, "80 columns") {
+		t.Fatalf("narrow: %q", m.flash)
+	}
+}
+
+// A folder's first page shows before its size is known; the pages go on
+// from the rows read, so a file gone since does not make mail show twice.
+func TestMailUIFolderPages(t *testing.T) {
+	t.Setenv("MAILSYNC_NO_IMAGES", "1")
+	root := t.TempDir()
+	cfg := &config.Config{General: config.General{StateDir: root}, Index: config.Index{Path: filepath.Join(root, "index.db")}}
+	in := filepath.Join(root, "w", "INBOX")
+	const n = pageSize + 20
+	for i := range n {
+		writeRaw(t, in, "cur", fmt.Sprintf("%d,U=%d:2,S", i, i+1), fmt.Sprintf(
+			"Message-ID: <%d@x>\nFrom: A <a@x.jp>\nSubject: S%d\nDate: %s\n\nx\n", i, i, time.Unix(1764000000+int64(i)*60, 0).Format(time.RFC1123Z)))
+	}
+	x, err := index.Open(cfg.Index.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.Update(context.Background(), []index.Source{{Account: "w", Root: filepath.Join(root, "w")}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	x.Close()
+	os.Remove(filepath.Join(in, "cur", fmt.Sprintf("%d,U=%d:2,S", n-1, n))) // the newest, gone since
+
+	m := newMailModel(cfg)
+	m.width, m.height, m.listView = 160, 20, true
+	m.side = []sideEntry{{label: "Inbox"}, {label: "All Mail", query: "after:1970-01-01"}}
+	_, cmd := m.Update(m.openSide(1)())
+	if len(m.results) != pageSize-1 || !m.counting || !strings.Contains(ansi.Strip(m.View()), "more as you scroll") {
+		t.Fatalf("first page: %d mails, counting %v", len(m.results), m.counting)
+	}
+	drainCmd(m, cmd)
+	if m.counting || m.total != n {
+		t.Fatalf("count: %d (counting %v), want %d", m.total, m.counting, n)
+	}
+	m.move(n)
+	_, cmd = m.Update(nil) // near the end: the next page
+	drainCmd(m, cmd)
+	seen := map[string]bool{}
+	for _, it := range m.results {
+		if seen[it.ID] {
+			t.Fatalf("%s twice", it.ID)
+		}
+		seen[it.ID] = true
+	}
+	if len(seen) != n-1 || m.moreCmd() != nil {
+		t.Fatalf("%d mails, want %d", len(seen), n-1)
+	}
+}

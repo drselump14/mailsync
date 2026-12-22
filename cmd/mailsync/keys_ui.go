@@ -156,7 +156,7 @@ func (m *mailModel) footHints() (string, []hint) {
 		return out
 	}
 	switch {
-	case m.sideFocus:
+	case m.sideActive():
 		return "FOLDERS", []hint{{"j/k", "Move", false}, {"enter", "Open", false}, {"tab", "List", false}, {"B", "Hide", false}}
 	case m.attMode:
 		return "ATTACHMENTS", []hint{{"j/k", "Move", false}, {"enter", "Open", false}, {"s", "Save to ~/Downloads", false}, {"a", "Back", false}}
@@ -205,7 +205,7 @@ func (m *mailModel) footHints() (string, []hint) {
 		hs = append(hs, hint{"L", "Summary view", false})
 	}
 	hs = append(hs, []hint{{"U", "Unsubscribe", false}, {"X", "Spam", false}, {"i/b", "Sender", false}, {"A", "Bulk read", false},
-		{"u", "Unread only", false}, {"B", "Sidebar", false}, {"q", "Quit", false}}...)
+		{"u", "Unread only", false}, {"tab", "Sidebar", false}, {"q", "Quit", false}}...)
 	for i := range hs { // i/b: one chip, one rule
 		if hs[i].key == "i/b" && m.keyOff("i", it) != "" {
 			hs[i].off = true
@@ -313,7 +313,7 @@ func (m *mailModel) keyGroups() []helpGroup {
 				{"L", "the list view (as neomutt's)", false}, {"q", "quit", false}}},
 			{"Mail", []hint{{"r / R / f / n", "reply, reply all, forward, new", off("r")},
 				{"E", "its event to the calendar, with qkal (asks)", false}, {"m / F", "read / unread, star", off("m")}, {"J/K · N/P", "scroll the mail on the right: a line / a page", false},
-				{"/ \\ · c · B", "search here/all, folder, sidebar", false},
+				{"/ \\ · c", "search here/all, change folder", false}, {"tab", "into the folder sidebar, and back", false}, {"B", "show / hide the sidebar", false},
 				{"H", "HTML mail: rendered / as text", false}, {"a · O", "attachments (HTML first), browser", false}, {"i / b · A · u", "sender, bulk read, unread only", off("i")}}},
 		}
 	}
@@ -330,7 +330,7 @@ func (m *mailModel) keyGroups() []helpGroup {
 		{"Look", []hint{{"a", "attachments", false}, {"H", "HTML rendered / as text", false}, {"I", "remote images on/off", false},
 			{"O (o)", "open in the browser", false}}},
 		{"Find", []hint{{"/", "search this folder (live, preview, ctrl-s: AI)", false}, {"\\", "search all mail", false}, {"c", "change folder", false},
-			{"B", "folder sidebar", false}, {"u", "unread only", false}, {"esc", "back to the Inbox", false}, {"ctrl+r", "reload", false}}},
+			{"tab", "into the folder sidebar, and back", false}, {"B", "show / hide the sidebar", false}, {"u", "unread only", false}, {"esc", "back to the Inbox", false}, {"ctrl+r", "reload", false}}},
 		{"Summary (Inbox)", []hint{{"L", "the summary view: the Inbox grouped by the step suggested", !m.inInbox()}}},
 	}
 }
@@ -398,6 +398,9 @@ func (m *mailModel) helpKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			rows, _ := m.helpRows()
 			if k := runKey(rows[keys[m.helpSel]].h.key); k != "" {
 				m.helpQuery, m.helpSel = nil, 0
+				if m.sideActive() && (k == "enter" || k == "tab" || k == "B") {
+					return m.sideKey(k)
+				}
 				return m.key(k)
 			}
 		}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image/png"
 	"log/slog"
+	"math"
 	"mime"
 	"os"
 	"os/exec"
@@ -88,8 +89,9 @@ A mail is marked read when it is opened (or moved to while one is open).
               the results; esc: back
   \           the same, all mail
   c / C       change folder: a picker (j/k, enter; i or / filters), unread first;
-              B shows/hides the folder sidebar
-  tab         switch the keys between the list and the summary pane
+              B shows the folder sidebar, the keys in it (again: hides it)
+  tab         into the sidebar (shown if hidden) and back to the list; in it
+              j/k move, enter opens the folder
   ?           the keys in a box: type to search, ↑/↓ choose, enter runs it,
               esc clears the search, then closes
   n           new mail         r/R  reply / reply to all
@@ -250,6 +252,9 @@ type mailModel struct {
 	sideTop    int
 	sideOpen   int    // entry shown in the list (0 = Inbox, -1 = a search)
 	queryTitle string // the open folder's name ("" = a typed search)
+	opening    bool   // that folder's first page is on its way
+	counting   bool   // and its size
+	paged      int    // rows of it read from the index so far
 
 	searchNewest bool           // the search is sorted newest first (the search UI's toggle)
 	searchAI     bool           // the list is AI mode's pick: not searched again
@@ -361,7 +366,13 @@ type (
 		results []mailItem
 		offset  int // >0: a further page of a folder
 		total   int // the folder's size (-1: unknown)
+		read    int // a page: rows the index gave, files gone since included
 		err     error
+	}
+	mailCount struct { // a folder's size, counted after its first page is shown
+		query string
+		total int
+		err   error
 	}
 	mailRender struct {
 		key, file string
@@ -561,6 +572,8 @@ func (m *mailModel) empty() bool { return len(m.items) == 0 && !m.attMode && m.c
 func (m *mailModel) emptyLines(w, h int) []string {
 	head, sub := "Inbox zero", "nothing to do"
 	switch {
+	case m.opening:
+		head, sub = "Loading "+m.queryTitle+"…", ""
 	case !m.inInbox():
 		head, sub = "No mail here", ""
 		if m.unreadOnly && len(m.results) > 0 {
@@ -606,7 +619,10 @@ func (m *mailModel) listWidth() int {
 	if m.sumOn() { // the summary view, browsing: its summaries need the room
 		return max(10, w/2)
 	}
-	return max(10, min(max(24, w*15/100), w-20)) // a mail open (either view), or the list view: 15%
+	if m.query != "" && m.peek() { // browsing a folder or a search: dates and whole subjects
+		return w * 45 / 100
+	}
+	return max(10, min(max(24, w*15/100), w-20)) // a mail open (either view), or the Inbox's list view: 15%
 }
 
 // alone: the open mail is shown by itself (z), no list beside it.
@@ -775,21 +791,34 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.loading = false
 			if msg.err != nil {
 				m.setFlash("loading more: "+msg.err.Error(), true)
-			} else if msg.offset == len(m.results) {
-				m.results = append(m.results, msg.results...)
-				if len(msg.results) == 0 {
-					m.total = len(m.results) // the index had fewer than counted
+			} else if msg.offset == m.paged {
+				m.paged += msg.read
+				have := map[string]bool{} // mail that came or went meanwhile shifts the pages
+				for i := range m.results {
+					have[m.results[i].Path] = true
+				}
+				for _, it := range msg.results {
+					if !have[it.Path] {
+						m.results = append(m.results, it)
+					}
+				}
+				if msg.read < pageSize {
+					m.total = m.paged // the end: the index may have fewer than counted
 				}
 				m.filter()
 			}
 			return m, nil
 		}
-		m.total, m.loading = msg.total, false
+		m.total, m.loading, m.opening, m.counting, m.paged = msg.total, false, false, false, msg.read
+		var count tea.Cmd
 		if msg.err != nil {
 			m.setFlash("search: "+msg.err.Error(), true)
 			m.query = ""
 		} else {
 			m.results = msg.results
+			if msg.read == pageSize { // there may be more
+				m.counting, count = true, m.countCmd()
+			}
 			if m.queryTitle != "" {
 				m.setFlash("esc: back to the Inbox", false)
 			} else {
@@ -802,7 +831,15 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.selectPath(m.pickPath)
 			m.pickPath = ""
 		}
-		return m, m.readLater()
+		return m, tea.Batch(m.readLater(), count)
+	case mailCount:
+		if msg.query == m.query && m.counting {
+			m.counting = false
+			if m.total = msg.total; msg.err != nil { // the pages tell where it ends
+				m.total = math.MaxInt
+			}
+		}
+		return m, nil
 	case mailTxDone:
 		m.pendingTx = ""
 		return m, nil
@@ -973,7 +1010,7 @@ func (m *mailModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.pick {
 			return m.pickKey(msg)
 		}
-		if m.sideFocus {
+		if m.sideActive() {
 			return m.sideKey(msg.String())
 		}
 		if m.attMode {
@@ -1021,12 +1058,13 @@ func (m *mailModel) key(k string) (tea.Model, tea.Cmd) {
 			m.backToInbox()
 		}
 	case "B":
-		m.sideOn = !m.sideOn
-		m.sideFocus = false
-		m.preview = map[string][]string{}
 		if m.sideOn {
-			return m, m.loadSide()
+			m.hideSide()
+			return m, nil
 		}
+		return m, m.enterSide()
+	case "tab": // into the sidebar; tab there: back to the list
+		return m, m.enterSide()
 	case "c", "C": // folders: the picker
 		m.pick, m.pickTyping, m.pickInput, m.pickSel = true, false, nil, 0
 		if len(m.side) == 0 {
@@ -1432,7 +1470,11 @@ func (m *mailModel) view() string {
 				n = len(m.results)
 			}
 			info = fmt.Sprintf(" %s: %d messages", m.queryTitle, n)
-			if len(m.results) < n {
+			if m.opening {
+				info = " " + m.queryTitle
+			} else if m.counting || n == math.MaxInt {
+				info = fmt.Sprintf(" %s: %d messages loaded, more as you scroll", m.queryTitle, len(m.results))
+			} else if m.paged < n {
 				info += fmt.Sprintf(" (%d loaded, more as you scroll)", len(m.results))
 			}
 		}
@@ -1519,6 +1561,10 @@ func (m *mailModel) view() string {
 	if m.comp != nil {
 		m.flash, m.flashErr = m.composeFoot()
 	}
+	if sumView && m.sideActive() && m.flash == "" { // the keys go to the sidebar
+		b.WriteString(m.footLines(m.width, 1)[0])
+		return b.String()
+	}
 	if sumView && m.comp == nil { // one line: what Y will do (or the message), ? on the right
 		b.WriteString(m.sumFoot(m.width))
 		return b.String()
@@ -1561,7 +1607,7 @@ func (m *mailModel) row(i, w int) string {
 	label := "bulk "
 	switch {
 	case it.folder != "":
-		label = pad(it.folder, 5)
+		label = pad(ansi.Truncate(clean(it.folder), 7, "…"), 7) + " "
 	case it.cat == newsletter.Important:
 		label = "imp  "
 	}
@@ -1569,8 +1615,12 @@ func (m *mailModel) row(i, w int) string {
 	if it.Unread {
 		labelSt = muUnread
 	}
-	if l, st, ok := m.sumLabel(&it); ok {
-		label, labelSt = l, st
+	if m.inInbox() {
+		if l, st, ok := m.sumLabel(&it); ok {
+			label, labelSt = l, st
+		}
+	} else if m.oneFolder() { // the title names it
+		label = ""
 	}
 	if m.sumOn() { // room for a check box and a step changed (✎todo)
 		label = pad(label, 6)
@@ -2081,8 +2131,9 @@ func (m *mailModel) search(q string, newest bool) tea.Cmd {
 		var rs []index.Result
 		if newest { // a folder: first page, newest first
 			rs, err = x.Page(ctx, q, 0, pageSize)
-			if n, _, cerr := x.CountQuery(ctx, q); cerr == nil {
-				total = n
+			if err == nil {
+				its := toItems(rs)
+				return mailFound{query: q, results: its, total: len(its), read: len(rs)}
 			}
 		} else {
 			rs, err = x.SearchSorted(ctx, q, 300, sortNew)
@@ -2094,18 +2145,33 @@ func (m *mailModel) search(q string, newest bool) tea.Cmd {
 	}
 }
 
+// countCmd counts the open folder's mail; its first page is up already.
+func (m *mailModel) countCmd() tea.Cmd {
+	q := m.query
+	return func() tea.Msg {
+		x, err := m.openIndex()
+		if err != nil {
+			return mailCount{query: q, err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		n, _, err := x.CountQuery(ctx, q)
+		return mailCount{query: q, total: n, err: err}
+	}
+}
+
 // pageSize is how many messages of a folder are loaded at a time.
 const pageSize = 500
 
 // moreCmd loads the next page of the open folder when the cursor gets
 // near the end of what is loaded.
 func (m *mailModel) moreCmd() tea.Cmd {
-	if m.query == "" || m.queryTitle == "" || m.loading || m.total <= len(m.results) ||
+	if m.query == "" || m.queryTitle == "" || m.loading || m.counting || m.total <= m.paged ||
 		m.cur < len(m.items)-100 {
 		return nil
 	}
 	m.loading = true
-	q, off := m.query, len(m.results)
+	q, off := m.query, m.paged
 	return func() tea.Msg {
 		x, err := m.openIndex()
 		if err != nil {
@@ -2117,7 +2183,7 @@ func (m *mailModel) moreCmd() tea.Cmd {
 		if err != nil {
 			return mailFound{query: q, offset: off, err: err}
 		}
-		return mailFound{query: q, offset: off, results: toItems(rs)}
+		return mailFound{query: q, offset: off, results: toItems(rs), read: len(rs)}
 	}
 }
 
@@ -2162,7 +2228,7 @@ type sideEntry struct {
 
 // openIndex opens the search index once (off the UI goroutine).
 func (m *mailModel) openIndex() (*index.Index, error) {
-	m.idxOnce.Do(func() { m.idx, m.idxErr = index.Open(m.cfg.Index.Path) })
+	m.idxOnce.Do(func() { m.idx, m.idxErr = index.OpenRead(m.cfg.Index.Path) })
 	return m.idx, m.idxErr
 }
 
@@ -2225,7 +2291,7 @@ func folderLabel(f string) string {
 
 func (m *mailModel) backToInbox() {
 	m.query, m.queryTitle, m.results, m.sideOpen = "", "", nil, 0
-	m.searchNewest, m.searchAI = false, false
+	m.searchNewest, m.searchAI, m.opening = false, false, false
 	m.searchTyped, m.searchScope, m.searchLabel = "", "", ""
 	m.cur, m.top = 0, 0
 	m.filter()
@@ -2238,6 +2304,7 @@ func (m *mailModel) openSide(i int) tea.Cmd {
 	}
 	e := m.side[i]
 	m.sideOpen = i
+	m.reading, m.triage, m.attMode, m.scroll = false, false, false, 0 // the folder's list, not its first mail opened (and marked read)
 	if e.query == "" {
 		m.backToInbox()
 		return m.readLater()
@@ -2247,8 +2314,49 @@ func (m *mailModel) openSide(i int) tea.Cmd {
 	m.searchTyped, m.searchScope, m.searchLabel = "", "", ""
 	m.cur, m.top = 0, 0
 	m.filter()
-	m.setFlash("loading "+e.label+"…", false)
+	m.opening = true
 	return m.search(e.query, true)
+}
+
+// oneFolder: the list is a single folder, named in the title.
+func (m *mailModel) oneFolder() bool {
+	return m.queryTitle != "" && strings.Contains(m.query, "folder:")
+}
+
+// sideActive: the keys go to the sidebar, and it is on screen.
+func (m *mailModel) sideActive() bool { return m.sideFocus && m.sideWidth() > 0 }
+
+// enterSide moves the keys into the sidebar, on the folder open, showing
+// it first when it is hidden.
+func (m *mailModel) enterSide() tea.Cmd {
+	if m.width < 80 {
+		m.setFlash("the sidebar needs 80 columns (c: change folder)", false)
+		return nil
+	}
+	m.sideFocus = true
+	m.sideCur = min(max(0, m.sideOpen), max(0, len(m.side)-1))
+	m.sideScroll()
+	if m.sideOn {
+		return nil
+	}
+	m.sideOn = true
+	m.preview = map[string][]string{}
+	return m.loadSide()
+}
+
+func (m *mailModel) hideSide() {
+	m.sideOn, m.sideFocus = false, false
+	m.preview = map[string][]string{}
+}
+
+// sideScroll keeps the sidebar's cursor in sight.
+func (m *mailModel) sideScroll() {
+	lh := m.listHeight()
+	if m.sideCur < m.sideTop {
+		m.sideTop = m.sideCur
+	} else if m.sideCur >= m.sideTop+lh {
+		m.sideTop = m.sideCur - lh + 1
+	}
 }
 
 func (m *mailModel) sideKey(k string) (tea.Model, tea.Cmd) {
@@ -2257,7 +2365,7 @@ func (m *mailModel) sideKey(k string) (tea.Model, tea.Cmd) {
 	case "q", "ctrl+c":
 		return m, tea.Quit
 	case "j", "down", "ctrl+n":
-		m.sideCur = min(m.sideCur+1, len(m.side)-1)
+		m.sideCur = max(0, min(m.sideCur+1, len(m.side)-1))
 	case "k", "up", "ctrl+p":
 		m.sideCur = max(m.sideCur-1, 0)
 	case "g", "home":
@@ -2270,15 +2378,11 @@ func (m *mailModel) sideKey(k string) (tea.Model, tea.Cmd) {
 	case "tab", "esc", "h", "left":
 		m.sideFocus = false
 	case "B":
-		m.sideOn, m.sideFocus = false, false
-		m.preview = map[string][]string{}
+		m.hideSide()
+	case "?":
+		m.helpOn = true
 	}
-	lh := m.listHeight()
-	if m.sideCur < m.sideTop {
-		m.sideTop = m.sideCur
-	} else if m.sideCur >= m.sideTop+lh {
-		m.sideTop = m.sideCur - lh + 1
-	}
+	m.sideScroll()
 	return m, nil
 }
 
@@ -2313,7 +2417,7 @@ func (m *mailModel) sideRow(r, w int) string {
 	line := name + strings.Repeat(" ", max(0, w-ansi.StringWidth(name)-len(right))) + right
 	st := muSide
 	switch {
-	case m.sideFocus && i == m.sideCur:
+	case m.sideActive() && i == m.sideCur:
 		st = muSideCur
 	case i == m.sideOpen:
 		st = muSideOpen

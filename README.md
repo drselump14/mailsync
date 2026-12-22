@@ -406,7 +406,8 @@ At 100 columns or wider, the selected mail shows in a preview on the right from 
 | `/` | search the open folder |
 | `\` | the same search screen on all mail (every folder and account), starting from your last search |
 | `c` / `C` | change folder with the folder picker |
-| `B` | show / hide the folder sidebar |
+| `tab` | into the folder sidebar (shown if hidden), and back to the list |
+| `B` | show the folder sidebar with the keys in it / hide it |
 | `u` | undo while a step is waiting. Otherwise: show unread mail only |
 | `esc` | in a folder or search list: go back to the Inbox |
 
@@ -421,6 +422,9 @@ At 100 columns or wider, the selected mail shows in a preview on the right from 
   - `j`/`k` move, and `enter`/`l` opens a folder. The folder shows newest first, 500 mails at a time, and more load as you scroll.
   - `i`/`a`/`/` filter folders by name, and `esc` goes back to the list.
   - `q`/`esc` close the picker.
+
+- **Sidebar (`tab`, `B`).** It needs 80 columns. In it, `j`/`k` move, `enter`/`l` opens the folder and goes to its list, and `tab`/`esc` go back to the list.
+- **Folder and search lists.** While you browse, the list takes 45% of the width, with dates and longer subjects. An open mail narrows it to 15%, as in the Inbox.
 
 **View and help**
 
