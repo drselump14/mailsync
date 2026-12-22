@@ -46,8 +46,10 @@ func (x *Index) CountQuery(ctx context.Context, query string) (total, unread int
 	if where == "" { // "": every message
 		where = "1"
 	}
-	err = x.db.QueryRowContext(ctx, `SELECT count(DISTINCT coalesce(nullif(d.msgid,''), d.key)),
-		count(DISTINCT CASE WHEN instr(coalesce(d.flags,''), 'S') = 0 THEN coalesce(nullif(d.msgid,''), d.key) END)
+	// d.id, not d.key: every index has it, so a date filter counts from
+	// docs_page alone instead of reading each message's row, body and all.
+	err = x.db.QueryRowContext(ctx, `SELECT count(DISTINCT coalesce(nullif(d.msgid,''), d.id)),
+		count(DISTINCT CASE WHEN instr(coalesce(d.flags,''), 'S') = 0 THEN coalesce(nullif(d.msgid,''), d.id) END)
 		FROM docs d WHERE `+where, args...).Scan(&total, &unread)
 	return total, unread, err
 }

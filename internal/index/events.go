@@ -44,6 +44,10 @@ END;
 // queueEvents lists every message in events_todo, once per index: those
 // indexed before there was an events table.
 func queueEvents(db *sql.DB) error {
+	var done int // looked up first: a write waits for whoever is indexing
+	if err := db.QueryRow(`SELECT count(*) FROM meta WHERE k = 'events'`).Scan(&done); err == nil && done > 0 {
+		return nil
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		return err

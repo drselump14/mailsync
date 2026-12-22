@@ -109,6 +109,29 @@ func Open(path string) (*Index, error) {
 	return &Index{db: db}, nil
 }
 
+// OpenRead opens the index for queries only. It writes nothing, so it does
+// not wait for the daemon while that is indexing, and several queries run
+// at once. An index not there yet, or of another version, is opened (and
+// made) by Open.
+func OpenRead(path string) (*Index, error) {
+	if _, err := os.Stat(path); err != nil {
+		return Open(path)
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(10000)&_pragma=query_only(1)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(4)
+	var v, tables int
+	err = db.QueryRow(`SELECT (SELECT user_version FROM pragma_user_version),
+		(SELECT count(*) FROM sqlite_master WHERE name IN ('docs', 'docs_page', 'docs_counts', 'fts', 'grams', 'vecs', 'meta', 'events'))`).Scan(&v, &tables)
+	if err != nil || v != schemaVersion || tables != 8 {
+		db.Close()
+		return Open(path)
+	}
+	return &Index{db: db}, nil
+}
+
 func (x *Index) Close() error {
 	if x.Contexts != nil {
 		x.Contexts.Close()
