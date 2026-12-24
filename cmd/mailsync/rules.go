@@ -161,15 +161,21 @@ func pluginCmd(ctx context.Context, cfgPath string, log *slog.Logger, args []str
 	if err != nil {
 		return err
 	}
+	nr := hooks.New(cfg.Notmuch, cfg.Postsync, "", log)
+	return nr.Note(ctx, otpNote(m, !*noClip))
+}
+
+// otpNote has the code and who sent it in the title, the line macOS shows
+// in bold and first.
+func otpNote(m rules.Msg, copied bool) hooks.Note {
 	from := m.From
 	if from == "" {
 		from = m.Addr
 	}
-	msg := "One-time code"
-	if !*noClip {
-		msg += " (copied to clipboard)"
+	msg := m.Account
+	if copied {
+		msg += " · copied to clipboard"
 	}
-	nr := hooks.New(cfg.Notmuch, cfg.Postsync, "", log)
-	return nr.Note(ctx, hooks.Note{Title: "Code " + m.OTP + " · " + m.Account,
-		Subtitle: from + " — " + m.Subject, Message: msg, Group: "mailsync-otp", Click: true, Sticky: true})
+	return hooks.Note{Title: m.OTP + " · " + from, Subtitle: m.Subject, Message: msg,
+		Group: "mailsync-otp", Click: true, Sticky: true}
 }

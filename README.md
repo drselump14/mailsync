@@ -1016,7 +1016,7 @@ See [rules](#rules-for-new-mail-on_new_mail) for how new-mail rules match and ru
 
 ### One-time codes (`plugin otp`)
 
-`mailsync plugin otp` copies the code with `pbcopy`. It also shows a notification "Code 482913 · account" with the sender and subject. Use it in a rule instead of the plain new-mail notification:
+`mailsync plugin otp` copies the code with `pbcopy`. It also shows a notification titled "482913 · Sender", with the subject and account below. Use it in a rule instead of the plain new-mail notification:
 
 ```yaml
 on_new_mail:

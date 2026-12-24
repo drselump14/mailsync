@@ -2,7 +2,8 @@
 //
 // A candidate code counts only near an OTP keyword ("verification code",
 // "認証コード", "one-time password", ...). Years, amounts, order numbers,
-// postal codes and dates are skipped.
+// postal codes and dates are skipped, and so are links and HTML tags (some
+// senders put HTML in the plain text part).
 package otp
 
 import (
@@ -40,7 +41,9 @@ var (
 
 	numRe   = regexp.MustCompile(`\d{3}[ -]\d{3}(?:\d)?|\d{4}[ -]\d{4}|\d{4,8}`)
 	alnumRe = regexp.MustCompile(`\b[A-Z0-9]{6,8}\b`)
-	gpfxRe  = regexp.MustCompile(`\b[A-Z]{1,3}-(\d{4,8})\b`) // "G-482913"
+	// "http://url6300.verify.example.com/…": tracking links hold digits and keywords
+	markupRe = regexp.MustCompile(`(?i)https?://[!#-;=?-~]+|</?[a-z][^<>]*>`)
+	gpfxRe   = regexp.MustCompile(`\b[A-Z]{1,3}-(\d{4,8})\b`) // "G-482913"
 )
 
 const (
@@ -67,6 +70,7 @@ func Find(subject, body string) string {
 
 func find(t string, allowWeak bool) string {
 	meeting, booking := meetingRe.MatchString(t), bookingRe.MatchString(t)
+	t = markupRe.ReplaceAllString(t, " ")
 	var strong [][]int
 	for _, k := range strongRe.FindAllStringIndex(t, -1) {
 		kw := t[k[0]:k[1]]
@@ -166,6 +170,10 @@ func plausible(t string, s span, code string, numeric bool) bool {
 	next := firstRune(t[s.b:])
 	// part of a longer number, decimal, amount, time, date, path, URL, phone
 	if strings.ContainsRune("0123456789/$¥€£#+@_=&?%", prev) || strings.ContainsRune("0123456789,%/@_=&", next) {
+		return false
+	}
+	// "url6300", "v4821": part of a word
+	if prev >= 'a' && prev <= 'z' || prev >= 'A' && prev <= 'Z' {
 		return false
 	}
 	// "10:15", "3.14", "1,234" — but "code: 482913" is fine

@@ -17,6 +17,12 @@ func TestFind(t *testing.T) {
 		{"otp word", "OTP for login", "Use OTP 58210 to continue. Do not share it.", "58210"},
 		{"prefers code over year", "Security code", "© 2026 Example Inc.\nYour security code is 640211", "640211"},
 
+		{"html in plain text, digits in link host", "Verify Your Account", `<p>Your verification code is:</p> 482913 <p>This code will expire in 10 minutes.</p> <br><p>If you didn't expect this, <a href="http://url6300.verify.example.com/ls/click?upn=u001.cC">change your password</a>.</p>`, "482913"},
+		{"bare link host", "Verify Your Account", "Your verification code is: 482913\nurl6300.verify.example.com", "482913"},
+		{"only a link", "Verify Your Account", "Verify here: http://url6300.verify.example.com/ls/click", ""},
+		{"code right after a tag", "Verify", "<b>Verification code</b><td>482913</td>", "482913"},
+		{"link before ja keyword", "確認", "https://example.com/a認証コード：482913", "482913"},
+
 		{"no keyword", "Your order has shipped", "Order #48291355 will arrive Tuesday.", ""},
 		{"amount", "Payment received", "Thank you, we received ¥12,345 for invoice 2026-001.", ""},
 		{"promo with weak keyword", "Sale", "Use code SAVE20 for 20% off", ""},
