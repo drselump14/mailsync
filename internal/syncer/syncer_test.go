@@ -37,7 +37,7 @@ func newSyncer(t *testing.T, addr string) *Syncer {
 		Interval:           config.Duration{Duration: time.Hour},
 		Maildir:            filepath.Join(dir, "Mail"),
 		OfflineimapAccount: "test", LocalRepository: "test-Local", RemoteRepository: "test-Remote",
-		Sep: ".",
+		Sep: ".", ArchiveFolder: "Archive",
 	}
 	return &Syncer{
 		Gen:  config.General{StateDir: filepath.Join(dir, "meta")},
@@ -251,7 +251,7 @@ func TestAdoptOfflineimapData(t *testing.T) {
 }
 
 func TestPushFlagsAndDeletes(t *testing.T) {
-	srv := testimap.Start(t)
+	srv := testimap.Start(t, "Archive")
 	c := srv.Client()
 	for i := 0; i < 4; i++ {
 		testimap.Append(t, c, "INBOX", testimap.Msg("m"+strconv.Itoa(i)))
@@ -288,6 +288,10 @@ func TestPushFlagsAndDeletes(t *testing.T) {
 	if _, ok := sf[4]; ok {
 		t.Fatal("uid 4 not deleted on server")
 	}
+	if n := len(serverFlags(t, c, "Archive")); n != 1 {
+		t.Fatalf("uid 4 not archived: %d", n)
+	}
+	s.mustRun(t) // downloads the archived message
 	if f := maildir.FlagsOf(fileFor(t, inbox, 3)); f != "FS" {
 		t.Fatalf("local uid 3 = %s", f)
 	}

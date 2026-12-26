@@ -805,12 +805,14 @@ Completes every subcommand and flag, plus values taken from your config: account
 
 - **Read-only by default.** Folders are opened with EXAMINE and bodies fetched with BODY.PEEK[]. Without `push_*` the server is never modified. A local flag edit is kept until the server's flags change, and a message deleted locally is downloaded again.
 - **`push_flags = true`:** three-way flag merge using the status DB as the common base. A change on either side is applied to both, and a removal on either side wins.
-- **`push_deletes = true`:** a message deleted locally gets `\Deleted` and is removed with UID EXPUNGE (or EXPUNGE if the server lacks UIDPLUS). Guard: if more than 10 messages *and* more than half the folder vanished locally, mailsync refuses and reports an error.
+- **`push_deletes = true`:** a message deleted locally gets `\Deleted` and is removed with UID EXPUNGE. If the server lacks UIDPLUS, mailsync refuses: a plain EXPUNGE would also remove what other programs marked as deleted. Guard: if more than 10 messages *and* more than half the folder vanished locally, mailsync refuses and reports an error.
 - **Gmail deletes = archive.** On Gmail every folder except All Mail is a label.
   - A local delete in a label folder (INBOX, custom labels, Starred) is pushed as `\Deleted` + EXPUNGE, and Gmail only removes that label. The message stays in All Mail, i.e. it's **archived**, not trashed.
   - A local delete in **All Mail** itself (your `archive` folder) is **not** pushed: the message stays archived on Gmail, stays deleted locally, and is not downloaded again (its status row is kept).
   - Detection uses the `X-GM-EXT-1` capability plus the `\All` special-use attribute (or the name `[Gmail]/All Mail`).
   - Note: offlineimap would try to delete it from All Mail.
+  - Local deletes in Gmail's own Trash and Spam are not pushed either.
+- **Other servers: archive, never delete.** A message leaves a server folder only when another copy is there: one uploaded in the same sync (a local move), or one in `archive_folder`. Without another copy it moves to `archive_folder`. Local deletes in `archive_folder` itself are not pushed. If the server has no such folder, nothing is removed and the sync reports an error.
 - **UIDVALIDITY change:** the folder is skipped with an error, as offlineimap does. Nothing is deleted.
 - **Lost status DB:** files with a valid `U=`/`FMD5` are adopted, not downloaded again.
 - **`push_new = true`:** local-only messages are uploaded with APPEND, as offlineimap does. These are files with no UID or with another folder's FMD5, e.g. a message moved in mutt or a draft saved locally.
@@ -1127,6 +1129,20 @@ echo '{"title":"Planning","start":"2026-12-21T14:00:00+09:00","all_day":false}' 
 ```
 
 `mailsync rules test <file>` prints the matching rules and the plugins they would run, without running them.
+
+## IMAP through Elixir
+
+With `imap_backend: elixir` in an account, all its IMAP work (IDLE, sync, spam) is done by a separate service, `imapd/`, built on [ex_imap](../ex_imap). The default is `go`. Config, sign-in, maildirs and the sync rules stay in Go.
+
+```sh
+imapd/install.sh             # build, install and start it (LaunchAgent local.mailsync-imap)
+imapd/install.sh uninstall   # back to Go: takes imap_backend out of the config too
+```
+
+- After changing `imap_backend`, `idle` or an account's server, restart both: `launchctl kickstart -k gui/$(id -u)/local.mailsync-imap`, and the same for `local.mailsync`.
+- It keeps the connections open, and asks for the state of INBOX every 10 s next to IDLE, since Gmail reports changes late or not at all.
+- Logs: `~/.local/state/mailsync-elixir/watch.jsonl` (connections, changes) and `~/Library/Logs/mailsync-imap.log` (crashes).
+- Tests with the real service: `MAILSYNC_IMAPD_RELEASE=<release>/bin/mailsync_imap go test ./internal/imapd`.
 
 ## Not yet
 

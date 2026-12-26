@@ -26,6 +26,12 @@ type Server struct {
 
 func Start(t *testing.T, mailboxes ...string) *Server {
 	t.Helper()
+	return StartCaps(t, imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapIMAP4rev2: {}}, mailboxes...)
+}
+
+// StartCaps starts a server with other capabilities.
+func StartCaps(t *testing.T, caps imap.CapSet, mailboxes ...string) *Server {
+	t.Helper()
 	mem := imapmemserver.New()
 	u := imapmemserver.NewUser(User, Pass)
 	for _, m := range append([]string{"INBOX"}, mailboxes...) {
@@ -38,7 +44,7 @@ func Start(t *testing.T, mailboxes ...string) *Server {
 		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
 			return mem.NewSession(), nil, nil
 		},
-		Caps:         imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapIMAP4rev2: {}},
+		Caps:         caps,
 		InsecureAuth: true,
 	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

@@ -231,6 +231,9 @@ type General struct {
 	MaildirRoot string `toml:"maildir_root" yaml:"maildir_root"`
 	StateDir    string `toml:"state_dir" yaml:"state_dir"`
 	Socket      string `toml:"socket" yaml:"socket"`
+	// IMAPDSocket: where the Elixir IMAP service (imapd/) listens, for
+	// accounts with imap_backend: elixir. Default <state_dir>/imapd.sock.
+	IMAPDSocket string `toml:"imapd_socket" yaml:"imapd_socket"`
 	Notify      bool   `toml:"notify" yaml:"notify"`
 	OamaCmd     string `toml:"oama_cmd" yaml:"oama_cmd"`
 	// OAuth: "builtin" (default; Go port of oama-rs) or "oama" (run OamaCmd).
@@ -252,8 +255,11 @@ type Account struct {
 	Host string `toml:"host" yaml:"host"`
 	Port int    `toml:"port" yaml:"port"`
 	// TLS: "implicit" (default, port 993), "starttls", or "none" (testing only).
-	TLS  string `toml:"tls" yaml:"tls"`
-	User string `toml:"user" yaml:"user"`
+	TLS string `toml:"tls" yaml:"tls"`
+	// IMAPBackend: "go" (default), or "elixir" to let the Elixir IMAP
+	// service do what it can do so far (moving spam). Sync is always Go.
+	IMAPBackend string `toml:"imap_backend" yaml:"imap_backend"`
+	User        string `toml:"user" yaml:"user"`
 	// Auth: "oauth2" (via oama, XOAUTH2) or "password" (via password_cmd).
 	Auth        string `toml:"auth" yaml:"auth"`
 	OamaEmail   string `toml:"oama_email" yaml:"oama_email"`     // defaults to user
@@ -384,6 +390,10 @@ func (c *Config) normalize() error {
 		g.Socket = filepath.Join(g.StateDir, "ctl.sock")
 	}
 	g.Socket = expand(g.Socket)
+	if g.IMAPDSocket == "" {
+		g.IMAPDSocket = filepath.Join(g.StateDir, "imapd.sock")
+	}
+	g.IMAPDSocket = expand(g.IMAPDSocket)
 	if g.OamaCmd == "" {
 		g.OamaCmd = "oama"
 	}
@@ -475,6 +485,13 @@ func (c *Config) normalize() error {
 		seen[a.Name] = true
 		if a.Host == "" || a.User == "" {
 			return fmt.Errorf("account %s: host and user required", a.Name)
+		}
+		switch a.IMAPBackend {
+		case "":
+			a.IMAPBackend = "go"
+		case "go", "elixir":
+		default:
+			return fmt.Errorf("account %s: imap_backend must be \"go\" or \"elixir\", got %q", a.Name, a.IMAPBackend)
 		}
 		if a.TLS == "" {
 			a.TLS = "implicit"

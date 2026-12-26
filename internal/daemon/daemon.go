@@ -151,6 +151,9 @@ func (d *Daemon) start(parent context.Context, cfg *config.Config) {
 		d.workers[a.Name] = w
 		d.wg.Add(1)
 		go func() { defer d.wg.Done(); w.run(ctx) }()
+		if a.IMAPBackend == "elixir" {
+			continue // the service watches these, and asks for a sync over the ctl socket
+		}
 		for _, f := range a.Idle {
 			d.wg.Add(1)
 			go func() { defer d.wg.Done(); w.watch(ctx, f) }()

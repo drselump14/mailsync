@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
 
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/term"
@@ -28,6 +29,7 @@ import (
 	"github.com/drselump14/mailsync/internal/ctl"
 	"github.com/drselump14/mailsync/internal/daemon"
 	"github.com/drselump14/mailsync/internal/hooks"
+	"github.com/drselump14/mailsync/internal/imapd"
 	"github.com/drselump14/mailsync/internal/layout"
 	"github.com/drselump14/mailsync/internal/maildir"
 	"github.com/drselump14/mailsync/internal/oauth"
@@ -66,6 +68,10 @@ Commands:
                                 details, archive, events and mail you confirm
   auth <account>                authorize the account's OAuth2 (opens browser)
   oauth <cmd> ...               built-in oama: access|renew|show|authorize|printenv|template
+  imapd check <account>         ask the Elixir IMAP service (imapd/) if the account works
+  imapd accounts | credential <account> [--renew]
+                                for the Elixir IMAP service (imapd/): JSON on stdout;
+                                credential prints a secret
   token <account>               check that a token can be obtained (not printed)
   search [flags] query...       full-text search (see mailsync search -h; -i = interactive)
   show [--highlight q] FILE     print a message readably
@@ -191,6 +197,8 @@ func main() {
 		err = oauthCmd(ctx, *cfgPath, args[1:])
 	case "auth", "token":
 		err = authCmd(ctx, *cfgPath, args[0], args[1:])
+	case "imapd":
+		err = imapdCmd(ctx, *cfgPath, os.Stdout, args[1:])
 	case "help", "-h", "--help":
 		flag.Usage()
 	default:
@@ -407,12 +415,12 @@ func foldersCmd(ctx context.Context, cfgPath string, args []string) error {
 	if !ok {
 		return fmt.Errorf("unknown account %q", args[0])
 	}
-	c, err := syncer.Dial(ctx, cfg.General, *a, nil)
+	c, err := syncer.Connect(ctx, cfg.General, *a)
 	if err != nil {
 		return err
 	}
 	defer c.Close()
-	list, err := c.List("", "*", nil).Collect()
+	list, err := c.List()
 	if err != nil {
 		return err
 	}
@@ -427,8 +435,8 @@ func foldersCmd(ctx context.Context, cfgPath string, args []string) error {
 			}
 		}
 		if !noselect {
-			if st, err := c.Status(mb.Mailbox, &imap.StatusOptions{NumMessages: true}).Wait(); err == nil && st.NumMessages != nil {
-				n = fmt.Sprint(*st.NumMessages)
+			if st, err := c.Status(mb.Mailbox); err == nil {
+				n = fmt.Sprint(st.NumMessages)
 			}
 		}
 		want := "no"
@@ -438,7 +446,6 @@ func foldersCmd(ctx context.Context, cfgPath string, args []string) error {
 		fmt.Fprintf(tw, "%s\t%s\t%s\n", mb.Mailbox, n, want)
 	}
 	tw.Flush()
-	_ = c.Logout().Wait()
 	return nil
 }
 
@@ -455,17 +462,17 @@ func verifyCondstore(ctx context.Context, cfgPath string, args []string) error {
 	if !ok {
 		return fmt.Errorf("unknown account %q", name)
 	}
-	c, err := syncer.Dial(ctx, cfg.General, *a, nil)
+	c, err := syncer.Connect(ctx, cfg.General, *a)
 	if err != nil {
 		return err
 	}
 	defer c.Close()
-	if !c.Caps().Has(imap.CapCondStore) {
-		return fmt.Errorf("server does not support CONDSTORE")
-	}
-	sel, err := c.Select(folder, &imap.SelectOptions{ReadOnly: true, CondStore: true}).Wait()
+	sel, err := c.Select(folder, true)
 	if err != nil {
 		return err
+	}
+	if sel.HighestModSeq == 0 {
+		return fmt.Errorf("server does not support CONDSTORE")
 	}
 	fmt.Printf("%s: %d messages, HIGHESTMODSEQ %d, UIDNEXT %d\n", folder, sel.NumMessages, sel.HighestModSeq, sel.UIDNext)
 
@@ -517,7 +524,6 @@ func verifyCondstore(ctx context.Context, cfgPath string, args []string) error {
 		}
 		fmt.Printf("%-34s %6d msgs  %8s  %s\n", tc.name, len(got), time.Since(t).Round(time.Millisecond), verdict)
 	}
-	_ = c.Logout().Wait()
 	if bad {
 		return fmt.Errorf("incremental result differs")
 	}
@@ -696,12 +702,12 @@ func planCmd(ctx context.Context, cfgPath string, args []string) error {
 	if !ok {
 		return fmt.Errorf("unknown account %q", args[0])
 	}
-	c, err := syncer.Dial(ctx, cfg.General, *a, nil)
+	c, err := syncer.Connect(ctx, cfg.General, *a)
 	if err != nil {
 		return err
 	}
 	defer c.Close()
-	list, err := c.List("", "*", nil).Collect()
+	list, err := c.List()
 	if err != nil {
 		return err
 	}
@@ -722,13 +728,13 @@ func planCmd(ctx context.Context, cfgPath string, args []string) error {
 		}
 		f := lay.Resolve(mb.Mailbox, mb.Delim)
 		mapped[f.Local] = true
-		st, err := c.Status(mb.Mailbox, &imap.StatusOptions{NumMessages: true, UIDValidity: true}).Wait()
+		st, err := c.Status(mb.Mailbox)
 		if err != nil {
 			fmt.Fprintf(tw, "%s\t%s\t-\t-\t-\t-\tERROR %v\n", mb.Mailbox, f.Local, err)
 			problems++
 			continue
 		}
-		server := int(*st.NumMessages)
+		server := int(st.NumMessages)
 		dir := lay.MaildirPath(f)
 		local, foreign := 0, 0
 		_, dirErr := os.Stat(dir)
@@ -784,7 +790,6 @@ func planCmd(ctx context.Context, cfgPath string, args []string) error {
 			fmt.Printf("\nlocal folders not synced (excluded or gone on the server): %s\n", strings.Join(orphans, ", "))
 		}
 	}
-	_ = c.Logout().Wait()
 	if problems > 0 {
 		return fmt.Errorf("%d folder(s) need attention", problems)
 	}
@@ -893,11 +898,17 @@ func secretCmd(ctx context.Context, cfgPath string, args []string) error {
 		}
 		fmt.Printf("stored %s in the keychain\n", key)
 		if acct != nil && acct.Auth == "password" {
-			c, err := syncer.Dial(ctx, cfg.General, *acct, nil)
+			if acct.IMAPBackend == "elixir" {
+				err = imapd.Login(ctx, cfg.General.IMAPDSocket, acct.Name)
+			} else {
+				var c *imapclient.Client
+				if c, err = syncer.Dial(ctx, cfg.General, *acct, nil); err == nil {
+					_ = c.Logout().Wait()
+				}
+			}
 			if err != nil {
 				return fmt.Errorf("stored, but login test failed: %w", err)
 			}
-			_ = c.Logout().Wait()
 			fmt.Printf("%s: login ok\n", acct.Name)
 		}
 		return nil

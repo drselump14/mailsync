@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 
 	"github.com/emersion/go-imap/v2"
-	"github.com/emersion/go-imap/v2/imapclient"
 )
 
 // ModState is the server state recorded at SELECT time after the last clean
@@ -41,20 +40,12 @@ func (m ModState) Save(p string) error {
 	return os.Rename(tmp, p)
 }
 
-func fetchFlags(c *imapclient.Client, set imap.UIDSet, since uint64) (map[uint32]string, error) {
-	opts := &imap.FetchOptions{UID: true, Flags: true}
-	if since > 0 {
-		opts.ChangedSince = since
-	}
-	msgs, err := c.Fetch(set, opts).Collect()
+func fetchFlags(c Remote, set imap.UIDSet, since uint64) (map[uint32]string, error) {
+	m, err := c.Flags(set, since)
 	if err != nil {
 		return nil, fmt.Errorf("fetch flags: %w", err)
 	}
-	out := make(map[uint32]string, len(msgs))
-	for _, m := range msgs {
-		out[uint32(m.UID)] = toMaildirFlags(m.Flags)
-	}
-	return out, nil
+	return m, nil
 }
 
 // RemoteFlags returns uid -> flags for every message in the selected folder.
@@ -78,7 +69,7 @@ const (
 )
 
 // The string reports which mode was used (Mode* constants).
-func RemoteFlags(c *imapclient.Client, sel *imap.SelectData, prev ModState, st map[uint32]string) (map[uint32]string, string, error) {
+func RemoteFlags(c Remote, sel *imap.SelectData, prev ModState, st map[uint32]string) (map[uint32]string, string, error) {
 	if sel.NumMessages == 0 {
 		return map[uint32]string{}, ModeEmpty, nil
 	}
@@ -98,12 +89,9 @@ func RemoteFlags(c *imapclient.Client, sel *imap.SelectData, prev ModState, st m
 		}
 		mode = ModeUnchanged
 	} else {
-		data, err := c.UIDSearch(&imap.SearchCriteria{}, nil).Wait()
-		if err != nil {
+		var err error
+		if uids, err = c.UIDs(); err != nil {
 			return nil, mode, fmt.Errorf("uid search: %w", err)
-		}
-		for _, u := range data.AllUIDs() {
-			uids = append(uids, uint32(u))
 		}
 	}
 

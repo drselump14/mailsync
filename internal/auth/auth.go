@@ -46,12 +46,9 @@ type Provider struct {
 func (p *Provider) Login(ctx context.Context, c *imapclient.Client) error {
 	switch p.Acct.Auth {
 	case "password":
-		pw, err := runCmd(ctx, "sh", "-c", p.Acct.PasswordCmd)
+		pw, err := p.Password(ctx)
 		if err != nil {
-			if p.Acct.PasswordCmd == secret.LookupCmd(secret.AccountKey(p.Acct.Name), false) {
-				return fmt.Errorf("no password in the keychain for %s: run `mailsync secret set %s`", p.Acct.Name, p.Acct.Name)
-			}
-			return fmt.Errorf("password_cmd: %w", err)
+			return err
 		}
 		if err := c.Login(p.Acct.User, pw).Wait(); err != nil {
 			return fmt.Errorf("%w: %w", ErrAuth, err)
@@ -80,6 +77,18 @@ func (p *Provider) Login(ctx context.Context, c *imapclient.Client) error {
 		return nil
 	}
 	return fmt.Errorf("unknown auth %q", p.Acct.Auth)
+}
+
+// Password runs password_cmd.
+func (p *Provider) Password(ctx context.Context) (string, error) {
+	pw, err := runCmd(ctx, "sh", "-c", p.Acct.PasswordCmd)
+	if err == nil {
+		return pw, nil
+	}
+	if p.Acct.PasswordCmd == secret.LookupCmd(secret.AccountKey(p.Acct.Name), false) {
+		return "", fmt.Errorf("no password in the keychain for %s: run `mailsync secret set %s`", p.Acct.Name, p.Acct.Name)
+	}
+	return "", fmt.Errorf("password_cmd: %w", err)
 }
 
 func (p *Provider) builtin() bool { return p.Gen.OAuth != "oama" }

@@ -42,3 +42,23 @@ func TestReport(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFindJunk(t *testing.T) {
+	label := &imap.ListData{Mailbox: "Spam"}
+	marked := &imap.ListData{Mailbox: "[Gmail]/Spam", Attrs: []imap.MailboxAttr{imap.MailboxAttrJunk}}
+	for _, tc := range []struct {
+		list  []*imap.ListData
+		gmail bool
+		want  string // "": an error
+	}{
+		{[]*imap.ListData{label, marked}, true, "[Gmail]/Spam"},
+		{[]*imap.ListData{label}, true, ""}, // an ordinary label
+		{[]*imap.ListData{label}, false, "Spam"},
+		{nil, false, ""},
+	} {
+		got, err := findJunk(tc.list, tc.gmail)
+		if got != tc.want || (err != nil) != (tc.want == "") {
+			t.Errorf("%v gmail=%v: %q %v", tc.list, tc.gmail, got, err)
+		}
+	}
+}

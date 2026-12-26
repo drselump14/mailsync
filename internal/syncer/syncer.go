@@ -49,6 +49,7 @@ type Syncer struct {
 	isArchive func(name string) bool
 
 	cur Progress
+	run run
 }
 
 // Progress describes where a running sync is.
@@ -70,20 +71,18 @@ func (s *Syncer) progress(phase string, done, total int) {
 	s.OnProgress(s.cur)
 }
 
-// gmailArchive reports whether a folder is Gmail's All Mail: every message
-// lives there, other folders are labels. Deleting from a label folder
-// (STORE \Deleted + EXPUNGE) only removes that label, i.e. archives the
-// message. Deleting from All Mail itself is left local: the message is
-// already archived, and pushing it would trash it (or be ignored, depending
-// on the account's IMAP settings).
-func (s *Syncer) gmailArchive(c *imapclient.Client, mb *imap.ListData) bool {
+// gmailKeeps reports whether local deletions in a Gmail folder stay local.
+// Every message lives in All Mail, other folders are labels. Deleting from a
+// label folder (STORE \Deleted + EXPUNGE) only removes that label, i.e.
+// archives the message. Not so in All Mail itself, where it would trash the
+// message (or be ignored, depending on the account's IMAP settings), nor in
+// Trash and Spam, where it is final.
+func (s *Syncer) gmailKeeps(c Remote, mb *imap.ListData) bool {
 	if s.isArchive != nil {
 		return s.isArchive(mb.Mailbox)
 	}
-	if !c.Caps().Has("X-GM-EXT-1") {
-		return false
-	}
-	return hasAttr(mb.Attrs, `\All`) || mb.Mailbox == "[Gmail]/All Mail"
+	return c.Gmail() && (mb.Mailbox == "[Gmail]/All Mail" || hasAttr(mb.Attrs, imap.MailboxAttrAll) ||
+		hasAttr(mb.Attrs, imap.MailboxAttrTrash) || hasAttr(mb.Attrs, imap.MailboxAttrJunk))
 }
 
 type FolderResult struct {
@@ -93,7 +92,8 @@ type FolderResult struct {
 	FlagChange   int      // local files renamed
 	Pushed       int      // flag changes sent to server
 	PushedDel    int      // local deletions sent to server
-	KeptArchived int      // Gmail All Mail: deleted locally, kept (archived) on server
+	Archived     int      // of PushedDel: moved to the archive folder, there was no other copy
+	KeptArchived int      // archive folder: deleted locally, kept on server
 	Unseen       []NewMsg // new messages downloaded without \Seen (capped)
 	unseenCount  int
 	Mode         string // how remote flags were read: Mode* constants
@@ -150,6 +150,7 @@ func (r Result) Summary() string {
 		t.FlagChange += fr.FlagChange
 		t.Pushed += fr.Pushed
 		t.PushedDel += fr.PushedDel
+		t.Archived += fr.Archived
 		t.Uploaded += fr.Uploaded
 		t.KeptArchived += fr.KeptArchived
 		t.LocalOnly += fr.LocalOnly
@@ -160,6 +161,9 @@ func (r Result) Summary() string {
 	s := fmt.Sprintf("%d folders, +%d new, -%d deleted, %d flag changes", len(r.Folders), t.New, t.Deleted, t.FlagChange)
 	if t.Pushed+t.PushedDel+t.Uploaded > 0 {
 		s += fmt.Sprintf(", pushed %d flags/%d deletes/%d uploads", t.Pushed, t.PushedDel, t.Uploaded)
+	}
+	if t.Archived > 0 {
+		s += fmt.Sprintf(", %d of the deleted moved to the archive", t.Archived)
 	}
 	if t.KeptArchived > 0 {
 		s += fmt.Sprintf(", %d deleted locally but kept archived", t.KeptArchived)
@@ -255,19 +259,16 @@ func (s *Syncer) Run(ctx context.Context, only []string) (Result, error) {
 	s.cur = Progress{}
 	s.progress("connecting", 0, 0)
 
-	c, err := Dial(ctx, s.Gen, s.Acct, nil)
+	c, err := s.connect(ctx)
 	if err != nil {
 		return res, err
 	}
-	stop := context.AfterFunc(ctx, func() { c.Close() })
+	stop := context.AfterFunc(ctx, c.Close)
 	defer stop()
-	defer func() {
-		_ = c.Logout().Wait()
-		c.Close()
-	}()
+	defer c.Close()
 
 	s.progress("listing", 0, 0)
-	list, err := c.List("", "*", nil).Collect()
+	list, err := c.List()
 	if err != nil {
 		return res, fmt.Errorf("list: %w", err)
 	}
@@ -293,6 +294,16 @@ func (s *Syncer) Run(ctx context.Context, only []string) (Result, error) {
 		}
 		selected = append(selected, mb)
 	}
+	s.run = run{labels: c.Gmail() || s.isArchive != nil, archive: findArchive(list, s.Acct.ArchiveFolder),
+		uploaded: map[string]string{}}
+	for _, mb := range list {
+		if s.Acct.WantFolder(mb.Mailbox) || slices.Contains(selected, mb) {
+			s.run.folders = append(s.run.folders, lay.Resolve(mb.Mailbox, mb.Delim))
+		}
+	}
+	if !s.run.labels && s.Acct.PushNew && s.Acct.PushDeletes {
+		s.uploadsFirst(lay, selected)
+	}
 	for i, mb := range selected {
 		s.cur = Progress{Folder: mb.Mailbox, FolderIndex: i + 1, FolderCount: len(selected)}
 		s.progress("checking", 0, 0)
@@ -306,13 +317,13 @@ func (s *Syncer) Run(ctx context.Context, only []string) (Result, error) {
 			continue
 		}
 		locals[f.Local] = mb.Mailbox
-		fr := s.syncFolder(c, lay, f, s.gmailArchive(c, mb))
+		fr := s.syncFolder(c, lay, f, s.gmailKeeps(c, mb) || !s.run.labels && mb.Mailbox == s.run.archive)
 		if fr.Err != nil {
 			s.Log.Error("folder sync failed", "folder", mb.Mailbox, "err", fr.Err)
 		} else if fr.Changed() {
 			s.Log.Info("folder synced", "folder", mb.Mailbox, "local", f.Local, "mode", fr.Mode,
 				"new", fr.New, "deleted", fr.Deleted, "flags", fr.FlagChange,
-				"pushed", fr.Pushed, "pushed_deletes", fr.PushedDel, "uploaded", fr.Uploaded)
+				"pushed", fr.Pushed, "pushed_deletes", fr.PushedDel, "archived", fr.Archived, "uploaded", fr.Uploaded)
 		}
 		if fr.LocalOnly > 0 {
 			s.Log.Warn("local-only messages not uploaded (set push_new = true)",
@@ -365,7 +376,7 @@ func hasAttr(attrs []imap.MailboxAttr, a imap.MailboxAttr) bool {
 	return false
 }
 
-func (s *Syncer) syncFolder(c *imapclient.Client, lay *layout.Layout, f layout.Folder, archive bool) (fr FolderResult) {
+func (s *Syncer) syncFolder(c Remote, lay *layout.Layout, f layout.Folder, keep bool) (fr FolderResult) {
 	fr.Folder = f.Remote
 	md := maildir.Dir{Path: lay.MaildirPath(f), MD5: f.MD5}
 	if err := md.Ensure(); err != nil {
@@ -388,8 +399,7 @@ func (s *Syncer) syncFolder(c *imapclient.Client, lay *layout.Layout, f layout.F
 		fr.Err = fmt.Errorf("scan maildir: %w", err)
 		return
 	}
-	condstore := c.Caps().Has(imap.CapCondStore)
-	sel, err := c.Select(f.Remote, &imap.SelectOptions{ReadOnly: s.Acct.ReadOnly(), CondStore: condstore}).Wait()
+	sel, err := c.Select(f.Remote, s.Acct.ReadOnly())
 	if err != nil {
 		fr.Err = fmt.Errorf("select: %w", err)
 		return
@@ -473,7 +483,7 @@ func (s *Syncer) syncFolder(c *imapclient.Client, lay *layout.Layout, f layout.F
 	}
 
 	// 2. Reconcile flags (three-way: status = last agreed state).
-	var fresh, gone []uint32
+	var fresh, gone, missing []uint32
 	type push struct{ add, del string }
 	pushes := map[push][]uint32{}
 	pending := map[uint32]string{}
@@ -492,9 +502,10 @@ func (s *Syncer) syncFolder(c *imapclient.Client, lay *layout.Layout, f layout.F
 			}
 			sets[uid] = rf
 		case inSt && !inLocal:
-			if archive && s.Acct.PushDeletes {
-				// Gmail All Mail: deleted locally, stays archived on the
-				// server. Keep the status row so it isn't re-downloaded.
+			if keep && s.Acct.PushDeletes {
+				// Deleted locally, stays archived on the server. Keep the
+				// status row so it isn't re-downloaded.
+				missing = append(missing, uid)
 				fr.KeptArchived++
 			} else if s.Acct.PushDeletes {
 				gone = append(gone, uid)
@@ -539,7 +550,7 @@ func (s *Syncer) syncFolder(c *imapclient.Client, lay *layout.Layout, f layout.F
 		s.progress("pushing", 0, 0)
 	}
 	for k, uids := range pushes {
-		if err := storeFlags(c, uids, k.add, k.del); err != nil {
+		if err := inBatches(uids, func(b []uint32) error { return c.Store(b, k.add, k.del) }); err != nil {
 			fr.Err = fmt.Errorf("push flags: %w", err)
 			break
 		}
@@ -560,67 +571,49 @@ func (s *Syncer) syncFolder(c *imapclient.Client, lay *layout.Layout, f layout.F
 				len(gone), len(st), lay.StatusPath(f))
 			return
 		}
-		uids := make([]imap.UID, len(gone))
-		for i, u := range gone {
-			uids[i] = imap.UID(u)
-		}
-		set := imap.UIDSetNum(uids...)
-		err := c.Store(set, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}, nil).Close()
+		plan, err := s.planRemoval(c, lay, f.Remote, gone)
 		if err == nil {
-			caps := c.Caps()
-			if caps.Has(imap.CapUIDPlus) || caps.Has(imap.CapIMAP4rev2) {
-				err = c.UIDExpunge(set).Close()
-			} else {
-				err = c.Expunge().Close()
-			}
+			err = inBatches(plan.archive, func(b []uint32) error { return c.Move(b, s.run.archive) })
 		}
 		if err != nil {
-			fr.Err = fmt.Errorf("push deletes: %w", err)
+			fr.Err = fmt.Errorf("archive: %w", err)
 			return
 		}
-		dels = append(dels, gone...)
-		fr.PushedDel = len(gone)
+		dels = append(dels, plan.archive...)
+		fr.Archived, fr.PushedDel = len(plan.archive), len(plan.archive)
 		commit()
+		gone = plan.expunge
+	} else if !s.run.labels {
+		if gone, err = s.movedOut(c, f.Remote, missing); err != nil {
+			fr.Err = err
+			return
+		}
+		fr.KeptArchived -= len(gone)
 	}
+	if err := inBatches(gone, c.Delete); err != nil {
+		fr.Err = fmt.Errorf("push deletes: %w", err)
+		return
+	}
+	dels = append(dels, gone...)
+	fr.PushedDel += len(gone)
+	commit()
 
 	// 5. Download new messages.
 	slices.Sort(fresh)
 	if len(fresh) > 0 {
 		s.progress("downloading", 0, len(fresh))
 	}
-	section := &imap.FetchItemBodySection{Peek: true}
 	for i := 0; i < len(fresh); i += batchSize {
 		batch := fresh[i:min(i+batchSize, len(fresh))]
-		uids := make([]imap.UID, len(batch))
-		for j, u := range batch {
-			uids[j] = imap.UID(u)
+		for _, u := range batch {
 			if _, ok := idx.UIDs[u]; ok { // stale copy, replace
 				_ = md.Remove(idx, u)
 			}
 		}
-		cmd := c.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{
-			UID: true, Flags: true, InternalDate: true,
-			BodySection: []*imap.FetchItemBodySection{section},
-		})
-		for {
-			msg := cmd.Next()
-			if msg == nil {
-				break
-			}
-			buf, err := msg.Collect()
-			if err != nil {
-				fr.Err = err
-				break
-			}
-			body := buf.FindBodySection(section)
-			if body == nil {
-				continue
-			}
-			uid := uint32(buf.UID)
-			flags := toMaildirFlags(buf.Flags)
-			if err := md.Deliver(idx, uid, body, flags, buf.InternalDate); err != nil {
-				fr.Err = fmt.Errorf("deliver uid %d: %w", uid, err)
-				break
+		fr.Err = c.Fetch(batch, func(m Message) error {
+			uid, flags, body := m.UID, m.Flags, m.Body
+			if err := md.Deliver(idx, uid, body, flags, m.Date); err != nil {
+				return fmt.Errorf("deliver uid %d: %w", uid, err)
 			}
 			sets[uid] = flags
 			fr.New++
@@ -630,15 +623,13 @@ func (s *Syncer) syncFolder(c *imapclient.Client, lay *layout.Layout, f layout.F
 				if len(fr.Unseen) < maxUnseenInfo {
 					in := msginfo.ParseAll(body)
 					fr.Unseen = append(fr.Unseen, NewMsg{Folder: f.Remote, From: in.From, Subject: in.Subject,
-						MessageID: in.MessageID, Preview: in.Preview, Date: buf.InternalDate,
-						OTP:  findOTP(in.Subject, body, buf.InternalDate),
+						MessageID: in.MessageID, Preview: in.Preview, Date: m.Date,
+						OTP:  findOTP(in.Subject, body, m.Date),
 						Addr: in.Addr, To: in.To, Path: filepath.Join(md.Path, idx.UIDs[uid])})
 				}
 			}
-		}
-		if err := cmd.Close(); err != nil && fr.Err == nil {
-			fr.Err = fmt.Errorf("fetch bodies: %w", err)
-		}
+			return nil
+		})
 		commit()
 		if fr.Err != nil {
 			return
@@ -652,14 +643,13 @@ func (s *Syncer) syncFolder(c *imapclient.Client, lay *layout.Layout, f layout.F
 // otherwise re-upload the whole folder).
 const uploadGuardMin = 50
 
-func (s *Syncer) upload(c *imapclient.Client, md maildir.Dir, idx *maildir.Index, f layout.Folder,
+func (s *Syncer) upload(c Remote, md maildir.Dir, idx *maildir.Index, f layout.Folder,
 	sel *imap.SelectData, db *status.DB, fr *FolderResult) error {
 	n := len(idx.Foreign)
 	if n > uploadGuardMin && n*2 > n+len(idx.UIDs) {
 		return fmt.Errorf("refusing to upload %d of %d local messages: folder identity (FMD5) mismatch? check sep/nametrans settings",
 			n, n+len(idx.UIDs))
 	}
-	uidplus := c.Caps().Has(imap.CapUIDPlus) || c.Caps().Has(imap.CapIMAP4rev2)
 	todo := slices.Clone(idx.Foreign)
 	for i, rel := range todo {
 		s.progress("uploading", i, len(todo))
@@ -675,20 +665,14 @@ func (s *Syncer) upload(c *imapclient.Client, md maildir.Dir, idx *maildir.Index
 			}
 			return err
 		}
-		cmd := c.Append(f.Remote, int64(len(data)), &imap.AppendOptions{Flags: toIMAPFlags(flags), Time: messageDate(data, path)})
-		if _, err := cmd.Write(data); err != nil {
-			cmd.Close()
-			return fmt.Errorf("append %s: %w", rel, err)
-		}
-		if err := cmd.Close(); err != nil {
-			return fmt.Errorf("append %s: %w", rel, err)
-		}
-		ad, err := cmd.Wait()
+		uid, validity, err := c.Append(f.Remote, data, flags, messageDate(data, path))
 		if err != nil {
 			return fmt.Errorf("append %s: %w", rel, err)
 		}
-		if uidplus && ad != nil && ad.UID != 0 && ad.UIDValidity == sel.UIDValidity {
-			uid := uint32(ad.UID)
+		if id := messageID(data); id != "" {
+			s.run.uploaded[id] = f.Remote
+		}
+		if uid != 0 && validity == sel.UIDValidity {
 			if err := md.Adopt(idx, rel, uid, flags); err != nil {
 				return err
 			}
@@ -765,25 +749,6 @@ func toIMAPFlags(s string) []imap.Flag {
 		}
 	}
 	return out
-}
-
-func storeFlags(c *imapclient.Client, uids []uint32, add, del string) error {
-	ids := make([]imap.UID, len(uids))
-	for i, u := range uids {
-		ids[i] = imap.UID(u)
-	}
-	set := imap.UIDSetNum(ids...)
-	if add != "" {
-		if err := c.Store(set, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: toIMAPFlags(add)}, nil).Close(); err != nil {
-			return err
-		}
-	}
-	if del != "" {
-		if err := c.Store(set, &imap.StoreFlags{Op: imap.StoreFlagsDel, Silent: true, Flags: toIMAPFlags(del)}, nil).Close(); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func toMaildirFlags(flags []imap.Flag) string {
