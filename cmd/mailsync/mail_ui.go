@@ -6,6 +6,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"image"
+	"image/color"
 	"image/png"
 	"log/slog"
 	"math"
@@ -1726,6 +1728,8 @@ func (m *mailModel) previewLines(it *mailItem, w int) []string {
 				}
 				m.preview[it.Path] = out
 				return out
+			case errors.Is(r.err, errBlankRender):
+				out = append(out, muRead.Render(ansi.Truncate("the HTML version came out empty, shown as text · O opens it in the browser", w, "…")))
 			default:
 				out = append(out, muErr.Render(ansi.Truncate("render: "+clean(r.err.Error()), w, "…")))
 			}
@@ -2082,14 +2086,36 @@ func renderHTML(renderer, h string, cols, cellW, cellH int, remote bool) (string
 	if err != nil {
 		return "", 0, err
 	}
-	cfg, err := png.DecodeConfig(pf)
+	img, err := png.Decode(pf)
 	pf.Close()
+	if err == nil && blank(img) {
+		err = errBlankRender
+	}
 	if err != nil {
 		os.Remove(f.Name())
 		return "", 0, err
 	}
-	rows := min(kittyimg.MaxRows, (cfg.Height+cellH-1)/cellH)
+	rows := min(kittyimg.MaxRows, (img.Bounds().Dy()+cellH-1)/cellH)
 	return f.Name(), rows, nil
+}
+
+// errBlankRender: mailsync-html succeeded but drew nothing, as it does for
+// some layouts it can't handle. The mail is then shown as text.
+var errBlankRender = errors.New("the picture is empty")
+
+// blank reports whether img holds neither text nor pictures: at most
+// backgrounds and lines. Smoothed letters alone have more than 3 colours.
+func blank(img image.Image) bool {
+	seen := make(map[color.Color]bool, 4)
+	b := img.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			if seen[img.At(x, y)] = true; len(seen) > 3 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // remoteOn: whether the mail at path loads remote content (the I key
